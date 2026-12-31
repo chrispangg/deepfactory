@@ -7,16 +7,19 @@ Before exposing a DeepFactory Control Plane outside `127.0.0.1`, check that sign
 
 ## Control Plane Authentication & RBAC
 
-DeepFactory uses [Better Auth](https://www.better-auth.com/) accounts with **Google (Gmail) OAuth**, **GitHub OAuth**, and **email + password**. Registration is **invitation-only** after the first instance admin is created. Personal API keys replace the old shared `DEEPFACTORY_API_KEYS` sign-in flow.
+DeepFactory uses [Better Auth](https://www.better-auth.com/) accounts with **Google (Gmail) OAuth**, **GitHub OAuth**, and **email + password**. Registration is **invitation-only** after the first instance admin is created. Personal API keys are the recommended per-user credentials, while optional static/factory-scoped keys remain supported for CI and coding agents.
 
 ### Enabling Auth
 
 Sign-in is on by default for new installs, including local ones. The first visit to the Web UI asks you to create the first instance admin (email/password or OAuth). After that, open **Settings → Users** (`/settings/admin/users`) to generate one-time invite links for the rest of your team.
 
-Set a shared session secret and (for OAuth / reverse proxies) your public URL:
+Set a shared session secret and (for OAuth / reverse proxies) your public URL, and optionally configure static/factory-scoped keys for CI or coding agents:
 
 ```bash title=".env"
 DEEPFACTORY_AUTH_ENABLED=true
+# Optional static compatibility/factory-scoped keys:
+# DEEPFACTORY_API_KEYS=alice:admin:<key>,ci-runner:operator:<key>,auditor:viewer:<key>
+# DEEPFACTORY_FACTORY_KEYS=agent:manager@ws-1234+ws-abcd:<key>,human:approver@ws-1234:<key>
 DEEPFACTORY_SESSION_SECRET=<64-hex-random-secret>
 DEEPFACTORY_PUBLIC_URL=https://foundry.example.com
 
@@ -27,7 +30,9 @@ GITHUB_CLIENT_ID=...
 GITHUB_CLIENT_SECRET=...
 ```
 
-That's the `.env` file next to `docker-compose.yml`. Without Compose, name it: `deepfactory serve --env-file .env`. The `auth:` block in `runtime.yaml` accepts the same `enabled`, `sessionSecret`, `secureCookie`, `publicUrl`, `trustedOrigins`, `google` and `github` settings.
+`DEEPFACTORY_API_KEYS` and `DEEPFACTORY_FACTORY_KEYS` are optional static compatibility keys: `DEEPFACTORY_FACTORY_KEYS` is the canonical place for factory-scoped keys (`<user>:<owner|manager|approver|viewer>@<factoryId>[+<factoryId>...]:<key>`); `DEEPFACTORY_API_KEYS` accepts global keys and an optional `role@factoryId+...` segment. Keys are never logged or echoed in validation errors. Personal API keys under **Settings → Account** remain the recommended per-user method.
+
+That's the `.env` file next to `docker-compose.yml`. Without Compose, name it: `deepfactory serve --env-file .env`. The `auth:` block in `runtime.yaml` accepts the same `enabled`, `sessionSecret`, `secureCookie`, `publicUrl`, `trustedOrigins`, `google`, `github` and optional `apiKeys` settings.
 
 OAuth callbacks are `https://<your-public-url>/api/auth/callback/google` and `https://<your-public-url>/api/auth/callback/github`. Register both in the Google Cloud / GitHub OAuth app. If you use an extra hostname (for example a preview domain), add it to `DEEPFACTORY_TRUSTED_ORIGINS` as a comma-separated list.
 
@@ -35,7 +40,7 @@ When sign-in is on, every `/api/*` and `/api/v1/*` endpoint (except `/api/health
 
 ### When No Keys Are Set
 
-The old generated admin key and `DEEPFACTORY_API_KEYS` login are removed. Instead, a fresh database with zero accounts is in **bootstrap mode**:
+The generated `admin-key` command is removed. A fresh database with zero accounts is in **bootstrap mode**; explicitly configured static keys remain available as an optional compatibility layer:
 
 | Server | Sign-in |
 | --- | --- |
@@ -64,7 +69,7 @@ Every user (admin or member) can create and revoke their own personal API keys u
 
 - Keys are shown **once** at creation, prefixed `df_pat_`, and stored only as a SHA-256 hash with a short display prefix and last-used timestamp. They are never logged or returned again.
 - A personal key acts as its owning user, with that user's permissions: a member's key gets `403` on admin-only routes, and an admin's key can use them. Revoked keys, expired keys and keys of disabled accounts are rejected immediately.
-- Legacy shared keys from `DEEPFACTORY_API_KEYS` are no longer accepted.
+- Static compatibility keys (`DEEPFACTORY_API_KEYS`, `DEEPFACTORY_FACTORY_KEYS`, or runtime.yaml `auth.apiKeys`) remain accepted only when explicitly configured; scope them to factories and prefer personal keys for people.
 
 ### Supported Credential Methods
 
@@ -72,16 +77,55 @@ Every user (admin or member) can create and revoke their own personal API keys u
 2. `Authorization: Bearer <personal-api-key>` (CLI `--token`, scripts, CI)
 3. `X-API-Key: <personal-api-key>`
 4. `?token=<personal-api-key>` query parameter on `GET` SSE `/stream` endpoints only
+5. Optional static keys (`DEEPFACTORY_API_KEYS` / `DEEPFACTORY_FACTORY_KEYS` / runtime.yaml `auth.apiKeys`) via Bearer, `X-API-Key`, `?token=` on SSE, or `POST /api/auth/login` exchanging a static key for a scoped `sf_session` cookie
 
 Run-scoped Multi-Agent MCP tokens (`/api/v1/mcp/multi-agent`) and model-gateway tokens (`/model-gateway/*`) remain internal per-run credentials and do not use accounts or personal keys.
 
 ### Roles
 
+Global keys use the roles `admin`, `operator`, and `viewer`:
+
 | Role | Allowed Operations |
 | --- | --- |
-| `admin` | Instance admin: runs, blueprints, gates, benchmarks, analytics, server factory updates (`PUT /api/v1/factory/files`), per-repository secrets (`/api/v1/repo-secrets`), providers/onboarding, and **Users & invitations** (`/api/v1/users`, `/api/v1/invitations`). Admins cannot read private content they are not authorized to see |
+| `admin` | Instance admin: full read and write access across runs, blueprints, gates, benchmarks, analytics, server factory updates (`PUT /api/v1/factory/files`), per-repository secrets (`/api/v1/repo-secrets`), providers/onboarding, and **Users & invitations** (`/api/v1/users`, `/api/v1/invitations`) |
 | `member` | Standard signed-in user: runs, blueprints, gates, repo-factory PR edits, benchmarks, and their own profile/sessions/personal API keys. Admin-only routes return `403` |
-| `viewer` | Legacy read-only role if present in an upgraded database: `GET` access except admin routes; mutations return `403` |
+| `operator` | Legacy global write role (accepted for older keys/configs): same factory/task/run/gate write surface as `member`; cannot read or manage `/api/v1/repo-secrets`, write server factory files, manage users/invitations, or read global `/api/v1/analytics/spend` (`403 Forbidden`) |
+| `viewer` | Legacy read-only role if present in an upgraded database: read-only `GET` access across all factories and reports (excluding admin-only routes); mutating requests return `403 Forbidden` |
+
+### Factory-Scoped Keys & Roles
+
+A scoped key (from `DEEPFACTORY_FACTORY_KEYS` or runtime.yaml `auth.apiKeys[].factories`) is limited to its listed factories. Global keys have no `factories` field; a scoped key's role must be one of `owner`, `manager`, `approver`, or `viewer`:
+
+```yaml title="runtime.yaml"
+auth:
+  apiKeys:
+    - user: agent
+      role: manager
+      key: ${AGENT_KEY}
+      factories: [ws-1234, ws-abcd]
+    - user: approver
+      role: approver
+      key: ${APPROVER_KEY}
+      factories: [ws-1234]
+```
+
+| Capability | Global admin/operator/member | Global viewer | Factory owner | Factory manager | Factory approver | Factory viewer |
+| --- | --- | --- | --- | --- | --- | --- |
+| Read factory, tasks, runs, library, events/diffs/stream | yes (all) | yes (all, read-only) | yes (scoped) | yes (scoped) | yes (scoped) | yes (scoped) |
+| Create/update/archive factory settings, repos, attach, promote-factory-pr | yes | no | yes (scoped) | no | no | no |
+| Create factory | yes | no | no | no | no | no |
+| Task CRUD incl. delete and run/PR links | yes | read only | yes | yes | read only | read only |
+| Start/list/show/follow/events/diff/followup/cancel/retry runs | yes | read only | yes | yes | read only | read only |
+| Library list/read/write/delete/revisions/rollback | yes | read only | yes | yes | read only | read only |
+| Message hosted manager (`POST /factories/:id/messages`) | yes | no | yes | yes | no | no |
+| Answer gates (`POST /api/gates/:id/respond`) | yes | no | yes | **no** | yes | no |
+| Server admin (providers, repo secrets, server factory files, users/invitations, global analytics) | admin only | no | no | no | no | no |
+
+A scoped key can read and act only on its listed factories. Direct access to another factory's factory, task, run, library, gate, question, or SSE stream returns `403` with `code: "FORBIDDEN_SCOPE"` (or `FORBIDDEN_ROLE` when the role lacks the capability); list endpoints and `/api/events/stream` filter to the allowed factories, and `/api/events/stream` drops events without an in-scope `factoryId`. Starting a run with a scoped key requires a `factoryId`, linked task, or parent run inside its scope; child runs inherit the parent's factory. Runs with no factory are visible only to global keys.
+
+**Human gate separation:** answering a human approval gate requires a global `operator`/`admin`/`member` key/session or a scoped `owner`/`approver` key. Scoped `manager` and `viewer` keys get `403` with `code: "GATE_APPROVAL_REQUIRES_HUMAN"`; the hosted Factory Manager coordinator token never has an `answer_gate` tool. A scoped `owner` is a human/trusted credential: give a coding agent `manager` scope, not `owner`, and still ask the user before approving any gate.
+
+Scoped keys answer agent questions (`POST /api/questions/:id/answer`) with manager-or-higher capability (`owner`/`manager` or global `member`/`operator`/`admin`); scoped `approver`/`viewer` keys are read-only on questions. Login cookies for scoped keys carry their `factories` scope, so signing in with a scoped key cannot escalate to global access; existing global session cookies without factories remain global. `GET /api/auth/me` includes `factories` for scoped sessions.
 
 `deepfactory send` gives the server an address without a login, a branch and a commit. The server uses its own git token to read them, and only contacts [the git hosts it's set up for](/docs/reference/rest-api#checking-a-repo).
 
@@ -93,9 +137,11 @@ Even when auth is disabled locally, `server.ts` rejects cross-site browser mutat
 
 ### Factory Foreman & Session Access
 
+Factory-scoped routes live at `/api/v1/factories...`; legacy `/api/v1/workspaces...` aliases remain under the same RBAC/CSRF policy with `Deprecation: true` headers. Run-scoped HMAC MCP tokens mint a `factoryId` claim and still accept legacy `workspaceId` claims during the compatibility window.
+
 Blueprint worker sessions and Factory Foreman control tools are scoped to a single task: `GET /api/tasks/:id/sessions` and `GET /api/sessions/:id` follow the same authentication/RBAC rules as other `/api/*` routes, and the Factory Foreman MCP tools (`decide`, `open_gate`, `ask_user`, `message_worker`, `finish`, `read_session`, `read_run`) are only offered to that task's root Factory Foreman run. Stage worker runs can only reach their own task's Factory Foreman through `message_foreman` or the parent mailbox.
 
-Agent questions follow the same rules: an `AskUserQuestion` MCP call can only be made (or waited on with `wait_for_user_answer`) by the run that asked it, and its record is stored against that run's task and workspace. Answering via `POST /api/questions/:id/answer` requires a `member` or `admin` account (or a personal API key from one) when sign-in is on, and the `answeredBy` name comes from the account rather than the request body while sign-in is on. Questions are persisted in SQLite and PostgreSQL and broadcast as `question_opened` / `question_answered` SSE events.
+Agent questions follow the same rules: an `AskUserQuestion` MCP call can only be made (or waited on with `wait_for_user_answer`) by the run that asked it, and its record is stored against that run's Blueprint Run (`blueprintRunId`, legacy `taskId`) and factory (`factoryId`, legacy `workspaceId`). Answering via `POST /api/questions/:id/answer` requires manager-or-higher capability in the owning factory (global `member`/`operator`/`admin` or scoped `owner`/`manager`), and the `answeredBy` name comes from the account rather than the request body while sign-in is on. Questions are persisted in SQLite and PostgreSQL and broadcast as `question_opened` / `question_answered` SSE events.
 
 ## Secret Redaction & Budget Guardrails
 
@@ -104,7 +150,7 @@ Agent questions follow the same rules: an `AskUserQuestion` MCP call can only be
 - **Git Tokens** — Each forge's token is sent [only to that forge's own host](/docs/cloud-runs/pull-request-delivery#where-the-token-goes), whatever clone URL a run asks for. It's used in the sandbox only to clone, before the agent starts. [The server does the push](/docs/cloud-runs/pull-request-delivery#where-the-push-happens).
 - **Model Keys** — [Provider keys](/docs/foundry-config/workers-and-harnesses#provider-keys), whether added in **Settings → Providers** or set in the environment, stay on the server, which calls the models for the agents. An agent only gets a token for its own run. It works from that run's sandbox, for model requests the server can count, until the run ends or the server restarts.
 - **Run Budget Caps** — Configure `budgets.maxRunCostUsd` and `budgets.maxRunTokens` in `runtime.yaml` (or per run) to abort runaway turns automatically. The server counts tokens itself, so an agent can't hide what it uses.
-- **Task Limits** — Configure `budgets.maxTaskCostUsd` and `budgets.maxTaskTokens` to limit [a whole Blueprint task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task), with its child runs.
+- **Task Limits** — Configure `budgets.maxTaskCostUsd` and `budgets.maxTaskTokens` (names retained) to limit [a whole Blueprint Run](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task), with its child runs.
 
 ## Stored Provider Credentials
 

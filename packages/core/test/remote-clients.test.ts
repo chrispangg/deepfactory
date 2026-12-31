@@ -6,7 +6,7 @@ import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
 import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
 import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
-import type { GateRecord, RunRecord, RunRepoSpec, TaskRecord } from "@deepagentsdk/factory-protocol";
+import type { GateRecord, RunRecord, RunRepoSpec, BlueprintRunRecord } from "@deepagentsdk/factory-protocol";
 import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   AzureDevOpsCodeForgeAdapter,
@@ -125,6 +125,8 @@ describe("the server's version", () => {
           "repo-check",
           "repo-commit",
           "repo-filter",
+          "cursor-pagination",
+          "idempotency-keys",
           "manager",
           "foreman",
         ],
@@ -143,10 +145,10 @@ describe("answering an approval", () => {
       body: { answer: "approved" },
     });
     expect(reply).toMatchObject({ status: 202, data: { gate: { status: "answered" } } });
-    expect((await stateStore.getTask(gate.taskId))!.status).not.toBe("completed");
+    expect((await stateStore.getBlueprintRun(gate.blueprintRunId))!.status).not.toBe("completed");
 
     const deadline = Date.now() + 15_000;
-    while ((await stateStore.getTask(gate.taskId))!.status !== "completed") {
+    while ((await stateStore.getBlueprintRun(gate.blueprintRunId))!.status !== "completed") {
       if (Date.now() > deadline) throw new Error("The task never finished.");
       await Bun.sleep(50);
     }
@@ -181,7 +183,7 @@ describe("answering an approval", () => {
       body: { answer: "approved", answeredBy: "alice" },
     });
     expect((await stateStore.getGate(gate.id))!.answeredBy).toBe("bob");
-    const events = await stateStore.listEvents({ taskId: gate.taskId });
+    const events = await stateStore.listEvents({ blueprintRunId: gate.blueprintRunId });
     expect(events.map(({ event }) => event).find(({ kind }) => kind === "gate_answered")).toMatchObject({
       answeredBy: "bob",
     });
@@ -244,7 +246,7 @@ describe("listing one repo's work", () => {
       "ssh://git@github.com:22/acme/shop.git",
     ]) {
       const query = `repo=${encodeURIComponent(wanted)}&limit=3`;
-      const found = await call<{ tasks: Array<{ task: TaskRecord }> }>(`/api/tasks?${query}`, { as: "vera" });
+      const found = await call<{ tasks: Array<{ task: BlueprintRunRecord }> }>(`/api/tasks?${query}`, { as: "vera" });
       expect(found.data.tasks.map(({ task }) => task.id).sort()).toEqual([...tasks].sort());
       const foundRuns = await call<{ runs: RunRecord[] }>(`/api/v1/runs?${query}`, { as: "vera" });
       expect(foundRuns.data.runs.map(({ id }) => id).sort()).toEqual([...runs].sort());
@@ -372,7 +374,7 @@ describe("where the work starts", () => {
       expect(status).toBe(400);
       expect(data.error).toContain(message);
     }
-    expect(await stateStore.listTasks()).toEqual([]);
+    expect(await stateStore.listBlueprintRuns()).toEqual([]);
     expect(await stateStore.listRuns()).toEqual([]);
   });
 });

@@ -265,7 +265,7 @@ describe("Slice 5: Webhooks, Filters, Cron & Automation Dispatch", () => {
         accepted: boolean;
         duplicate: boolean;
         event: string;
-        dispatched: Array<{ automation: string; taskId: string; status: string }>;
+        dispatched: Array<{ automation: string; blueprintRunId: string; status: string }>;
       };
       expect(okBody.accepted).toBe(true);
       expect(okBody.duplicate).toBe(false);
@@ -401,7 +401,7 @@ describe("Slice 5: Webhooks, Filters, Cron & Automation Dispatch", () => {
       expect(firstTick).toHaveLength(1);
       expect(dispatchedTasks).toHaveLength(1);
 
-      const runs = await store.listRunsForTask(dispatchedTasks[0]!);
+      const runs = await store.listRunsForBlueprintRun(dispatchedTasks[0]!);
       expect(runs.map((r) => r.stageName)).toEqual(["handoff"]);
 
       // Second tick in same UTC minute -> deduplicated (0 fired!)

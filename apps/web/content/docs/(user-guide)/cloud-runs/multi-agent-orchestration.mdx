@@ -96,7 +96,7 @@ Anything else is a conflict. Nothing is applied until the parent calls `apply_ch
 
 The parent decides what to keep, and deletes the rest. If its turn ends with a second version or conflict markers still there, the chat shows a warning that names the files. The run still finishes and opens its pull request, whose description names them too. Reply to have the agent resolve them.
 
-In a Blueprint task, a later stage may still resolve them. If none does and the task has finished, start a new run and name the files, because it can't see the earlier chat.
+In a Blueprint Run, a later stage may still resolve them. If none does and the Blueprint Run has finished, start a new run and name the files, because it can't see the earlier chat.
 
 Files that git ignores are never overwritten: if a child added a file with the same name, nothing is applied.
 
@@ -141,7 +141,7 @@ A token stops working when its run ends, and after 24 hours at most. A follow-up
 
 The `AskUserQuestion` tool is available to every sandboxed agent run (standalone runs, Blueprint workers, and the Factory Foreman). Questions are stored by the Control Plane and shown above the chat composer as clickable option cards, with the recommended option preselected and marked `(Recommended)` (for example `Option 1 (Recommended)`). The agent's tool call stays open until the user sends an answer, so no follow-up message is needed. Each question record is also returned in run, task, and workspace detail responses and can be answered over [`POST /api/questions/:id/answer`](/docs/reference/rest-api#factory-blueprints-gates-scores).
 
-A Blueprint task's Factory Foreman run also receives its own control tools: `decide`, `open_gate`, `ask_user`, `message_worker`, `finish`, `read_session`, and `read_run`. These are validated against the task's current stage and declared Blueprint edges and gates; they are never offered to ordinary workers.
+A Blueprint Run's Factory Foreman run also receives its own control tools: `decide`, `open_gate`, `ask_user`, `message_worker`, `finish`, `read_session`, and `read_run`. These are validated against the task's current stage and declared Blueprint edges and gates; they are never offered to ordinary workers.
 
 ### Children of a Blueprint Task
 
@@ -236,7 +236,7 @@ In the [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), an **inl
 
 ## Factory Manager Async Delegation & Lifecycle Wakes
 
-Workspaces run an always-available Factory Manager alongside ordinary parent/child runs. Instead of blocking inside `wait_for_children`, the Factory Manager dispatches independent background worker runs and Blueprint tasks and wakes automatically when children finish or pause for human approval.
+Factories run an always-available Factory Manager alongside ordinary parent/child runs. Instead of blocking inside `wait_for_children`, the Factory Manager dispatches independent background worker runs and Blueprint Runs and wakes automatically when children finish or pause for human approval.
 
 ### Factory Manager Toolset
 
@@ -244,44 +244,44 @@ Both direct server-side coordinator turns and optional sandboxed turns over `POS
 
 | Tool | Arguments | Purpose |
 | --- | --- | --- |
-| `spawn_worker_run` | `prompt`, `worker?`, `title?`, `repo?`, `baseBranch?`, `openPr?` (default `true`), `prDraft?` (default `true`), `projectTaskId?`, `taskKey?`, `deliverablePaths?`, `harness?`, `model?` | Start an independent workspace-linked worker run with a clean repo checkout, its own pull request, optional board task link, and explicit writable Library deliverable paths |
-| `start_blueprint_task` | `prompt`, `repo?`, `baseBranch?`, `startStage?`, `projectTaskId?`, `taskKey?`, `deliverablePaths?` | Start an asynchronous Blueprint task linked to the workspace and optional board task (requires `blueprint:` in `factory.yaml`) |
-| `message_worker_run` | `runId`, `message`, `interrupt?` | Send a follow-up instruction to a workspace worker run, optionally interrupting an active turn first |
-| `stop_worker_run` | `runId` | Cancel a queued or running worker run belonging to the workspace |
-| `stop_blueprint_task` | `taskId` | Stop a Blueprint task and its stage runs belonging to the workspace |
-| `list_workspace_runs` | `status?`, `limit?` (default `20`, max `50`) | List recent worker runs, Blueprint tasks, and open human gates in the workspace |
-| `get_worker_status` | `runId?`, `taskId?` | Inspect compact redacted status, diff stats, git/PR outcome, and open gates for a run or task |
-| `create_task` | `title`, `description?`, `status?`, `priority?`, `parentTaskId?`, `tags?`, `notes?` | Create a board task (`DF-N`) in the workspace's Project Task Board (coordinator-only) |
-| `update_task` | `taskId?`, `taskKey?`, `title?`, `description?`, `status?`, `priority?`, `parentTaskId?`, `tags?`, `notes?`, `expectedVersion?` | Update an existing board task's status, metadata, or notes (coordinator-only) |
-| `list_tasks` | `status?`, `priority?`, `parentTaskId?`, `tag?`, `limit?` | List Project Task Board items with optional status/priority/parent/tag filters (coordinator-only) |
-| `store_list` | `prefix?`, `limit?` | List Workspace Library documents visible to the caller's role |
-| `store_read` | `path` | Read a text document from the Workspace Library (worker-authored `internal/*` docs are framed as untrusted data when read by the Factory Manager) |
-| `store_write` | `path`, `content`, `summary?`, `expectedVersion?` | Create or update a Workspace Library document with taxonomy, secret-redaction, and role path-ACL enforcement |
+| `spawn_worker_run` | `prompt`, `worker?`, `title?`, `repo?`, `baseBranch?`, `openPr?` (default `true`), `prDraft?` (default `true`), `taskId?`, `taskKey?`, `deliverablePaths?`, `harness?`, `model?` | Start an independent factory-linked worker run with a clean repo checkout, its own pull request, optional board Task link (`projectTaskId` legacy alias accepted), and explicit writable Factory Library deliverable paths |
+| `start_blueprint_run` | `prompt`, `repo?`, `baseBranch?`, `startStage?`, `taskId?`, `taskKey?`, `deliverablePaths?` | Start an asynchronous Blueprint Run linked to the factory and optional board Task (requires `blueprint:` in `factory.yaml`) |
+| `message_worker_run` | `runId`, `message`, `interrupt?` | Send a follow-up instruction to a worker run belonging to the factory, optionally interrupting an active turn first |
+| `stop_worker_run` | `runId` | Cancel a queued or running worker run belonging to the factory |
+| `stop_blueprint_run` | `blueprintRunId` (or `runId`) | Stop a Blueprint Run and its stage runs belonging to the factory |
+| `list_factory_runs` | `status?`, `limit?` (default `20`, max `50`) | List recent Agent Runs, Blueprint Runs, and open human gates in the factory |
+| `get_worker_status` | `runId?`, `blueprintRunId?` | Inspect compact redacted status, diff stats, git/PR outcome, and open gates for an Agent Run or Blueprint Run |
+| `create_task` | `title`, `description?`, `status?`, `priority?`, `parentTaskId?`, `tags?`, `notes?`, `linkedRunIds?`, `prRefs?` | Create a board Task (`DF-N`) in the factory's Task Board (coordinator-only). Creating a Task never starts a Run by itself |
+| `update_task` | `taskId?`, `taskKey?`, `title?`, `description?`, `status?`, `priority?`, `parentTaskId?`, `tags?`, `notes?`, `linkedRunIds?`, `prRefs?`, `expectedVersion?` | Update an existing board Task's status, metadata, run links, or manual PR refs (coordinator-only) |
+| `list_tasks` | `status?`, `priority?`, `parentTaskId?`, `tag?`, `limit?` | List Task Board items with optional status/priority/parent/tag filters (coordinator-only) |
+| `store_list` | `prefix?`, `limit?` | List Factory Library documents visible to the caller's role |
+| `store_read` | `path` | Read a text document from the Factory Library (worker-authored `internal/*` docs are framed as untrusted data when read by the Factory Manager) |
+| `store_write` | `path`, `content`, `summary?`, `expectedVersion?` | Create or update a Factory Library document with taxonomy, secret-redaction, and role path-ACL enforcement |
 | `AskUserQuestion` | `questions` (each with `question`, `options`, optional `header`/`multiSelect`) | Ask the user up to 4 multiple-choice questions with 2–4 options each and wait for the answer. Each question always includes exactly one recommended option labelled `... (Recommended)` (the first option is marked automatically if none was), shown above the workspace composer |
 
 - **Decoupled `spawnableBy`:** In a factory with a `blueprint:`, the Factory Manager may dispatch any declared worker in `factory.workers` without hitting the Blueprint-derived `spawnableBy` cliff. In a blueprint-less factory, any declared worker is allowed except workers with explicit `spawnableBy: []`.
 - **Human-only approvals:** `answer_gate` is intentionally never exposed to the Factory Manager; Blueprint gates always require a human answer.
-- **Workspace isolation, HMAC role & path ACL claims:** Every tool enforces `workspaceId` ownership and redacts secrets. On `POST /api/v1/mcp/multi-agent`, HMAC bearer tokens carry optional `workspaceId`, `role: "coordinator" | "worker"`, and `allowedWritePaths` claims:
-  - Coordinator-role tokens see and execute all coordinator, board (`create_task`, `update_task`, `list_tasks`), and Workspace Library (`store_*`) tools.
-  - Workspace-linked worker tokens see the standard parent/child tools plus ACL-gated `store_list`, `store_read`, and `store_write` — never board tools or coordinator delegation tools. Workers can read `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, and their own writes, and can write only to `` `internal/<slug>-<runId>.md` ``, `` `media/<runId>/*` ``, and Factory Manager-assigned `deliverablePaths` (never `MEMORY.md` or `preferences.md`).
-  - Non-workspace worker runs receive only the standard parent/child tools (`spawn_child_run`, mailbox, diffs).
+- **Factory isolation, HMAC role & path ACL claims:** Every tool enforces `factoryId` ownership and redacts secrets. On `POST /api/v1/mcp/multi-agent`, HMAC bearer tokens carry optional `factoryId` (legacy `workspaceId` claims are still accepted during the compatibility window; new tokens carry `factoryId`), `role: "coordinator" | "worker"`, and `allowedWritePaths` claims:
+  - Coordinator-role tokens see and execute all coordinator, board (`create_task`, `update_task`, `list_tasks`), and Factory Library (`store_*`) tools. Tool names are unchanged in this release.
+  - Factory-linked worker tokens see the standard parent/child tools plus ACL-gated `store_list`, `store_read`, and `store_write` — never board tools or coordinator delegation tools. Workers can read `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, and their own writes, and can write only to `` `internal/<slug>-<runId>.md` ``, `` `media/<runId>/*` ``, and Factory Manager-assigned `deliverablePaths` (never `MEMORY.md` or `preferences.md`).
+  - Non-factory worker runs receive only the standard parent/child tools (`spawn_child_run`, mailbox, diffs).
 
 ### Portable Sandbox Store, Auto-Context & Board Syncing
 
 - **Read-only store materialization (`putFiles`):** Workspace-linked worker runs (standalone and Blueprint stages) materialize small text Library documents (`MEMORY.md`, `preferences.md`, `plans/*`, `docs/*`) read-only at `/deepfactory/store/` outside the git checkout via `SandboxProvider.putFiles()`, keeping `git status` clean and requiring zero host bind mounts across Local, Docker/Dokploy, DinD, and Azure ACA sandboxes.
-- **Auto-injected context:** Factory Manager turns automatically receive active Project Task Board items and `MEMORY.md` in their system prompt; workspace worker runs automatically receive the workspace goal, standing instructions, `MEMORY.md`, `/deepfactory/store/` paths, `` `/deepfactory/store/media/<runId>/` ``, and assigned `deliverablePaths`.
-- **Binary media harvesting (`getFiles`):** Binary files written by a worker under `` `/deepfactory/store/media/<runId>/` `` are harvested after each turn via `SandboxProvider.getFiles()` into `WorkspaceLibrary` (`ArtifactStore`) with `authorKind: "worker"`, `authorRunId`, path/size/safety enforcement, and compact `project_document_updated` SSE events.
-- **Automatic board lifecycle syncing:** Linking a run or Blueprint task to a board task (`projectTaskId` / `taskKey`) automatically advances `queued` to `in_progress`, appends opened PR URLs to `prRefs`, transitions finished work to `in_review` (when a PR exists) or `done`, moves failed runs or open human Blueprint gates to `needs_you`, restores `in_progress` when gates are answered, broadcasts compact `project_task_updated` SSE events, and never clobbers human-set `done` or `cancelled` states.
+- **Auto-injected context:** Factory Manager turns automatically receive active Task Board items and `MEMORY.md` in their system prompt; factory-linked worker runs automatically receive the factory goal, standing instructions, `MEMORY.md`, `/deepfactory/store/` paths, `` `/deepfactory/store/media/<runId>/` ``, and assigned `deliverablePaths`.
+- **Binary media harvesting (`getFiles`):** Binary files written by a worker under `` `/deepfactory/store/media/<runId>/` `` are harvested after each turn via `SandboxProvider.getFiles()` into `FactoryLibrary` (`ArtifactStore`) with `authorKind: "worker"`, `authorRunId`, path/size/safety enforcement, and compact `library_document_updated` SSE events (`project_document_updated` on legacy schema 1).
+- **Automatic board lifecycle syncing:** Linking an Agent Run or Blueprint Run to a board Task (`taskId` / `taskKey`; legacy `projectTaskId` alias accepted) appends the top-level Run ID to the single `linkedRunIds` list, automatically advances `queued` to `in_progress`, aggregates PR URLs from every linked Run (including a Blueprint Run's final PR) and manual `prRefs` links, transitions finished work to `in_review` (when a PR exists) or `done`, moves failed runs or open human Blueprint gates to `needs_you`, restores `in_progress` when gates are answered, broadcasts compact `task_updated` SSE events (`project_task_updated` on legacy schema 1), and never clobbers human-set `done` or `cancelled` states. Coordinator wake event kinds (`blueprint_gate_opened`, `blueprint_task_finished`) stay internally stable for queued rows.
 
 ### Turn Execution Modes, Session Rollover & Budgets
 
 - **Direct LLM loop (default, `coordinator.executionMode: "direct"`):** Executes multi-round tool calling (up to 8 rounds per wake) directly on the Control Plane against Anthropic Messages or OpenAI-compatible (OpenAI, OpenRouter, DeepSeek) endpoints configured under `llm` in `runtime.yaml`, with a deterministic offline `mock` client when running with `DEEPFACTORY_HARNESS=mock`, `llm.provider: heuristic`, or no model provider key configured in **Settings → Providers** or the environment.
 - **Optional no-repo sandbox fallback (`coordinator.executionMode: "sandbox"`):** Runs the Factory Manager on the factory's default CLI harness in a lightweight no-repo sandbox on the dedicated coordinator lane using a coordinator-scoped HMAC bearer token to `POST /api/v1/mcp/multi-agent`.
-- **Rolling session compaction & safety:** Long workspace histories compact older messages into bounded `workspaces.session_summary` checkpoints (`compacted_through_seq`), all persisted messages/tool outputs/summaries pass through `SecretRedactor`, `coordinator.maxActiveChildrenPerWorkspace` bounds active delegation fan-out, and `UsageLimits` + `budgets` enforce token/USD/daily repo-factory spend caps before every model call.
+- **Rolling session compaction & safety:** Long factory histories compact older messages into bounded `factories.session_summary` checkpoints (`compacted_through_seq`), all persisted messages/tool outputs/summaries pass through `SecretRedactor`, `coordinator.maxActiveChildrenPerWorkspace` bounds active delegation fan-out, and `UsageLimits` + `budgets` enforce token/USD/daily repo-factory spend caps before every model call.
 
 ### Debounced Lifecycle Wakes & Rate Limits
 
 - `CloudAgentRunEngine` enqueues a deduplicated `child_run_finished` event whenever a standalone workspace worker run succeeds, fails, or is cancelled.
-- `BlueprintOrchestrator` enqueues deduplicated `blueprint_gate_opened` and `blueprint_task_finished` events for workspace-linked Blueprint tasks.
+- `BlueprintOrchestrator` enqueues deduplicated `blueprint_gate_opened` and `blueprint_task_finished` (legacy kind) events for factory-linked Blueprint Runs.
 - `CoordinatorLoop` runs on its own concurrency lane (isolated from coding worker `RunSlots`), wakes immediately (`0ms`) on `user_message` events, coalesces background events arriving within `coordinator.debounceMs` (default `3000ms`) into one turn, serializes turns per workspace via database leases, skips `paused`/`archived` workspaces, backs off failed turns (up to 3 attempts), and enforces `coordinator.maxWakesPerHour` (default `30`).
 

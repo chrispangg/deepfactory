@@ -5,23 +5,25 @@ import {
   getSampleProjectDocumentRevisions,
   getSampleProjectDocuments,
   getSampleProjectTasks,
+  getSampleTaskRuns,
   getSampleWorkspaceDetail,
 } from "@/lib/sample-data";
 import type {
-  CreateProjectTaskRequest,
-  ProjectDocumentContentResponse,
-  ProjectDocumentRecord,
-  ProjectDocumentRevisionRecord,
-  ProjectTaskRecord,
-  PromoteWorkspaceFactoryPrRequest,
-  PromoteWorkspaceFactoryPrResponse,
-  RollbackProjectDocumentRequest,
-  UpdateProjectTaskRequest,
-  UpdateWorkspaceRequest,
-  UpsertProjectDocumentRequest,
-  WorkspaceDetailResponse,
-  WorkspaceMessageRecord,
-  WorkspaceRecord,
+  CreateTaskRequest,
+  LibraryDocumentContentResponse,
+  LibraryDocumentRecord,
+  LibraryDocumentRevisionRecord,
+  RunSummary,
+  TaskRecord,
+  PromoteFactoryPrRequest,
+  PromoteFactoryPrResponse,
+  RollbackLibraryDocumentRequest,
+  UpdateTaskRequest,
+  UpdateFactoryRequest,
+  UpsertLibraryDocumentRequest,
+  FactoryDetailResponse,
+  FactoryMessageRecord,
+  FactoryRecord,
 } from "@/types/api";
 
 const RELOAD_DELAY_MS = 200;
@@ -38,30 +40,30 @@ export interface PendingWorkspaceMessage {
 
 export interface TaskMutationResult {
   ok: boolean;
-  task?: ProjectTaskRecord;
+  task?: TaskRecord;
   conflict?: {
     currentVersion?: number;
-    task?: ProjectTaskRecord;
+    task?: TaskRecord;
   };
   error?: string;
 }
 
 export interface DocumentMutationResult {
   ok: boolean;
-  document?: ProjectDocumentRecord;
-  revision?: ProjectDocumentRevisionRecord;
+  document?: LibraryDocumentRecord;
+  revision?: LibraryDocumentRevisionRecord;
   conflict?: {
     currentVersion?: number;
     currentEtag?: string;
-    document?: ProjectDocumentRecord;
+    document?: LibraryDocumentRecord;
   };
   error?: string;
 }
 
 function mergeMessages(
-  current: WorkspaceMessageRecord[],
-  incoming: WorkspaceMessageRecord,
-): WorkspaceMessageRecord[] {
+  current: FactoryMessageRecord[],
+  incoming: FactoryMessageRecord,
+): FactoryMessageRecord[] {
   const index = current.findIndex((item) => item.id === incoming.id || item.seq === incoming.seq);
   const next =
     index >= 0
@@ -70,7 +72,7 @@ function mergeMessages(
   return next.sort((a, b) => a.seq - b.seq);
 }
 
-function hasActiveLease(workspace: WorkspaceRecord | undefined): boolean {
+function hasActiveLease(workspace: FactoryRecord | undefined): boolean {
   if (!workspace?.leaseOwner || !workspace.leaseExpiresAt) return false;
   const expiresAt = Date.parse(workspace.leaseExpiresAt);
   return Number.isFinite(expiresAt) && expiresAt > Date.now();
@@ -80,18 +82,18 @@ const ACTIVE_RUN_STATUSES = new Set(["queued", "running", "cancelling"]);
 const ACTIVE_TASK_STATUSES = new Set(["queued", "running"]);
 
 export function useFactoryManagerWorkspace(
-  workspaceId: string,
+  factoryId: string,
   isSampleMode: boolean,
   onWorkspaceMutated?: () => Promise<void>,
 ) {
-  const [detail, setDetail] = useState<WorkspaceDetailResponse | null>(() =>
-    isSampleMode ? getSampleWorkspaceDetail(workspaceId) : null,
+  const [detail, setDetail] = useState<FactoryDetailResponse | null>(() =>
+    isSampleMode ? getSampleWorkspaceDetail(factoryId) : null,
   );
-  const [projectTasks, setProjectTasks] = useState<ProjectTaskRecord[]>(() =>
-    isSampleMode ? getSampleProjectTasks(workspaceId) : [],
+  const [projectTasks, setProjectTasks] = useState<TaskRecord[]>(() =>
+    isSampleMode ? getSampleProjectTasks(factoryId) : [],
   );
-  const [documents, setDocuments] = useState<ProjectDocumentRecord[]>(() =>
-    isSampleMode ? getSampleProjectDocuments(workspaceId) : [],
+  const [documents, setDocuments] = useState<LibraryDocumentRecord[]>(() =>
+    isSampleMode ? getSampleProjectDocuments(factoryId) : [],
   );
   const [documentsRevision, setDocumentsRevision] = useState(0);
   const [loadError, setLoadError] = useState<{ message: string; notFound: boolean } | null>(null);
@@ -112,37 +114,37 @@ export function useFactoryManagerWorkspace(
 
   const reloadProjectTasks = useCallback(async (): Promise<void> => {
     if (isSampleMode) {
-      setProjectTasks(getSampleProjectTasks(workspaceId));
+      setProjectTasks(getSampleProjectTasks(factoryId));
       return;
     }
     try {
-      const { tasks } = await api.listProjectTasks(workspaceId, { limit: 200 });
+      const { tasks } = await api.listTasks(factoryId, { limit: 200 });
       setProjectTasks(tasks);
     } catch {
       // Non-fatal if workspace is transiently unreachable
     }
-  }, [workspaceId, isSampleMode]);
+  }, [factoryId, isSampleMode]);
 
   const reloadDocuments = useCallback(async (): Promise<void> => {
     if (isSampleMode) {
-      setDocuments(getSampleProjectDocuments(workspaceId));
+      setDocuments(getSampleProjectDocuments(factoryId));
       setDocumentsRevision((n) => n + 1);
       return;
     }
     try {
-      const { documents: nextDocs } = await api.listProjectDocuments(workspaceId, { limit: 200 });
+      const { documents: nextDocs } = await api.listLibraryDocuments(factoryId, { limit: 200 });
       setDocuments(nextDocs);
       setDocumentsRevision((n) => n + 1);
     } catch {
       // Non-fatal if workspace is transiently unreachable
     }
-  }, [workspaceId, isSampleMode]);
+  }, [factoryId, isSampleMode]);
 
   const reload = useCallback(async (): Promise<void> => {
     if (isSampleMode) {
-      setDetail(getSampleWorkspaceDetail(workspaceId));
-      setProjectTasks(getSampleProjectTasks(workspaceId));
-      setDocuments(getSampleProjectDocuments(workspaceId));
+      setDetail(getSampleWorkspaceDetail(factoryId));
+      setProjectTasks(getSampleProjectTasks(factoryId));
+      setDocuments(getSampleProjectDocuments(factoryId));
       return;
     }
     const state = loadRef.current;
@@ -152,9 +154,9 @@ export function useFactoryManagerWorkspace(
         state.again = false;
         try {
           const [next, tasksRes, docsRes] = await Promise.all([
-            api.getWorkspace(workspaceId, { messagesLimit: 100 }),
-            api.listProjectTasks(workspaceId, { limit: 200 }).catch(() => null),
-            api.listProjectDocuments(workspaceId, { limit: 200 }).catch(() => null),
+            api.getFactoryDetail(factoryId, { messagesLimit: 100 }),
+            api.listTasks(factoryId, { limit: 200 }).catch(() => null),
+            api.listLibraryDocuments(factoryId, { limit: 200 }).catch(() => null),
           ]);
           setDetail(next);
           if (tasksRes) setProjectTasks(tasksRes.tasks);
@@ -170,7 +172,7 @@ export function useFactoryManagerWorkspace(
           ) {
             setWaitingAfterSeq(null);
           }
-          if (next.workspace.status !== "active") {
+          if (next.factory.status !== "active") {
             setWaitingAfterSeq(null);
           }
         } catch (err) {
@@ -183,19 +185,19 @@ export function useFactoryManagerWorkspace(
       state.active = null;
     })();
     await state.active;
-  }, [workspaceId, isSampleMode]);
+  }, [factoryId, isSampleMode]);
 
   useEffect(() => {
-    setDetail(isSampleMode ? getSampleWorkspaceDetail(workspaceId) : null);
-    setProjectTasks(isSampleMode ? getSampleProjectTasks(workspaceId) : []);
-    setDocuments(isSampleMode ? getSampleProjectDocuments(workspaceId) : []);
+    setDetail(isSampleMode ? getSampleWorkspaceDetail(factoryId) : null);
+    setProjectTasks(isSampleMode ? getSampleProjectTasks(factoryId) : []);
+    setDocuments(isSampleMode ? getSampleProjectDocuments(factoryId) : []);
     setDocumentsRevision(0);
     setLoadError(null);
     setActionError(null);
     setPendingMessages([]);
     setWaitingAfterSeq(null);
     void reload();
-  }, [workspaceId, isSampleMode, reload]);
+  }, [factoryId, isSampleMode, reload]);
 
   // Retry initial/stale load errors when not a 404.
   useEffect(() => {
@@ -213,8 +215,10 @@ export function useFactoryManagerWorkspace(
 
   // Workspace-scoped SSE stream for live coordinator messages, wakes, tasks, docs, runs, and gates.
   useEffect(() => {
-    if (isSampleMode || !workspaceId) return;
-    const es = new EventSource(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/stream`);
+    if (isSampleMode || !factoryId) return;
+    const es = new EventSource(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/stream?schema=2`,
+    );
     let reloadTimer: number | undefined;
     let taskTimer: number | undefined;
     let docTimer: number | undefined;
@@ -235,13 +239,13 @@ export function useFactoryManagerWorkspace(
       setStreamConnected(true);
     });
 
-    es.addEventListener("workspace_message_updated", (raw) => {
+    es.addEventListener("factory_message_updated", (raw) => {
       try {
         const parsed = JSON.parse((raw as MessageEvent<string>).data) as {
-          payload?: WorkspaceMessageRecord;
+          payload?: FactoryMessageRecord;
         };
         const msg = parsed.payload;
-        if (!msg || msg.workspaceId !== workspaceId) return;
+        if (!msg || msg.factoryId !== factoryId) return;
         setDetail((current) =>
           current ? { ...current, messages: mergeMessages(current.messages, msg) } : current,
         );
@@ -264,14 +268,14 @@ export function useFactoryManagerWorkspace(
       }
     });
 
-    es.addEventListener("workspace_updated", (raw) => {
+    es.addEventListener("factory_updated", (raw) => {
       try {
         const parsed = JSON.parse((raw as MessageEvent<string>).data) as {
-          payload?: WorkspaceRecord;
+          payload?: FactoryRecord;
         };
         const ws = parsed.payload;
-        if (ws && ws.id === workspaceId) {
-          setDetail((current) => (current ? { ...current, workspace: ws } : current));
+        if (ws && ws.id === factoryId) {
+          setDetail((current) => (current ? { ...current, factory: ws } : current));
           if (ws.status !== "active") setWaitingAfterSeq(null);
         }
       } catch {
@@ -280,12 +284,12 @@ export function useFactoryManagerWorkspace(
       scheduleReload();
     });
 
-    es.addEventListener("project_task_updated", scheduleTaskReload);
-    es.addEventListener("project_document_updated", scheduleDocReload);
+    es.addEventListener("task_updated", scheduleTaskReload);
+    es.addEventListener("library_document_updated", scheduleDocReload);
 
     for (const type of [
       "run_updated",
-      "task_updated",
+      "blueprint_run_updated",
       "gate_opened",
       "gate_answered",
       "question_opened",
@@ -305,17 +309,17 @@ export function useFactoryManagerWorkspace(
       window.clearTimeout(docTimer);
       es.close();
     };
-  }, [workspaceId, isSampleMode, reload, reloadProjectTasks, reloadDocuments]);
+  }, [factoryId, isSampleMode, reload, reloadProjectTasks, reloadDocuments]);
 
   const isCoordinatorWorking =
     pendingMessages.length > 0 ||
     waitingAfterSeq !== null ||
-    hasActiveLease(detail?.workspace);
+    hasActiveLease(detail?.factory);
 
   const hasActiveChildren = Boolean(
     detail &&
       (detail.runs.some((r) => ACTIVE_RUN_STATUSES.has(r.status)) ||
-        detail.tasks.some((t) => ACTIVE_TASK_STATUSES.has(t.status))),
+        detail.blueprintRuns.some((t) => ACTIVE_TASK_STATUSES.has(t.status))),
   );
 
   // Fallback refresh while a coordinator turn or child worker is actively running.
@@ -339,12 +343,12 @@ export function useFactoryManagerWorkspace(
         { tempId, content: trimmed, createdAt: new Date().toISOString() },
       ]);
       try {
-        const { message } = await api.sendWorkspaceMessage(workspaceId, { content: trimmed });
+        const { message } = await api.sendFactoryMessage(factoryId, { content: trimmed });
         setPendingMessages((current) => current.filter((p) => p.tempId !== tempId));
         setDetail((current) =>
           current ? { ...current, messages: mergeMessages(current.messages, message) } : current,
         );
-        if (detailRef.current?.workspace.status === "active") {
+        if (detailRef.current?.factory.status === "active") {
           setWaitingAfterSeq(message.seq);
         }
         return true;
@@ -354,20 +358,20 @@ export function useFactoryManagerWorkspace(
         return false;
       }
     },
-    [workspaceId],
+    [factoryId],
   );
 
-  const updateWorkspace = useCallback(
-    async (patch: UpdateWorkspaceRequest): Promise<boolean> => {
+  const updateFactory = useCallback(
+    async (patch: UpdateFactoryRequest): Promise<boolean> => {
       setActionError(null);
       try {
         const expectedVersion =
-          patch.expectedVersion ?? detailRef.current?.workspace.version;
-        const { workspace } = await api.updateWorkspace(workspaceId, {
+          patch.expectedVersion ?? detailRef.current?.factory.version;
+        const { factory } = await api.updateFactory(factoryId, {
           ...patch,
           ...(expectedVersion !== undefined ? { expectedVersion } : {}),
         });
-        setDetail((current) => (current ? { ...current, workspace } : current));
+        setDetail((current) => (current ? { ...current, factory } : current));
         await onWorkspaceMutated?.();
         return true;
       } catch (err) {
@@ -379,7 +383,7 @@ export function useFactoryManagerWorkspace(
         return false;
       }
     },
-    [workspaceId, onWorkspaceMutated, reload],
+    [factoryId, onWorkspaceMutated, reload],
   );
 
   const stopRun = useCallback(
@@ -397,11 +401,11 @@ export function useFactoryManagerWorkspace(
     [reload, onWorkspaceMutated],
   );
 
-  const stopTask = useCallback(
-    async (taskId: string): Promise<boolean> => {
+  const stopBlueprintRun = useCallback(
+    async (blueprintRunId: string): Promise<boolean> => {
       setActionError(null);
       try {
-        await api.cancelTask(taskId);
+        await api.cancelTask(blueprintRunId);
         await Promise.all([reload(), onWorkspaceMutated?.()]);
         return true;
       } catch (err) {
@@ -413,10 +417,10 @@ export function useFactoryManagerWorkspace(
   );
 
   // Project Task Board actions
-  const createProjectTask = useCallback(
-    async (body: CreateProjectTaskRequest): Promise<TaskMutationResult> => {
+  const createTask = useCallback(
+    async (body: CreateTaskRequest): Promise<TaskMutationResult> => {
       try {
-        const { task } = await api.createProjectTask(workspaceId, body);
+        const { task } = await api.createTask(factoryId, body);
         setProjectTasks((current) => [task, ...current.filter((t) => t.id !== task.id)]);
         return { ok: true, task };
       } catch (err) {
@@ -424,16 +428,16 @@ export function useFactoryManagerWorkspace(
         return { ok: false, error: message };
       }
     },
-    [workspaceId],
+    [factoryId],
   );
 
-  const updateProjectTask = useCallback(
+  const updateTask = useCallback(
     async (
       taskIdOrKey: string,
-      patch: UpdateProjectTaskRequest,
+      patch: UpdateTaskRequest,
     ): Promise<TaskMutationResult> => {
       try {
-        const { task } = await api.updateProjectTask(workspaceId, taskIdOrKey, patch);
+        const { task } = await api.updateTask(factoryId, taskIdOrKey, patch);
         setProjectTasks((current) =>
           current.map((item) => (item.id === task.id ? task : item)),
         );
@@ -441,7 +445,7 @@ export function useFactoryManagerWorkspace(
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (err instanceof ApiError && err.status === 409) {
-          const serverTask = err.data?.task as ProjectTaskRecord | undefined;
+          const serverTask = err.data?.task as TaskRecord | undefined;
           const currentVersion =
             typeof err.data?.currentVersion === "number" ? err.data.currentVersion : undefined;
           if (serverTask) {
@@ -460,19 +464,19 @@ export function useFactoryManagerWorkspace(
         return { ok: false, error: message };
       }
     },
-    [workspaceId, reloadProjectTasks],
+    [factoryId, reloadProjectTasks],
   );
 
-  const deleteProjectTask = useCallback(
+  const deleteTask = useCallback(
     async (taskIdOrKey: string, expectedVersion?: number): Promise<TaskMutationResult> => {
       try {
-        const res = await api.deleteProjectTask(workspaceId, taskIdOrKey, expectedVersion);
+        const res = await api.deleteTask(factoryId, taskIdOrKey, expectedVersion);
         setProjectTasks((current) => current.filter((item) => item.id !== res.id));
         return { ok: true };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (err instanceof ApiError && err.status === 409) {
-          const serverTask = err.data?.task as ProjectTaskRecord | undefined;
+          const serverTask = err.data?.task as TaskRecord | undefined;
           const currentVersion =
             typeof err.data?.currentVersion === "number" ? err.data.currentVersion : undefined;
           await reloadProjectTasks();
@@ -485,7 +489,16 @@ export function useFactoryManagerWorkspace(
         return { ok: false, error: message };
       }
     },
-    [workspaceId, reloadProjectTasks],
+    [factoryId, reloadProjectTasks],
+  );
+
+  const listTaskRuns = useCallback(
+    async (taskIdOrKey: string): Promise<RunSummary[]> => {
+      if (isSampleMode) return getSampleTaskRuns(factoryId, taskIdOrKey);
+      const { runs } = await api.listTaskRuns(factoryId, taskIdOrKey);
+      return runs;
+    },
+    [factoryId, isSampleMode],
   );
 
   // Workspace Library actions
@@ -494,30 +507,30 @@ export function useFactoryManagerWorkspace(
       path?: string;
       id?: string;
       version?: number;
-    }): Promise<ProjectDocumentContentResponse | null> => {
+    }): Promise<LibraryDocumentContentResponse | null> => {
       if (isSampleMode) {
-        return getSampleProjectDocumentContent(workspaceId, target);
+        return getSampleProjectDocumentContent(factoryId, target);
       }
-      return api.getProjectDocumentContent(workspaceId, target);
+      return api.getLibraryDocumentContent(factoryId, target);
     },
-    [workspaceId, isSampleMode],
+    [factoryId, isSampleMode],
   );
 
   const listDocumentRevisions = useCallback(
-    async (documentId: string): Promise<ProjectDocumentRevisionRecord[]> => {
+    async (documentId: string): Promise<LibraryDocumentRevisionRecord[]> => {
       if (isSampleMode) {
-        return getSampleProjectDocumentRevisions(workspaceId, documentId);
+        return getSampleProjectDocumentRevisions(factoryId, documentId);
       }
-      const { revisions } = await api.listProjectDocumentRevisions(workspaceId, documentId, 100);
+      const { revisions } = await api.listLibraryDocumentRevisions(factoryId, documentId, 100);
       return revisions;
     },
-    [workspaceId, isSampleMode],
+    [factoryId, isSampleMode],
   );
 
   const upsertDocument = useCallback(
-    async (body: UpsertProjectDocumentRequest): Promise<DocumentMutationResult> => {
+    async (body: UpsertLibraryDocumentRequest): Promise<DocumentMutationResult> => {
       try {
-        const { document, revision } = await api.upsertProjectDocument(workspaceId, body);
+        const { document, revision } = await api.upsertLibraryDocument(factoryId, body);
         setDocuments((current) => {
           const exists = current.some((d) => d.id === document.id);
           const next = exists
@@ -530,7 +543,7 @@ export function useFactoryManagerWorkspace(
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (err instanceof ApiError && err.status === 409) {
-          const serverDoc = err.data?.document as ProjectDocumentRecord | undefined;
+          const serverDoc = err.data?.document as LibraryDocumentRecord | undefined;
           const currentVersion =
             typeof err.data?.currentVersion === "number" ? err.data.currentVersion : undefined;
           const currentEtag =
@@ -545,7 +558,7 @@ export function useFactoryManagerWorkspace(
         return { ok: false, error: message };
       }
     },
-    [workspaceId, reloadDocuments],
+    [factoryId, reloadDocuments],
   );
 
   const deleteDocument = useCallback(
@@ -556,7 +569,7 @@ export function useFactoryManagerWorkspace(
       expectedEtag?: string;
     }): Promise<DocumentMutationResult> => {
       try {
-        const { document } = await api.deleteProjectDocument(workspaceId, target);
+        const { document } = await api.deleteLibraryDocument(factoryId, target);
         setDocuments((current) => current.filter((d) => d.id !== document.id));
         setDocumentsRevision((n) => n + 1);
         return { ok: true, document };
@@ -574,24 +587,24 @@ export function useFactoryManagerWorkspace(
                   : undefined,
               currentEtag:
                 typeof err.data?.currentEtag === "string" ? err.data.currentEtag : undefined,
-              document: err.data?.document as ProjectDocumentRecord | undefined,
+              document: err.data?.document as LibraryDocumentRecord | undefined,
             },
           };
         }
         return { ok: false, error: message };
       }
     },
-    [workspaceId, reloadDocuments],
+    [factoryId, reloadDocuments],
   );
 
   const rollbackDocument = useCallback(
     async (
       documentId: string,
-      body: RollbackProjectDocumentRequest,
+      body: RollbackLibraryDocumentRequest,
     ): Promise<DocumentMutationResult> => {
       try {
-        const { document, revision } = await api.rollbackProjectDocument(
-          workspaceId,
+        const { document, revision } = await api.rollbackLibraryDocument(
+          factoryId,
           documentId,
           body,
         );
@@ -614,23 +627,23 @@ export function useFactoryManagerWorkspace(
                   : undefined,
               currentEtag:
                 typeof err.data?.currentEtag === "string" ? err.data.currentEtag : undefined,
-              document: err.data?.document as ProjectDocumentRecord | undefined,
+              document: err.data?.document as LibraryDocumentRecord | undefined,
             },
           };
         }
         return { ok: false, error: message };
       }
     },
-    [workspaceId, reloadDocuments],
+    [factoryId, reloadDocuments],
   );
 
   const promoteFactoryPr = useCallback(
     async (
-      body: PromoteWorkspaceFactoryPrRequest = {},
-    ): Promise<PromoteWorkspaceFactoryPrResponse> => {
-      return api.promoteWorkspaceFactoryPr(workspaceId, body);
+      body: PromoteFactoryPrRequest = {},
+    ): Promise<PromoteFactoryPrResponse> => {
+      return api.promoteFactoryPr(factoryId, body);
     },
-    [workspaceId],
+    [factoryId],
   );
 
   return {
@@ -648,12 +661,13 @@ export function useFactoryManagerWorkspace(
     reloadProjectTasks,
     reloadDocuments,
     sendMessage,
-    updateWorkspace,
+    updateFactory,
     stopRun,
-    stopTask,
-    createProjectTask,
-    updateProjectTask,
-    deleteProjectTask,
+    stopBlueprintRun,
+    createTask,
+    updateTask,
+    deleteTask,
+    listTaskRuns,
     readDocumentContent,
     listDocumentRevisions,
     upsertDocument,

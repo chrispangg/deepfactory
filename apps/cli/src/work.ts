@@ -1,6 +1,7 @@
 import { approve, reply, revise, stop } from "./answer.ts";
 import type { CliIo } from "./cli.ts";
-import { CliError } from "./cli-error.ts";
+import { CliError, type ExitMode } from "./cli-error.ts";
+import { didYouMeanSuffix } from "./did-you-mean.ts";
 import { type Context, findWork, isWorkId, list, orNotFound, watch } from "./find-work.ts";
 import { COMMAND } from "./names.ts";
 import { chooseServer } from "./remotes.ts";
@@ -18,7 +19,18 @@ interface WorkCommand {
   run: (context: Context, ...values: string[]) => Promise<number>;
 }
 
-const SERVER_FLAGS = ["remote", "server", "token", "json", "env-file"];
+const SERVER_FLAGS = [
+  "remote",
+  "server",
+  "token",
+  "json",
+  "format",
+  "jq",
+  "exit-codes",
+  "env-file",
+  "idempotency-key",
+  "yes",
+];
 const COMMANDS: Record<string, WorkCommand> = {
   send: {
     usage: 'send "<what to do>" [--branch <name>] [--no-pr] [--pushed-only] [--detach] [--wait]',
@@ -39,26 +51,48 @@ const VALUE_FLAGS = ["branch", "limit", "note", "stage"];
 /** Commands that work on a server and nowhere else. */
 export const WORK_COMMANDS = new Set(Object.keys(COMMANDS));
 
-export async function runWorkCommand(io: CliIo, command: string, positional: string[], flags: Flags): Promise<number> {
+export async function runWorkCommand(
+  io: CliIo,
+  command: string,
+  positional: string[],
+  flags: Flags,
+  _repeated: Record<string, string[]>,
+  exitMode: ExitMode,
+): Promise<number> {
   const { usage, flags: ownFlags, takes, run } = COMMANDS[command]!;
   const fullUsage = `Usage: ${COMMAND} ${usage} [--remote <name>] [--json]`;
+  const allowed = [...ownFlags, ...SERVER_FLAGS];
   // A flag with a typo could otherwise open a pull request that nobody wanted.
-  const unknown = Object.keys(flags).find((flag) => ![...ownFlags, ...SERVER_FLAGS].includes(flag));
-  if (unknown) throw new CliError(`'${COMMAND} ${command}' has no --${cleanText(unknown)}.\n${fullUsage}`);
-  const empty = VALUE_FLAGS.find((flag) => flags[flag] === true || flags[flag] === "");
-  if (empty) throw new CliError(`--${empty} needs a value.`);
+  const unknown = Object.keys(flags).find((flag) => !allowed.includes(flag));
+  if (unknown) {
+    const candidates = allowed.map((flag) => `--${flag}`);
+    throw new CliError(
+      `'${COMMAND} ${command}' has no --${cleanText(unknown)}.${didYouMeanSuffix(`--${unknown}`, candidates)}\n${fullUsage}`,
+      2,
+      "bad_input",
+    );
+  }
+  const empty = [...VALUE_FLAGS, ...SERVER_FLAGS.filter((flag) => !["json", "jq", "env-file", "yes"].includes(flag))].find(
+    (flag) => flags[flag] === true || flags[flag] === "",
+  );
+  if (empty) throw new CliError(`--${empty} needs a value.`, 2, "bad_input");
 
   const [text, id] = positional;
   if (takes[0] === "text") {
     const isSplit = positional.length > takes.length || (id !== undefined && !isWorkId(id));
-    if (isSplit) throw new CliError(`Put the text in quotes.\n${fullUsage}`);
+    if (isSplit) throw new CliError(`Put the text in quotes.\n${fullUsage}`, 2, "bad_input");
     // An ID on its own is someone who forgot the text.
-    if (!text?.trim() || (takes.includes("id") && isWorkId(text))) throw new CliError(fullUsage);
+    if (!text?.trim() || (takes.includes("id") && isWorkId(text))) {
+      throw new CliError(fullUsage, 2, "bad_input");
+    }
   }
-  if (positional.length > takes.length) throw new CliError(fullUsage);
+  if (positional.length > takes.length) throw new CliError(fullUsage, 2, "bad_input");
 
   const server = await chooseServer(io, flags);
-  return run({ io, api: createServerApi(server), server, flags }, ...positional);
+  return run(
+    { io, api: createServerApi(server), server, flags, exitMode },
+    ...positional,
+  );
 }
 
 async function followWork(context: Context, id?: string): Promise<number> {

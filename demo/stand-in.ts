@@ -222,20 +222,46 @@ function getDemoFactory(recording: Recording, snapshotId: string): RunFactoryRes
   };
 }
 
-function read(path: string, recording: Recording): Response {
+function summaryFromFrame(frame: Frame): Record<string, unknown> {
+  const { item } = frame;
+  const task = item.task;
+  const rawTitle = task.prompt.trim().split("\n")[0] ?? task.prompt;
+  const title = rawTitle.length > 120 ? `${rawTitle.slice(0, 117)}...` : rawTitle;
+  const workerName = task.scopeStack.at(-1)?.scopeWorker;
+  return {
+    ...task,
+    kind: "blueprint",
+    title,
+    ...(workerName ? { workerName } : {}),
+    runsCount: item.runsCount,
+    ...(item.activeStage ? { activeStage: item.activeStage } : {}),
+    stages: item.stages ?? [],
+    agents: item.agents ?? [],
+    ...(item.openGate ? { openGate: item.openGate } : {}),
+    openGates: item.openGates ?? [],
+    scores: item.scores,
+    missingScores: item.missingScores ?? [],
+    prRefs: item.prRefs ?? [],
+    ...(item.prUrl ? { prUrl: item.prUrl } : {}),
+  };
+}
+
+function read(path: string, search: URLSearchParams, recording: Recording): Response {
   const frames = getPlaybacks(recording).map(getFrame).reverse();
   const runs = frames.flatMap((frame) => frame.runs);
+  const kind = search.get("kind");
   switch (path) {
     case "/api/auth/me":
       return json({ authenticated: false, user: null, role: null, authEnabled: false });
-    case "/api/tasks":
-      return json({ tasks: frames.map(({ item }) => item) });
     case "/api/gates":
       return json({ gates: frames.flatMap(({ gates }) => gates) });
     case "/api/v1/runs":
+      if (kind === "blueprint") {
+        return json({ runs: frames.map(summaryFromFrame), blueprints: {} });
+      }
       return json({ runs: runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt)) });
-    case "/api/v1/workspaces":
-      return json({ workspaces: [] });
+    case "/api/v1/factories":
+      return json({ factories: [] });
     case "/api/scores":
       return json(getScores(frames));
     case "/api/v1/analytics/spend":
@@ -249,17 +275,18 @@ function read(path: string, recording: Recording): Response {
       });
   }
 
-  const [, taskId = "", taskPart] = /^\/api\/tasks\/([^/]+)(?:\/(factory))?$/.exec(path) ?? [];
-  const task = frames.find(({ item }) => item.task.id === taskId);
-  if (task) {
-    if (taskPart === "factory") {
-      const payload = getDemoFactory(recording, task.item.task.snapshotId);
+  const [, runId = "", part] = /^\/api\/v1\/runs\/([^/]+)(?:\/(diff|files|events|factory))?$/.exec(path) ?? [];
+  const blueprint = frames.find(({ item }) => item.task.id === runId);
+  if (blueprint) {
+    if (part === "factory") {
+      const payload = getDemoFactory(recording, blueprint.item.task.snapshotId);
       return payload ? json(payload) : json({ error: "Not in this demo." }, 404);
     }
-    return json(task.detail);
+    if (part) return json({ error: "Not in this demo." }, 404);
+    const { task, ...rest } = blueprint.detail;
+    return json({ ...rest, kind: "blueprint", run: { ...task, kind: "blueprint" } });
   }
 
-  const [, runId = "", part] = /^\/api\/v1\/runs\/([^/]+)(?:\/(diff|files|events|factory))?$/.exec(path) ?? [];
   const owner = frames.find(({ steps }) => runId in steps);
   if (owner) {
     if (part === "diff") return json(owner.diffs[runId]);
@@ -287,14 +314,16 @@ function write(path: string, body: Record<string, unknown>, recording: Recording
     return json({ ok: true });
   }
 
-  const isStart = path === "/api/tasks" || path === "/api/v1/runs";
-  if (isStart && (path !== "/api/tasks" || String(body.prompt).trim() !== added.prompt)) {
+  const isCanonicalRun = path === "/api/v1/runs";
+  const isLegacyTask = path === "/api/tasks";
+  if ((isCanonicalRun || isLegacyTask) && String(body.prompt).trim() !== added.prompt) {
     return refuse(`There's no agent behind this demo, so it can only run "${added.prompt}" as a Blueprint.`);
   }
-  if (isStart) {
+  if (isCanonicalRun || isLegacyTask) {
     if (state.addedAt) return refuse("You already started this one. Choose Start over to run it again.");
     remember({ addedAt: Date.now() });
-    return json({ task: getFrame(getPlaybacks(recording).at(-1)!).item.task });
+    const task = getFrame(getPlaybacks(recording).at(-1)!).item.task;
+    return isCanonicalRun ? json({ run: { ...task, kind: "blueprint" }, kind: "blueprint" }) : json({ task });
   }
 
   return refuse("There's no agent behind this demo. This works once you run it on your own server.");
@@ -302,12 +331,12 @@ function write(path: string, body: Record<string, unknown>, recording: Recording
 
 window.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
   const request = new Request(input, init);
-  const { origin, pathname } = new URL(request.url);
+  const { origin, pathname, searchParams } = new URL(request.url);
   if (origin !== window.location.origin || !/^\/(api|webhooks)\//.test(pathname)) return realFetch(input, init);
   // The search index of the docs is a file, which the build puts under `/demo` with everything else.
   if (pathname === "/api/search") return realFetch(new URL("api/search", demoUrl));
   const recording = await loading;
-  if (request.method === "GET") return read(pathname, recording);
+  if (request.method === "GET") return read(pathname, searchParams, recording);
   const body = await request.json().catch(() => ({}));
   return write(pathname, body as Record<string, unknown>, recording);
 }, window.fetch);
@@ -332,7 +361,7 @@ class RecordedEvents extends EventTarget {
         const frame = getFrame(playback);
         if (seen.get(playback.name) === frame) continue;
         seen.set(playback.name, frame);
-        this.#send("task_updated", { taskId: frame.item.task.id, payload: frame.item.task });
+        this.#send("blueprint_run_updated", { blueprintRunId: frame.item.task.id, payload: frame.item.task });
       }
     }, 250);
   }

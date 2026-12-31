@@ -56,14 +56,14 @@ blueprint:
 export const ALL_STAGES = ["plan", "code", "check", "review", "ship"];
 
 /** Approves, then checks that the task finished with every stage's work in one pull request. */
-export async function approveAndExpectOnePr(host: Host, server: Server, taskId: string, work = ALL_STAGES) {
-  await server.answer(await server.waitForGate(taskId), "approved");
-  await expectOnePr(host, server, taskId, work);
+export async function approveAndExpectOnePr(host: Host, server: Server, blueprintRunId: string, work = ALL_STAGES) {
+  await server.answer(await server.waitForGate(blueprintRunId), "approved");
+  await expectOnePr(host, server, blueprintRunId, work);
 }
 
-export async function expectOnePr(host: Host, server: Server, taskId: string, work = ALL_STAGES) {
-  expect((await server.waitForEnd(taskId)).status).toBe("completed");
-  expect(host.pushedWork(taskId)).toEqual(work);
+export async function expectOnePr(host: Host, server: Server, blueprintRunId: string, work = ALL_STAGES) {
+  expect((await server.waitForEnd(blueprintRunId)).status).toBe("completed");
+  expect(host.pushedWork(blueprintRunId)).toEqual(work);
   expect(host.forge.opened).toHaveLength(1);
 }
 

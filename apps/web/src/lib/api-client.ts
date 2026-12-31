@@ -2,8 +2,12 @@ import type {
   BenchmarkRunWithMatrix,
   BenchmarksResponse,
   BlueprintGraphPayload,
-  CreateProjectTaskRequest,
-  CreateWorkspaceRequest,
+  CreateTaskRequest,
+  CreateTaskResponse,
+  CreateFactoryRequest,
+  RunKind,
+  RunSummary,
+  TaskStartRequest,
   EnrichedGate,
   EventRecord,
   FactoryEditPrRequest,
@@ -16,12 +20,12 @@ import type {
   MissingScoreRecord,
   OnboardingStatus,
   OnboardingUpdateRequest,
-  ProjectDocumentContentResponse,
-  ProjectDocumentRecord,
-  ProjectDocumentRevisionRecord,
-  ProjectTaskRecord,
-  PromoteWorkspaceFactoryPrRequest,
-  PromoteWorkspaceFactoryPrResponse,
+  LibraryDocumentContentResponse,
+  LibraryDocumentRecord,
+  LibraryDocumentRevisionRecord,
+  TaskRecord,
+  PromoteFactoryPrRequest,
+  PromoteFactoryPrResponse,
   ProviderDefaultsRequest,
   ProviderDefaultsResponse,
   ProviderModelsResponse,
@@ -32,7 +36,7 @@ import type {
   RepoFactoryCheck,
   RepoSecretMutationResponse,
   RepoSecretsListResponse,
-  RollbackProjectDocumentRequest,
+  RollbackLibraryDocumentRequest,
   RunDetailResponse,
   RunDiffResponse,
   RunFactoryResponse,
@@ -45,20 +49,29 @@ import type {
   ScoresResponse,
   SpendAnalyticsResponse,
   TaskBudget,
-  TaskDetailResponse,
-  TaskListItem,
-  TaskRecord,
-  UpdateProjectTaskRequest,
-  UpdateWorkspaceRequest,
-  UpsertProjectDocumentRequest,
+  BlueprintRunDetailResponse,
+  BlueprintRunListItem,
+  BlueprintRunRecord,
+  UpdateTaskRequest,
+  UpdateFactoryRequest,
+  UpsertLibraryDocumentRequest,
   UserQuestionAnswer,
   UserQuestionRecord,
   WebhookDeliveriesResponse,
-  WorkspaceDetailResponse,
-  WorkspaceMessageRecord,
-  WorkspaceRecord,
-  WorkspaceSummaryItem,
+  FactoryDetailResponse,
+  FactoryMessageRecord,
+  FactoryRecord,
+  FactorySummaryItem,
 } from "@/types/api";
+
+export type AuthRole =
+  | "admin"
+  | "member"
+  | "operator"
+  | "viewer"
+  | "owner"
+  | "manager"
+  | "approver";
 
 export interface AuthProviders {
   emailPassword: boolean;
@@ -73,9 +86,11 @@ export interface AuthMeResponse {
   userId?: string | null;
   name?: string | null;
   email?: string | null;
-  role: "admin" | "member" | "operator" | "viewer" | null;
+  role: AuthRole | null;
   method?: string | null;
   authEnabled: boolean;
+  /** Present for factory-scoped keys and sessions; undefined means all factories. */
+  factories?: string[];
   /** True on a fresh install until the first instance admin signs up. */
   bootstrapRequired?: boolean;
   providers?: AuthProviders;
@@ -361,52 +376,117 @@ export const api = {
     }),
   getHealth: () => requestJson<HealthProbeResponse>("/api/health"),
   getFactory: () => requestJson<FactoryResponse>("/api/factory"),
-  listTasks: () =>
-    requestJson<{ tasks: TaskListItem[]; blueprints?: Record<string, BlueprintGraphPayload> }>(
-      "/api/tasks",
-    ),
-  getTaskDetail: (taskId: string) =>
-    requestJson<TaskDetailResponse>(`/api/tasks/${encodeURIComponent(taskId)}`),
-  getTaskFactory: (taskId: string) =>
-    requestJson<RunFactoryResponse>(`/api/tasks/${encodeURIComponent(taskId)}/factory`),
+  listBlueprintRuns: async () => {
+    const { runs, blueprints } = await requestJson<{
+      runs: Array<Record<string, unknown>>;
+      blueprints?: Record<string, BlueprintGraphPayload>;
+    }>("/api/v1/runs?kind=blueprint");
+    const tasks = runs.map((summary) => {
+      const {
+        kind: _kind,
+        title: _title,
+        taskId: _taskId,
+        prUrl,
+        prRefs,
+        currentStage: _currentStage,
+        runsCount,
+        activeStage,
+        stages,
+        agents,
+        openGate,
+        openGates,
+        scores,
+        missingScores,
+        ...record
+      } = summary;
+      const task = {
+        ...record,
+        kind: "blueprint",
+        ...(typeof prUrl === "string" ? { prUrl } : {}),
+        ...(Array.isArray(prRefs) ? { prRefs } : {}),
+      } as unknown as BlueprintRunRecord;
+      return {
+        task,
+        runsCount: typeof runsCount === "number" ? runsCount : 0,
+        ...(typeof activeStage === "string" ? { activeStage } : {}),
+        ...(Array.isArray(stages) ? { stages } : {}),
+        ...(Array.isArray(agents) ? { agents } : {}),
+        ...(openGate && typeof openGate === "object" ? { openGate } : {}),
+        ...(Array.isArray(openGates) ? { openGates } : {}),
+        scores: Array.isArray(scores) ? (scores as ScoreRecord[]) : [],
+        ...(Array.isArray(missingScores)
+          ? { missingScores: missingScores as MissingScoreRecord[] }
+          : {}),
+      } as BlueprintRunListItem;
+    });
+    return { tasks, blueprints: blueprints ?? {} };
+  },
+  getTaskDetail: async (blueprintRunId: string): Promise<BlueprintRunDetailResponse> => {
+    const response = await requestJson<Record<string, unknown>>(
+      `/api/v1/runs/${encodeURIComponent(blueprintRunId)}`,
+    );
+    const { run, kind: _kind, ...rest } = response;
+    return {
+      ...(rest as unknown as Omit<BlueprintRunDetailResponse, "task" | "kind">),
+      kind: "blueprint",
+      task: run as BlueprintRunRecord,
+    };
+  },
+  getTaskFactory: (blueprintRunId: string) =>
+    requestJson<RunFactoryResponse>(`/api/v1/runs/${encodeURIComponent(blueprintRunId)}/factory`),
   validateTaskFactory: (
-    taskId: string,
+    blueprintRunId: string,
     body: { edits: Record<string, string>; baseFiles?: Array<{ path: string; content: string }> },
     signal?: AbortSignal,
   ) =>
     requestJson<FactoryEditValidationResponse>(
-      `/api/tasks/${encodeURIComponent(taskId)}/factory/validate`,
+      `/api/v1/runs/${encodeURIComponent(blueprintRunId)}/factory/validate`,
       { method: "POST", body: JSON.stringify(body), ...(signal ? { signal } : {}) },
     ),
-  openTaskFactoryPr: (taskId: string, body: FactoryEditPrRequest) =>
-    postFactoryEditPr(`/api/tasks/${encodeURIComponent(taskId)}/factory/pr`, body),
-  createTask: (body: { prompt: string; startStage?: string }) =>
-    requestJson<{ task: TaskRecord; openGate?: GateRecord; scores?: ScoreRecord[] }>("/api/tasks", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  /** Returns as soon as the task exists, unlike `createTask`, which waits for it to stop. */
-  startTask: (body: {
+  openTaskFactoryPr: (blueprintRunId: string, body: FactoryEditPrRequest) =>
+    postFactoryEditPr(`/api/v1/runs/${encodeURIComponent(blueprintRunId)}/factory/pr`, body),
+  createBlueprintRun: async (body: { prompt: string; startStage?: string }) => {
+    const res = await requestJson<{ run: BlueprintRunRecord; kind?: string }>(
+      "/api/v1/runs?sync=true",
+      {
+        method: "POST",
+        body: JSON.stringify({ kind: "blueprint", ...body }),
+      },
+    );
+    return { task: res.run };
+  },
+  /** Returns as soon as the Blueprint Run exists, unlike `createBlueprintRun`, which waits for it to stop. */
+  startTask: async (body: {
     prompt: string;
     repo?: RunRepoSpec;
     factory?: "repo" | "server";
     triggerSource?: string;
-  }) =>
-    requestJson<{ task: TaskRecord }>("/api/tasks?sync=false", {
+  }) => {
+    const res = await requestJson<{ run: BlueprintRunRecord; kind?: string }>("/api/v1/runs", {
       method: "POST",
-      body: JSON.stringify(body),
-    }),
-  /** Stops every run of the task, with their child runs. */
-  cancelTask: (taskId: string) =>
-    requestJson<{ task: TaskRecord }>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
-      method: "POST",
-    }),
-  /** Goes on where the task failed or was stopped, without repeating the stages before that. */
-  retryTask: (taskId: string, budget?: TaskBudget) =>
-    requestJson<{ task: TaskRecord }>(`/api/tasks/${encodeURIComponent(taskId)}/retry`, {
-      method: "POST",
-      body: JSON.stringify(budget ? { budget } : {}),
-    }),
+      body: JSON.stringify({ kind: "blueprint", ...body }),
+    });
+    return { task: res.run };
+  },
+  /** Stops every run of the Blueprint Run, with their child runs. */
+  cancelTask: async (blueprintRunId: string) => {
+    const res = await requestJson<{ run: BlueprintRunRecord }>(
+      `/api/v1/runs/${encodeURIComponent(blueprintRunId)}/cancel`,
+      { method: "POST" },
+    );
+    return { task: res.run };
+  },
+  /** Goes on where the Blueprint Run failed or was stopped, without repeating the stages before that. */
+  retryBlueprintRun: async (blueprintRunId: string, budget?: TaskBudget) => {
+    const res = await requestJson<{ run: BlueprintRunRecord }>(
+      `/api/v1/runs/${encodeURIComponent(blueprintRunId)}/retry`,
+      {
+        method: "POST",
+        body: JSON.stringify(budget ? { budget } : {}),
+      },
+    );
+    return { task: res.run };
+  },
   listOpenGates: () => requestJson<{ gates: EnrichedGate[] }>("/api/gates"),
   /** Comes back once the answer is saved. Without `sync=false` it waits until the task needs someone again. */
   respondToGate: (
@@ -439,28 +519,49 @@ export const api = {
       signal,
     }),
 
-  // Cloud Agent Runs (/api/v1/runs)
-  listRuns: (params?: { status?: string; standalone?: boolean; harness?: string; limit?: number }) => {
+  // Runs (/api/v1/runs; Agent and Blueprint Runs)
+  listRuns: (params?: {
+    status?: string;
+    standalone?: boolean;
+    harness?: string;
+    limit?: number;
+    kind?: "agent" | "blueprint" | "all";
+    factoryId?: string;
+    taskId?: string;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.status) qs.set("status", params.status);
     if (params?.standalone === true) qs.set("standalone", "true");
     if (params?.harness) qs.set("harness", params.harness);
     if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.kind) qs.set("kind", params.kind);
+    if (params?.factoryId) qs.set("factoryId", params.factoryId);
+    if (params?.taskId) qs.set("taskId", params.taskId);
     const query = qs.toString();
     return requestJson<{ runs: RunRecord[] }>(`/api/v1/runs${query ? `?${query}` : ""}`);
   },
   createRun: (body: {
+    kind?: "agent" | "blueprint";
     prompt: string;
     title?: string;
     worker?: string;
     harness?: string;
     model?: string;
+    reasoningLevel?: string;
     runner?: string;
     repo?: RunRepoSpec;
     factory?: "repo" | "server";
+    factoryId?: string;
+    taskId?: string;
+    taskKey?: string;
+    startStage?: string;
     triggerSource?: string;
+    externalRef?: string;
+    parentRunId?: string;
+    author?: string;
+    budget?: { maxRunTokens?: number; maxRunCostUsd?: number; maxTaskTokens?: number; maxTaskCostUsd?: number };
   }) =>
-    requestJson<{ run: RunRecord; message: RunMessageRecord }>("/api/v1/runs", {
+    requestJson<{ run: RunRecord; kind?: RunKind; message?: RunMessageRecord; messages?: RunMessageRecord[] }>("/api/v1/runs", {
       method: "POST",
       body: JSON.stringify(body),
     }),
@@ -602,64 +703,64 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  // Factory Manager Workspaces (/api/v1/workspaces)
-  listWorkspaces: (params?: { status?: string; limit?: number }) => {
+  // Factory Manager Workspaces (/api/v1/factories)
+  listFactories: (params?: { status?: string; limit?: number }) => {
     const qs = new URLSearchParams();
     if (params?.status) qs.set("status", params.status);
     if (params?.limit) qs.set("limit", String(params.limit));
     const query = qs.toString();
-    return requestJson<{ workspaces: WorkspaceSummaryItem[] }>(
-      `/api/v1/workspaces${query ? `?${query}` : ""}`,
+    return requestJson<{ factories: FactorySummaryItem[] }>(
+      `/api/v1/factories${query ? `?${query}` : ""}`,
     );
   },
-  createWorkspace: (body: CreateWorkspaceRequest) =>
-    requestJson<{ workspace: WorkspaceRecord }>("/api/v1/workspaces", {
+  createFactory: (body: CreateFactoryRequest) =>
+    requestJson<{ factory: FactoryRecord }>("/api/v1/factories", {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  getWorkspace: (workspaceId: string, params?: { messagesLimit?: number; afterSeq?: number }) => {
+  getFactoryDetail: (factoryId: string, params?: { messagesLimit?: number; afterSeq?: number }) => {
     const qs = new URLSearchParams();
     if (params?.messagesLimit) qs.set("messagesLimit", String(params.messagesLimit));
     if (params?.afterSeq !== undefined) qs.set("afterSeq", String(params.afterSeq));
     const query = qs.toString();
-    return requestJson<WorkspaceDetailResponse>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}${query ? `?${query}` : ""}`,
+    return requestJson<FactoryDetailResponse>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}${query ? `?${query}` : ""}`,
     );
   },
-  updateWorkspace: (workspaceId: string, body: UpdateWorkspaceRequest) =>
-    requestJson<{ workspace: WorkspaceRecord }>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`,
+  updateFactory: (factoryId: string, body: UpdateFactoryRequest) =>
+    requestJson<{ factory: FactoryRecord }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}`,
       {
         method: "PATCH",
         body: JSON.stringify(body),
       },
     ),
-  sendWorkspaceMessage: (workspaceId: string, body: { content: string; author?: string }) =>
-    requestJson<{ message: WorkspaceMessageRecord; event: Record<string, unknown> }>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/messages`,
+  sendFactoryMessage: (factoryId: string, body: { content: string; author?: string }) =>
+    requestJson<{ message: FactoryMessageRecord; event: Record<string, unknown> }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/messages`,
       {
         method: "POST",
         body: JSON.stringify(body),
       },
     ),
-  attachToWorkspace: (workspaceId: string, body: { runId?: string; taskId?: string }) =>
-    requestJson<{ workspace: WorkspaceRecord; run?: RunRecord; task?: TaskRecord }>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/attach`,
+  attachToFactory: (factoryId: string, body: { runId?: string; blueprintRunId?: string; taskId?: string }) =>
+    requestJson<{ factory: FactoryRecord; run?: RunRecord; blueprintRun?: BlueprintRunRecord }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/attach`,
       {
         method: "POST",
         body: JSON.stringify(body),
       },
     ),
 
-  // Promote Workspace to factory/ PR (/api/v1/workspaces/:id/promote-factory-pr)
-  promoteWorkspaceFactoryPr: async (
-    workspaceId: string,
-    body: PromoteWorkspaceFactoryPrRequest = {},
-  ): Promise<PromoteWorkspaceFactoryPrResponse> => {
+  // Promote Workspace to factory/ PR (/api/v1/factories/:id/promote-factory-pr)
+  promoteFactoryPr: async (
+    factoryId: string,
+    body: PromoteFactoryPrRequest = {},
+  ): Promise<PromoteFactoryPrResponse> => {
     let res: Response;
     try {
       res = await fetch(
-        `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/promote-factory-pr`,
+        `/api/v1/factories/${encodeURIComponent(factoryId)}/promote-factory-pr`,
         {
           method: "POST",
           credentials: "same-origin",
@@ -681,7 +782,7 @@ export const api = {
       "ok" in parsed.value &&
       typeof (parsed.value as { ok?: unknown }).ok === "boolean"
     ) {
-      return parsed.value as PromoteWorkspaceFactoryPrResponse;
+      return parsed.value as PromoteFactoryPrResponse;
     }
     const errMsg = parsed.ok
       ? extractErrorMessage(parsed.value, res.status)
@@ -692,9 +793,9 @@ export const api = {
     });
   },
 
-  // Workspace Project Task Board (/api/v1/workspaces/:id/tasks)
-  listProjectTasks: (
-    workspaceId: string,
+  // Workspace Project Task Board (/api/v1/factories/:id/tasks)
+  listTasks: (
+    factoryId: string,
     params?: { status?: string; tag?: string; limit?: number },
   ) => {
     const qs = new URLSearchParams();
@@ -702,32 +803,48 @@ export const api = {
     if (params?.tag) qs.set("tag", params.tag);
     if (params?.limit) qs.set("limit", String(params.limit));
     const query = qs.toString();
-    return requestJson<{ tasks: ProjectTaskRecord[] }>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks${query ? `?${query}` : ""}`,
+    return requestJson<{ tasks: TaskRecord[] }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/tasks${query ? `?${query}` : ""}`,
     );
   },
-  createProjectTask: (workspaceId: string, body: CreateProjectTaskRequest) =>
-    requestJson<{ task: ProjectTaskRecord }>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks`,
+  createTask: (factoryId: string, body: CreateTaskRequest) =>
+    requestJson<CreateTaskResponse>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/tasks`,
       {
         method: "POST",
         body: JSON.stringify(body),
       },
     ),
-  updateProjectTask: (
-    workspaceId: string,
+  listTaskRuns: (factoryId: string, taskIdOrKey: string) =>
+    requestJson<{ runs: RunSummary[] }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/tasks/${encodeURIComponent(taskIdOrKey)}/runs`,
+    ),
+  startTaskRun: (
+    factoryId: string,
     taskIdOrKey: string,
-    body: UpdateProjectTaskRequest,
+    body: TaskStartRequest,
   ) =>
-    requestJson<{ task: ProjectTaskRecord }>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskIdOrKey)}`,
+    requestJson<{ run: RunRecord }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/tasks/${encodeURIComponent(taskIdOrKey)}/runs`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  updateTask: (
+    factoryId: string,
+    taskIdOrKey: string,
+    body: UpdateTaskRequest,
+  ) =>
+    requestJson<{ task: TaskRecord }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/tasks/${encodeURIComponent(taskIdOrKey)}`,
       {
         method: "PATCH",
         body: JSON.stringify(body),
       },
     ),
-  deleteProjectTask: (
-    workspaceId: string,
+  deleteTask: (
+    factoryId: string,
     taskIdOrKey: string,
     expectedVersion?: number,
   ) => {
@@ -736,73 +853,73 @@ export const api = {
         ? `?expectedVersion=${encodeURIComponent(String(expectedVersion))}`
         : "";
     return requestJson<{ deleted: true; id: string; taskKey: string }>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskIdOrKey)}${qs}`,
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/tasks/${encodeURIComponent(taskIdOrKey)}${qs}`,
       { method: "DELETE" },
     );
   },
 
-  // Workspace Library (/api/v1/workspaces/:id/documents)
-  listProjectDocuments: (
-    workspaceId: string,
+  // Workspace Library (/api/v1/factories/:id/documents)
+  listLibraryDocuments: (
+    factoryId: string,
     params?: { prefix?: string; limit?: number },
   ) => {
     const qs = new URLSearchParams();
     if (params?.prefix) qs.set("prefix", params.prefix);
     if (params?.limit) qs.set("limit", String(params.limit));
     const query = qs.toString();
-    return requestJson<{ documents: ProjectDocumentRecord[] }>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents${query ? `?${query}` : ""}`,
+    return requestJson<{ documents: LibraryDocumentRecord[] }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/documents${query ? `?${query}` : ""}`,
     );
   },
-  getProjectDocumentContent: (
-    workspaceId: string,
+  getLibraryDocumentContent: (
+    factoryId: string,
     target: { path?: string; id?: string; version?: number },
   ) => {
     const qs = new URLSearchParams();
     if (target.path !== undefined) qs.set("path", target.path);
     if (target.id !== undefined) qs.set("id", target.id);
     if (target.version !== undefined) qs.set("version", String(target.version));
-    return requestJson<ProjectDocumentContentResponse>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/content?${qs.toString()}`,
+    return requestJson<LibraryDocumentContentResponse>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/documents/content?${qs.toString()}`,
     );
   },
-  upsertProjectDocument: (workspaceId: string, body: UpsertProjectDocumentRequest) =>
+  upsertLibraryDocument: (factoryId: string, body: UpsertLibraryDocumentRequest) =>
     requestJson<{
-      document: ProjectDocumentRecord;
-      revision: ProjectDocumentRevisionRecord;
+      document: LibraryDocumentRecord;
+      revision: LibraryDocumentRevisionRecord;
       created: boolean;
-    }>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents`, {
+    }>(`/api/v1/factories/${encodeURIComponent(factoryId)}/documents`, {
       method: "PUT",
       body: JSON.stringify(body),
     }),
-  deleteProjectDocument: (
-    workspaceId: string,
+  deleteLibraryDocument: (
+    factoryId: string,
     target: { id?: string; path?: string; expectedVersion?: number; expectedEtag?: string },
   ) =>
-    requestJson<{ deleted: true; document: ProjectDocumentRecord }>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents`,
+    requestJson<{ deleted: true; document: LibraryDocumentRecord }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/documents`,
       {
         method: "DELETE",
         body: JSON.stringify(target),
       },
     ),
-  listProjectDocumentRevisions: (workspaceId: string, documentId: string, limit = 50) =>
+  listLibraryDocumentRevisions: (factoryId: string, documentId: string, limit = 50) =>
     requestJson<{
-      document: ProjectDocumentRecord;
-      revisions: ProjectDocumentRevisionRecord[];
+      document: LibraryDocumentRecord;
+      revisions: LibraryDocumentRevisionRecord[];
     }>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/revisions?limit=${limit}`,
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/documents/${encodeURIComponent(documentId)}/revisions?limit=${limit}`,
     ),
-  rollbackProjectDocument: (
-    workspaceId: string,
+  rollbackLibraryDocument: (
+    factoryId: string,
     documentId: string,
-    body: RollbackProjectDocumentRequest,
+    body: RollbackLibraryDocumentRequest,
   ) =>
     requestJson<{
-      document: ProjectDocumentRecord;
-      revision: ProjectDocumentRevisionRecord;
+      document: LibraryDocumentRecord;
+      revision: LibraryDocumentRevisionRecord;
     }>(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/rollback`,
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/documents/${encodeURIComponent(documentId)}/rollback`,
       {
         method: "POST",
         body: JSON.stringify(body),
@@ -810,12 +927,12 @@ export const api = {
     ),
 };
 
-export function workspaceDocumentRawUrl(
-  workspaceId: string,
+export function factoryDocumentRawUrl(
+  factoryId: string,
   path: string,
   version?: number,
 ): string {
   const qs = new URLSearchParams({ path, raw: "true" });
   if (version !== undefined) qs.set("version", String(version));
-  return `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/content?${qs.toString()}`;
+  return `/api/v1/factories/${encodeURIComponent(factoryId)}/documents/content?${qs.toString()}`;
 }

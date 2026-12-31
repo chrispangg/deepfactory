@@ -7,17 +7,23 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 
 ## Authentication & CSRF Rules
 
-- **Public endpoints** — `GET /api/health`, `GET /api/auth/me`, `GET /api/auth/invite?token=...`, Better Auth sign-in/sign-up/callback routes under `/api/auth/*`, `GET /api/search`, and static UI/docs routes.
-- **Protected `/api/*` & `/api/v1/*`** — When [sign-in is on](/docs/self-hosting/security-and-networking#when-no-keys-are-set), requests must supply a Better Auth session cookie, a **personal API key** via `Authorization: Bearer <key>` or `X-API-Key: <key>`, or `?token=<key>` on SSE `/stream` endpoints. Legacy `DEEPFACTORY_API_KEYS` are not accepted.
-- **RBAC** — `admin` is the instance admin; `member` is a standard signed-in user (runs, Blueprints, gates, benchmarks, own account/personal keys); the legacy `viewer` role stays read-only (`403` on mutations). Admin-only routes return `403` for members: `/api/v1/providers*`, `/api/v1/repo-secrets`, `PUT /api/v1/factory/files`, `/api/v1/users*`, `/api/v1/invitations*`.
+- **Public endpoints** — `GET /api/health`, `GET /api/auth/me`, `GET /api/auth/invite?token=...`, Better Auth sign-in/sign-up/callback routes under `/api/auth/*`, `GET /api/search`, and static UI/docs routes. `POST /api/auth/login` and `POST /api/auth/logout` exist only when static API keys are configured.
+- **Protected `/api/*` & `/api/v1/*`** — When [sign-in is on](/docs/self-hosting/security-and-networking#when-no-keys-are-set), requests must supply a Better Auth session cookie, a **personal API key** (`df_pat_...`), a configured static key via `Authorization: Bearer <key>` or `X-API-Key: <key>`, an `sf_session` cookie from static-key login, or `?token=<key>` on SSE `/stream` endpoints.
+- **RBAC** — `admin` is the instance admin; `member` is a standard signed-in user (runs, Blueprints, gates, benchmarks, own account/personal keys); legacy `operator`/`viewer` remain accepted (`viewer` stays read-only). Admin-only routes return `403` for members: `/api/v1/providers*`, `/api/v1/repo-secrets`, `PUT /api/v1/factory/files`, `/api/v1/users*`, `/api/v1/invitations*`, and global analytics.
+- **Factory scope** — Factory-scoped keys (`DEEPFACTORY_FACTORY_KEYS` or runtime.yaml `auth.apiKeys[].factories`) carry a role `owner`, `manager`, `approver`, or `viewer` and can only access their listed factories. Direct access to an out-of-scope factory, task, run, library document, gate, question, or SSE stream returns `403` with `code: "FORBIDDEN_SCOPE"`; a role that lacks the capability returns `403` with `code: "FORBIDDEN_ROLE"`. Scoped lists and SSE streams filter to the allowed factories and drop events without an in-scope `factoryId`. An approval-gate denial returns `code: "GATE_APPROVAL_REQUIRES_HUMAN"`. Error bodies keep the legacy `error` string and add `code` additively.
 - **CSRF protection** — Better Auth validates its own `Origin`/Fetch-Metadata rules, and the Control Plane rejects cross-site mutating requests when `Sec-Fetch-Site` is present and not `same-origin`/`none`.
+- **Idempotency keys** — Mutating API requests (`POST`, `PUT`, `PATCH`, `DELETE`) under `/api/*` and `/api/v1/*` may send an `Idempotency-Key` header. See [Idempotency Keys](#idempotency-keys).
+- **Cursor pagination** — List endpoints accept `?limit=<n>&cursor=<nextCursor>` and return `nextCursor` when more rows exist. See [Cursor Pagination](#cursor-pagination).
 
 ## Health & Authentication
 
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers, with `repoFactories` and, if that's `false`, `repoFactoriesOffReason`, and a `providers` block (`configured` count plus `defaults`, or `null`) when provider credentials are wired (`503` if DB unreachable) |
-| `GET` | `/api/auth/me` | Returns `{ authenticated, user, userId, name, email, role, method, authEnabled, bootstrapRequired, providers }` for the current session cookie or personal key. `user` is the display email; `bootstrapRequired` is true while a fresh database has zero users; `providers` is `{ emailPassword, google, github }` |
+| `GET` | `/api/auth/me` | Returns `{ authenticated, user, userId, name, email, role, method, authEnabled, bootstrapRequired, providers }` (plus `factories` for factory-scoped principals, omitted for global keys/sessions) for the current session cookie, personal key, static key or header credentials. `bootstrapRequired` is true while a fresh database has zero users; `providers` is `{ emailPassword, google, github }`. Also `signInNotSetUp: true` when other machines can use the server without signing in and nobody chose that |
+| `GET` | `/api/version` | Returns [`{ version, features }`](#checking-what-a-server-supports). Needs auth when sign-in is on; readable by any authenticated role, including scoped keys |
+| `POST` | `/api/auth/login` | Static-key compatibility login (only when `auth.apiKeys`/`DEEPFACTORY_*_KEYS` are configured; otherwise `404`). Exchanges `{ apiKey }` (also accepts `key` or `token`) for a signed `HttpOnly` `sf_session` cookie (`SameSite=Lax`). Scoped key sessions carry their `factories` scope in the signed cookie and response, so they cannot escalate to global access |
+| `POST` | `/api/auth/logout` | Clears the static `sf_session` cookie when static keys are configured (otherwise `404`); Better Auth sessions use `POST /api/auth/sign-out` |
 | `GET` | `/api/auth/invite?token=<token>` (or `POST { token }`) | Validates a one-time invitation and sets the short-lived `df_invite` cookie used while the invitee signs up with email/password or OAuth. Returns `{ valid, email, role }`, or `404 { valid: false, reason }` |
 | `POST` | `/api/auth/sign-up/email` | Better Auth email/password sign-up `{ name, email, password }`. Allowed only for first-admin bootstrap or with a valid `df_invite` cookie matching `email`; open registration returns `403 invitation_required` |
 | `POST` | `/api/auth/sign-in/email` | Better Auth email/password sign-in `{ email, password }`; sets the `HttpOnly` `SameSite=Lax` session cookie |
@@ -25,8 +31,7 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 | `GET` | `/api/auth/callback/:provider` | OAuth callback handled by Better Auth |
 | `GET` | `/api/auth/get-session` | Better Auth session lookup used by clients |
 | `POST` | `/api/auth/change-password` | Change the signed-in user's password `{ currentPassword, newPassword, revokeOtherSessions? }` |
-| `POST` | `/api/auth/sign-out` | Ends the current session and clears the session cookie. The old `/api/auth/login` and `/api/auth/logout` endpoints are removed (`404`) |
-| `GET` | `/api/version` | Returns [`{ version, features }`](#checking-what-a-server-supports). Needs auth when sign-in is on |
+| `POST` | `/api/auth/sign-out` | Ends the current Better Auth session and clears the session cookie |
 
 ### Accounts, Personal API Keys, Users & Invitations
 
@@ -58,8 +63,48 @@ Look for a name in `features` instead of comparing versions. A server from befor
 | `repo-check` | [`POST /api/v1/repos/check`](#checking-a-repo) |
 | `repo-commit` | [`repo.commit`](/docs/cloud-runs/launching-runs#where-the-work-starts), and an error when a branch is missing |
 | `repo-filter` | [`?repo=`](#listing-one-repos-work) on tasks and runs |
-| `manager` | [Factory Manager Workspaces (`/api/v1/workspaces`)](#factory-manager-workspaces-apiv1workspaces) and workspace SSE streams (enabled by default; opt out via `coordinator.enabled: false` in `runtime.yaml`) |
+| `manager` | [Factory API (`/api/v1/factories`)](#factory-api-apiv1factories) and factory SSE streams, including legacy `/api/v1/workspaces` aliases (enabled by default; opt out via `coordinator.enabled: false` in `runtime.yaml`) |
 | `provider-credentials` | [Provider Credentials & Onboarding](#provider-credentials-onboarding-apiv1providers-apiv1onboarding) and the `providers` block in `/api/health` |
+| `cursor-pagination` | `cursor`/`nextCursor` on list endpoints ([Cursor Pagination](#cursor-pagination)) |
+| `idempotency-keys` | `Idempotency-Key` replay/conflict handling ([Idempotency Keys](#idempotency-keys)) |
+
+### Idempotency Keys
+
+Send `Idempotency-Key: <key>` on any `POST`, `PUT`, `PATCH`, or `DELETE` request under `/api/*` or `/api/v1/*` (for example Factory create, Task create/update, Run create, Library PUT, task/run start/cancel/retry, gate answers). `GET` and `HEAD` are unaffected.
+
+- **Same key + same request** (same principal, method, path with query string, and body hash) replays the stored response status and body without repeating side effects, with header `Idempotency-Replayed: true`.
+- **Same key + different request** returns `409` with `code: "IDEMPOTENCY_KEY_CONFLICT"`; the key itself is never echoed.
+- **Scoped per principal** — the stored row includes a hash of the principal's credential and identity, so different users or API keys never replay or conflict with each other.
+- **24-hour expiry** — rows store `createdAt`/`expiresAt` (24 h) and expired rows are purged lazily on write/get.
+- **No secrets stored** — only a SHA-256 hash of the key, method/path, a SHA-256 body hash, and the response status/body are stored (never the raw key or request body). Invalid keys (empty, over 255 characters, or control characters) return `400 code: "INVALID_IDEMPOTENCY_KEY"`.
+- **Idempotent response storage** — applies to a route's final success or error response; stored responses are replayed with the same status/body.
+
+```bash
+curl -s -X POST http://localhost:4310/api/v1/factories \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: create-docs-factory" \
+  -d '{"name":"Docs"}'
+```
+
+### Cursor Pagination
+
+These list endpoints accept `?limit=<n>&cursor=<token>` and include `nextCursor` in the response body when more rows exist:
+
+| Endpoint | Ordering | Notes |
+| --- | --- | --- |
+| `GET /api/v1/factories` | `updated_at DESC, id DESC` | `limit` default 50, max 200 |
+| `GET /api/v1/factories/:id/tasks` | `updated_at DESC, id DESC` | `limit` default 50, max 200 |
+| `GET /api/v1/factories/:id/documents` | `path ASC, id ASC` | `limit` default 100, max 200 |
+| `GET /api/v1/runs` (`kind=agent\|blueprint\|all`) | `updated_at DESC, id DESC` | `limit` default 50, max 500; `kind=all` merges both with the same total order |
+| `GET /api/gates` | `created_at DESC, id DESC` | `limit` default 50, max 200; filters by status/factory/task/run |
+| `GET /api/tasks` (legacy Blueprint Run list alias) | `updated_at DESC, id DESC` | returns `nextCursor` alongside `tasks` and `blueprints` |
+
+Cursors are opaque base64url keyset tokens encoding the last row's sort columns; clients must pass back the exact `nextCursor`. A malformed cursor returns `400`. Responses keep their existing envelope keys and add `nextCursor` only when more rows exist, so a last page has no `nextCursor`.
+
+```bash
+curl -s "http://localhost:4310/api/v1/runs?kind=blueprint&limit=20&cursor=$NEXT"
+```
 
 ### Checking a Repo
 
@@ -78,27 +123,29 @@ When auth is on, `answeredBy` and `author` are always the user that the key or c
 
 ## Factory, Blueprints, Gates & Scores
 
+The `/api/tasks...` routes are legacy aliases for Blueprint Run behaviour: they keep their `{ task, ... }` response shape and include both legacy (`taskId`, `workspaceId`, `factorySource`, `factoryName`) and canonical (`blueprintRunId`, `factoryId`, `definitionSource`, `definitionName`) field names. Responses carry `Deprecation: true` and `Link: </api/v1/runs>; rel="successor-version"`. New code should use the unified Run API below (`kind: "blueprint"`). Legacy bodies also accept `projectTaskId`, `taskId`, and `taskKey` to link a board Task. Budget fields keep their existing names (`maxTaskTokens`, `maxTaskCostUsd`) and cap a Blueprint Run. These legacy routes resolve the Blueprint Run's owning factory and enforce the same factory-scope role matrix; out-of-scope direct access returns `403 FORBIDDEN_SCOPE`.
+
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`). `scopePath` lists the groups a node is in, outermost first, and a group's last stage links to whatever follows the group. [Stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) lead to a node of the `kind` `merge`, whose `merges` lists them |
-| `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `question_opened`, `question_answered`, `scores_updated`, `workspace_updated`, `workspace_message_updated`). Optional `?taskId=`, `?runId=`, and `?workspaceId=` filters |
-| `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`, [`?repo=`](#listing-one-repos-work)), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), `openGates`, `scores` and [`missingScores`](#missing-scores). `openGate` is the one that has been open longest. `blueprints` has the Blueprint of each task whose factory came from its repo, by `snapshotId` |
-| `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo?, factory?, budget? }`. Runs synchronously by default; pass `?sync=false` to run in background |
-| `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, questions, events, scores, missingScores, usage, limit, reachedLimit?, blueprintGraph?, sessions?, foremanRunId? }` for one task. `questions` holds its agents' `AskUserQuestion` records. Each run carries its `sessionId`; `sessions` lists each worker conversation (the Factory Foreman's root session first) with stage names, model, tokens, cost and status. `blueprintGraph` comes from the task's pinned factory snapshot |
+| `GET` | `/api/events/stream` | Global SSE stream. Default `schema=1` (or no `schema`) emits the legacy event names (`workspace_updated`, `workspace_message_updated`, `project_task_updated` for board Tasks, `project_document_updated`, `task_updated` for Blueprint Runs) with legacy `workspaceId`/`taskId` fields; `?schema=2` emits canonical events (`factory_updated`, `factory_message_updated`, `task_updated` exclusively for board Tasks, `library_document_updated`, `blueprint_run_created` / `blueprint_run_updated` for Blueprint Runs, `run_updated`, plus gate/question/score/event frames with `factoryId`/`blueprintRunId`). Optional `?factoryId=` (`workspaceId` legacy alias), `?blueprintRunId=` (`taskId` legacy alias), and `?runId=` filters. Factory-scoped keys receive only messages whose `factoryId` is in scope (unscoped events are dropped); an out-of-scope `?factoryId=`/`?runId=`/`?blueprintRunId=` returns `403 FORBIDDEN_SCOPE` |
+| `GET` | `/api/tasks` | Legacy Blueprint Run list (`?limit=50`, `?cursor=`, [`?repo=`](#listing-one-repos-work), optional `?factoryId=` scoped filter), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), `openGates`, `scores` and [`missingScores`](#missing-scores), plus derived `prUrl`/`prRefs`. `openGate` is the one that has been open longest. `blueprints` has the Blueprint of each run whose factory came from its repo, by `snapshotId`. Factory-scoped keys see only runs in scope |
+| `POST` | `/api/tasks` | Legacy Blueprint Run create `{ prompt, startStage?, triggerSource?, repo?, factory?, budget?, projectTaskId?, taskId?, taskKey?, factoryId?, workspaceId? }`. Runs synchronously by default; pass `?sync=false` to run in background. Factory-scoped keys must supply an in-scope `factoryId` or link a Task in an allowed factory (`403 FORBIDDEN_SCOPE` otherwise) |
+| `GET` | `/api/tasks/:id` | Legacy Blueprint Run detail: returns `{ task, stages, runs, gates, questions, events, scores, missingScores, usage, limit, reachedLimit?, blueprintGraph?, sessions?, foremanRunId?, prUrl?, prRefs? }`. `questions` holds its agents' `AskUserQuestion` records. Each run carries its `sessionId`; `sessions` lists each worker conversation (the Factory Foreman's root session first) with stage names, model, tokens, cost and status. `blueprintGraph` comes from the run's pinned factory snapshot |
 | `GET` | `/api/tasks/:id/sessions` | Lists the task's worker sessions (`{ sessions, foremanRunId? }`). Also served at `/api/v1/tasks/:id/sessions` |
 | `GET` | `/api/sessions/:id` | Returns `{ session, runs, gates, questions, events }` for one worker session. Tasks saved before sessions existed are rebuilt from their runs. Also served at `/api/v1/sessions/:id` |
-| `GET` | `/api/tasks/:id/factory` | Returns `{ snapshotId, sourceKind, factorySource?, gitSha?, factory, blueprintGraph, files, filesAvailable, edit? }` — the exact pinned factory version, Blueprint, source files, and whether this account can propose edits as a pull request |
-| `POST` | `/api/tasks/:id/factory/validate` | Validates `{ edits, baseFiles? }` for a repo-backed task against the Open Factory Spec `v0.2.0` schema and the server's repo-factory limits, returning `{ ok, problems, notices }`. Refuses server-factory runs (`400`) and `viewer` accounts (`403`) |
-| `POST` | `/api/tasks/:id/factory/pr` | Validates `{ edits, baseCommit?, baseFiles?, title?, body?, expectedEditRevision?, allowConcurrentPr? }`, cleanly 3-way merges onto the repo's default branch if it moved on, pushes a new branch, and opens a pull request (`201`) without changing the active task's pinned snapshot. Returns `409` on concurrent edits (`concurrent_edit`) or merge/validation conflicts (`merge_conflict`, `merge_validation_failed`) with `latestCommit` and `latestFiles`, and `403` when the git token lacks push or PR permissions |
-| `POST` | `/api/tasks/:id/cancel` | [Stops the task](/docs/concepts/blueprints-and-gates#stopping-a-task) and all its runs (`202`). Does nothing if it was already stopped |
-| `POST` | `/api/tasks/:id/retry` | [Retries a failed or stopped task](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended, or one that waits for an approval while another stage has failed (`202`, or `?sync=true` to wait). Optional body `{ budget? }` |
-| `GET` | `/api/gates` | Lists open human gates (pass `?all=true` to include answered/expired gates) |
-| `POST` | `/api/gates/:id/respond` | Answers a gate `{ answer, note?, answeredBy? }` and resumes the Blueprint task. The reply's `openGates` has the [next gate](/docs/concepts/blueprints-and-gates#where-an-answer-leads), if one opened, and any others that are still open. `openGate` is the oldest of them. Pass `?sync=false` to get `{ gate }` at once (`202`) while the task carries on. If the gate isn't open any more, returns `409` with the `gate`, which says who answered it. A gate's `stageName` is a group when the gate is on a group |
-| `GET` | `/api/questions` | Lists `AskUserQuestion` records, open by default (`?status=open\|answered\|all`), filterable by `?runId=`, `?taskId=`, and `?workspaceId=` |
-| `POST` | `/api/questions/:id/answer` | Answers an open agent question and returns `{ question }`. Body `{ answers, answeredBy? }`: `answers` is an array of `{ question?, header?, selected?, other? }` (matched by question/header or position) or a map of question/header to an answer string or label list. `selected` labels must be one of the offered options; `other` carries a written answer. Returns `409` with the answered `question` if it was already answered, or `400` when an answer is missing or invalid |
+| `GET` | `/api/tasks/:id/factory` | Legacy Blueprint Run route (`Deprecation: true`, `Link: </api/v1/runs>`). Returns `{ snapshotId, sourceKind, definitionSource?, factorySource?, gitSha?, factory, blueprintGraph, files, filesAvailable, edit? }` — the exact pinned factory version, Blueprint, source files, and whether this account can propose edits as a pull request |
+| `POST` | `/api/tasks/:id/factory/validate` | Validates `{ edits, baseFiles? }` for a repo-backed task against the Open Factory Spec `v0.2.0` schema and the server's repo-factory limits, returning `{ ok, problems, notices }`. Refuses server-factory runs (`400`), `viewer` accounts (`403`), and scoped keys without `owner`/global operator capability on the owning factory (`403 FORBIDDEN_ROLE`/`FORBIDDEN_SCOPE`) |
+| `POST` | `/api/tasks/:id/factory/pr` | Validates `{ edits, baseCommit?, baseFiles?, title?, body?, expectedEditRevision?, allowConcurrentPr? }`, cleanly 3-way merges onto the repo's default branch if it moved on, pushes a new branch, and opens a pull request (`201`) without changing the active task's pinned snapshot. Returns `409` on concurrent edits (`concurrent_edit`) or merge/validation conflicts (`merge_conflict`, `merge_validation_failed`) with `latestCommit` and `latestFiles`, and `403` when the git token lacks push or PR permissions. Requires factory `owner` capability or global operator/admin |
+| `POST` | `/api/tasks/:id/cancel` | [Stops the Blueprint Run](/docs/concepts/blueprints-and-gates#stopping-a-task) and all its runs (`202`). Does nothing if it was already stopped. Canonical: `POST /api/v1/runs/:id/cancel`. Factory-scoped keys need `manager`+ in the owning factory |
+| `POST` | `/api/tasks/:id/retry` | [Retries a failed or stopped Blueprint Run](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended, or one that waits for an approval while another stage has failed (`202`, or `?sync=true` to wait). Optional body `{ budget? }`. Canonical: `POST /api/v1/runs/:id/retry`. Factory-scoped keys need `manager`+ in the owning factory |
+| `GET` | `/api/gates` | Lists human gates with `?status=open\|answered\|expired\|all` (default `open`; `?all=true` remains a legacy alias), `?factoryId=` (`?workspaceId=` alias), `?taskId=` (Board Task ID/`DF-N` or Blueprint Run ID; `?blueprintRunId=` alias), `?runId=`, and `?limit=`/`?cursor=` (`nextCursor`). Returns `{ gates: [{ gate, taskPrompt, taskStatus, stageOutput? }] }`. Factory-scoped keys see only gates whose Blueprint Run belongs to an allowed factory; an out-of-scope `factoryId`/`taskId`/`runId` filter returns `403 FORBIDDEN_SCOPE` |
+| `POST` | `/api/gates/:id/respond` | Answers a gate `{ answer, note?, answeredBy? }` and resumes the Blueprint task. Requires a global `operator`/`admin` key or a scoped `owner`/`approver` key for the owning factory; scoped `manager`/`viewer` (and global `viewer`) keys get `403` with `code: "GATE_APPROVAL_REQUIRES_HUMAN"`, and a gate with no owning factory requires a global `operator`/`admin` key. The reply's `openGates` has the [next gate](/docs/concepts/blueprints-and-gates#where-an-answer-leads), if one opened, and any others that are still open. `openGate` is the oldest of them. Pass `?sync=false` to get `{ gate }` at once (`202`) while the task carries on. If the gate isn't open any more, returns `409` with the `gate`, which says who answered it. A gate's `stageName` is a group when the gate is on a group |
+| `GET` | `/api/questions` | Lists `AskUserQuestion` records, open by default (`?status=open\|answered\|all`), filterable by `?runId=`, `?blueprintRunId=` (`?taskId=` legacy alias), and `?factoryId=` (`?workspaceId=` legacy alias). Factory-scoped keys see only questions in scope; an out-of-scope `?factoryId=`/`?runId=`/`?blueprintRunId=` returns `403 FORBIDDEN_SCOPE` |
+| `POST` | `/api/questions/:id/answer` | Answers an open agent question and returns `{ question }`. Requires manager-or-higher capability in the owning factory (global `operator`/`admin` or scoped `owner`/`manager`); scoped `approver`/`viewer` keys are read-only on questions. Body `{ answers, answeredBy? }`: `answers` is an array of `{ question?, header?, selected?, other? }` (matched by question/header or position) or a map of question/header to an answer string or label list. `selected` labels must be one of the offered options; `other` carries a written answer. Returns `409` with the answered `question` if it was already answered, or `400` when an answer is missing or invalid |
 | `GET` | `/api/automations` | Lists configured automations and webhooks |
-| `POST` | `/api/automations/:name/trigger` | Manually dispatches a named automation with optional JSON body payload |
-| `GET` | `/api/scores` | Lists persisted scorer evaluations and summary (`total`, `passed`, `failed`, `passRate`, `avgScore`, `unscored`), and [`missingScores`](#missing-scores). Optional `?taskId=` filter |
+| `POST` | `/api/automations/:name/trigger` | Manually dispatches a named server-factory automation with optional JSON body payload. Global `operator`/`admin` only; factory-scoped keys are denied (`403 FORBIDDEN_ROLE`) |
+| `GET` | `/api/scores` | Lists persisted scorer evaluations and summary (`total`, `passed`, `failed`, `passRate`, `avgScore`, `unscored`), and [`missingScores`](#missing-scores). Optional `?blueprintRunId=` (`?taskId=` legacy alias) filter. Factory-scoped keys see only scores for Tasks in scope; an out-of-scope filter returns `403 FORBIDDEN_SCOPE` |
 
 ### Listing One Repo's Work
 
@@ -174,86 +221,112 @@ Each run records which agent did the work. In `GET /api/tasks`, `agents` lists t
 
 ### Missing Scores
 
-`missingScores` lists scorers whose [model gave no answer](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer), each with its `scorerName`, `model`, `reason` and `createdAt`, plus the `taskId`, `runId` and `stageName` it was about. They aren't in `scores`, and `passRate` and `avgScore` leave them out. In `GET /api/scores`, each entry is `{ missing, taskPrompt }`, and `summary.unscored` counts them.
+`missingScores` lists scorers whose [model gave no answer](/docs/foundry-config/scorers-and-benchmarks#when-the-model-doesnt-answer), each with its `scorerName`, `model`, `reason` and `createdAt`, plus the `blueprintRunId` (legacy `taskId` on `/api/tasks` responses), `runId` and `stageName` it was about. They aren't in `scores`, and `passRate` and `avgScore` leave them out. In `GET /api/scores`, each entry is `{ missing, taskPrompt }`, and `summary.unscored` counts them.
 
 Scoring the run again replaces the entry, with a score or a newer reason.
 
-## Cloud Agent Runs (`/api/v1/runs`)
+## Runs: Agent Runs & Blueprint Runs (`/api/v1/runs`)
 
-`GET /api/v1/runs` also takes [`?repo=`](#listing-one-repos-work), to list one repo's runs.
+Externally every top-level execution is a **Run** with a `kind` discriminator: `"agent"` for a Cloud Agent Run (`run-*`) or `"blueprint"` for a Blueprint Run (`task-*`). Blueprint stage/child Agent Runs stay in `runs` with `blueprintRunId` and are not top-level Task links. `GET /api/v1/runs` also takes [`?repo=`](#listing-one-repos-work), to list one repo's runs.
+
+Every run endpoint resolves the run's owning factory (`run.factoryId`, or the Blueprint Run/Task factory for Blueprint Runs and their stage runs). Factory-scoped keys see and control only runs in their factories; runs with no factory are visible only to global keys. Reading requires scope `read` (any scoped role); `POST /api/v1/runs` and run mutations (followups, cancel, retry, interrupt, score, children, mailbox) require `manager` or `owner`. Out-of-scope direct access returns `403 FORBIDDEN_SCOPE`. Starting a run with a scoped key must supply a `factoryId`, linked Task, or `parentRunId` whose factory is in scope (otherwise `403 FORBIDDEN_SCOPE`); a child run inherits its parent's factory.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/v1/runs` | Lists runs. Query params: `status` (CSV), `harness`, `parentRunId`, `standalone=true`, `limit` (default `50`) |
-| `POST` | `/api/v1/runs` | Enqueues a new run (`202`, or `?sync=true` for `201`). Body: `{ prompt, title?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, factory?, triggerSource?, externalRef?, parentRunId?, author?, budget? }`. A `worker` that isn't in the factory is refused (`400`) |
-| `GET` | `/api/v1/runs/:id` | Returns `{ run, messages, eventsCount, scores, missingScores, children, subagents, mailbox, questions }`, including the run's `AskUserQuestion` records. `subagents` lists inline shared-sandbox subagent records (`mode: "inline"`, prompt/status/summary/usage), also persisted at `run.outputs.inlineSubagents`; `children` lists separate-sandbox child runs. `run.factorySnapshotId` names [the factory version the run uses](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses), except for a Blueprint's stages, which use their task's `snapshotId`. Failed runs include classified diagnostics (attempt count, code/reason, ComputeSDK placement/uid/preflight) in `run.outputs.preAgentDiagnostics` and their error events |
-| `GET` | `/api/v1/runs/:id/events` | Lists normalized events for a run. Optional `?afterSeq=<n>`. Pre-agent retry diagnostics appear as non-fatal `error` events with code `PRE_AGENT_RETRY` (and `MODEL_CONNECTION_RETRY` for pre-activity model connection failures) plus redacted `metadata` (`attempt`, `nextAttempt`, `maxAttempts`, `classification`, `code`, `reason`, `phase`, `sandboxId`, `provider`, `providerSandboxId`, `region`, `image`, `placement`, `sandboxUid`, `preflight`, and `retries` on final failure events). Failed runs persist the same summary on `run_status` metadata and `run.outputs.preAgentDiagnostics` |
-| `GET` | `/api/v1/runs/:id/stream` | Per-run SSE stream; replays backlog honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames |
-| `GET` | `/api/v1/runs/:id/diff` | Returns `{ runId, snapshotKey, stats, unifiedDiff, untrackedFiles }`, compared with the commit the run's branch started from |
-| `GET` | `/api/v1/runs/:id/files` | Unpacks `WorkspaceSnapshotBundle` v2 into `{ runId, snapshotKey, capturedAt, files[] }` with 16 KiB UTF-8 previews and binary detection |
-| `GET` | `/api/v1/runs/:id/factory` | Returns `{ snapshotId, sourceKind, factorySource?, gitSha?, factory, blueprintGraph, files, filesAvailable, edit? }` — the exact pinned factory version, Blueprint, source files, and whether this account can propose edits as a pull request |
-| `POST` | `/api/v1/runs/:id/factory/validate` | Validates `{ edits, baseFiles? }` for a repo-backed run against the Open Factory Spec `v0.2.0` schema and repo-factory limits (`{ ok, problems, notices }`). Refuses server-factory runs (`400`) and `viewer` accounts (`403`) |
-| `POST` | `/api/v1/runs/:id/factory/pr` | Same as `POST /api/tasks/:id/factory/pr` for a standalone or stage run (`201` on PR creation, `409` on concurrent edit or merge conflict, `403` on missing push/PR token permissions); the active run keeps its pinned snapshot unchanged |
-| `POST` | `/api/v1/runs/:id/followups` | Submits a follow-up turn `{ content, author? }` (`202`, or `?sync=true` for `200`). Returns `409` if paused on a gate |
-| `POST` | `/api/v1/runs/:id/cancel` | Requests cooperative cancellation (`202`) |
-| `POST` | `/api/v1/runs/:id/interrupt` | Interrupts an actively running turn (`202`, or `409` if not running) |
-| `GET` | `/api/v1/runs/:id/scores` | Returns `{ scores, missingScores }`, the scorer evaluations recorded for this run |
-| `POST` | `/api/v1/runs/:id/score` | Scores a run on demand (`201`), and returns the new `{ scores, missingScores }`. Optional body `{ scorerSlug? }` |
+| `GET` | `/api/v1/runs` | Lists Runs. By default (`kind` absent or `agent`) preserves the Agent Run listing; add `kind=agent\|blueprint\|all`, `factoryId`, and `taskId` (Task ID or `taskKey`) filters. Also `status` (CSV), `harness`, `parentRunId`, `standalone=true`, `limit` (default `50`), and `cursor`/`nextCursor` pagination. Agent entries include `kind: "agent"`; Blueprint Run summaries spread the Blueprint Run record with `kind: "blueprint"`, `title`/prompt snippet, linked board `taskId?`, `prUrl?`/`prRefs?`, stages/agents/scores/open gates, `createdAt`, and `updatedAt`. Factory-scoped keys see only in-scope runs (unaffiliated standalone runs are hidden); an out-of-scope `factoryId`/`taskId`/`parentRunId` filter returns `403 FORBIDDEN_SCOPE` |
+| `POST` | `/api/v1/runs` | Creates a top-level Run (`202 { run, kind }` async by default; `?sync=true` waits and returns `201`, or `200` for `?sync=true` Blueprint retry). Body: `{ kind?: "agent"\|"blueprint" (default "agent"), prompt, title?, factoryId?, taskId?, taskKey?, repo?, factory?, budget?, triggerSource?, externalRef? }` plus agent fields (`worker?`, `harness?`, `model?`, `reasoningLevel?`, `runner?`, `parentRunId?`, `author?`) or blueprint `startStage?`. `projectTaskId` is accepted as a legacy alias for `taskId`. A Task links the created top-level Run into its `linkedRunIds`; `factoryId` scopes/attaches the Run and a Task's Factory is inferred/verified. A `worker`/`startStage`/repo/factory that can't start is refused (`400`) before creating anything. Factory-scoped keys must start inside an allowed factory (`403 FORBIDDEN_SCOPE` when no factory or linked task/parent is scoped); child runs inherit the parent factory |
+| `GET` | `/api/v1/runs/:id` | Resolves either ID space (`run-*` or `task-*`, IDs are unique). Agent Run: `{ kind: "agent", run: { ..., kind: "agent" }, messages, eventsCount, scores, missingScores, children, subagents, mailbox, questions }`, including inline shared-sandbox subagent records (`mode: "inline"`, also in `run.outputs.inlineSubagents`) and classified failed-run diagnostics. Blueprint Run: `{ kind: "blueprint", run, stages, runs, gates, questions, events, scores, missingScores, usage, limit, reachedLimit?, blueprintGraph?, sessions?, foremanRunId?, prUrl?, prRefs? }` with `run.kind = "blueprint"` |
+| `GET` | `/api/v1/runs/:id/events` | Lists normalized events for either kind. Optional `?afterSeq=<n>`. Agent pre-agent retry diagnostics appear as non-fatal `error` events with code `PRE_AGENT_RETRY` (and `MODEL_CONNECTION_RETRY` for pre-activity model connection failures) plus redacted `metadata` (`attempt`, `nextAttempt`, `maxAttempts`, `classification`, `code`, `reason`, `phase`, `sandboxId`, `provider`, `providerSandboxId`, `region`, `image`, `placement`, `sandboxUid`, `preflight`, and `retries` on final failure events). Failed runs persist the same summary on `run_status` metadata and `run.outputs.preAgentDiagnostics` |
+| `GET` | `/api/v1/runs/:id/stream` | Per-Run SSE stream for either kind; replays backlog honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames |
+| `GET` | `/api/v1/runs/:id/diff` | Returns `{ runId, snapshotKey, stats, unifiedDiff, untrackedFiles }`, compared with the commit the run's branch started from. For a Blueprint Run resolves its latest/final stage run, or the stage run named by `?runId=`/`?stageRunId=`; ambiguous concurrent ties return `400` with `runIds` |
+| `GET` | `/api/v1/runs/:id/files` | Unpacks `WorkspaceSnapshotBundle` v2 into `{ runId, blueprintRunId?, snapshotKey, capturedAt, files[] }` with 16 KiB UTF-8 previews and binary detection. For a Blueprint Run resolves the latest/final (or `?runId=`/`?stageRunId=`) stage run the same way as `/diff` |
+| `GET` | `/api/v1/runs/:id/factory` | Returns `{ snapshotId, sourceKind, definitionSource?, gitSha?, factory, blueprintGraph, files, filesAvailable, edit? }` — the exact pinned factory version, Blueprint, source files, and whether this account can propose edits as a pull request; resolves either Run kind |
+| `POST` | `/api/v1/runs/:id/factory/validate` | Validates `{ edits, baseFiles? }` for a repo-backed Run against the Open Factory Spec `v0.2.0` schema and repo-factory limits (`{ ok, problems, notices }`). Refuses server-factory runs (`400`), `viewer` accounts and scoped non-owner roles (`403 FORBIDDEN_ROLE`/`FORBIDDEN_SCOPE`); resolves either kind |
+| `POST` | `/api/v1/runs/:id/factory/pr` | Same as `POST /api/tasks/:id/factory/pr` for a standalone, stage, or Blueprint Run (`201` on PR creation, `409` on concurrent edit or merge conflict, `403` on missing push/PR token permissions); requires factory `owner` capability or global operator/admin; the active Run keeps its pinned snapshot unchanged |
+| `POST` | `/api/v1/runs/:id/followups` | Submits a follow-up turn `{ content, author?, runId? }` (`202`, or `?sync=true` for `200`). Agent Run returns `409` if paused on a gate. Blueprint Run targets its single active stage run, or the stage selected by `runId`; with none it returns `409 code: "NO_ACTIVE_STAGE_RUN"`, and with several active stages `400 code: "AMBIGUOUS_STAGE_RUN"` plus `runIds` |
+| `POST` | `/api/v1/runs/:id/cancel` | Agent Run: requests cooperative cancellation (`202`). Blueprint Run: maps to stopping the Blueprint Run with its stage runs (`202`), returning `{ run, kind }` |
+| `POST` | `/api/v1/runs/:id/retry` | Blueprint Run: maps to retrying a failed/stopped Blueprint Run, with optional `{ budget? }` and `?sync=true` (`202`, or `200` when sync). Agent Runs resume via `/followups`; this route returns `400 code: "RETRY_NOT_SUPPORTED"` for them |
+| `POST` | `/api/v1/runs/:id/interrupt` | Interrupts an actively running Agent Run turn (`202`, or `409` if not running) |
+| `GET` | `/api/v1/runs/:id/scores` | Returns `{ scores, missingScores }` for either kind (a Blueprint Run's scores are its task-level/stage scores) |
+| `POST` | `/api/v1/runs/:id/score` | Scores an Agent Run on demand, or a Blueprint Run (`scoreCompletedTask`); optional body `{ scorerSlug?, runId? }` (`runId` targets one Blueprint stage run) (`201`), returning the new `{ scores, missingScores }` |
 | `GET` | `/api/v1/runs/:id/children` | Lists separate-sandbox direct child runs (`children`, `parentRunId = :id`) and inline shared-sandbox subagents (`subagents`) |
 | `GET` | `/api/v1/runs/:id/subagents` | Lists inline shared-sandbox subagent records for `:id` (`{ parentRunId, subagents }`) |
 | `POST` | `/api/v1/runs/:id/children` | Spawns a child run (`202`, or `?sync=true` for `201`); enforces `spawnableBy` (`403` on violation) and refuses unknown workers (`400`). Without `worker`, the child gets its parent's. The child starts with [the parent's files](/docs/cloud-runs/multi-agent-orchestration#how-files-move-between-runs), or from a clean clone when the body has `repo`. The response has `start` when files were left out |
 | `GET` | `/api/v1/runs/:id/mailbox` | Lists durable inter-agent mailbox messages involving `:id` |
 | `POST` | `/api/v1/runs/:id/mailbox` | Posts a mailbox message `{ toRunId, body, kind? }` (`201`) |
 
-## Factory Manager Workspaces (`/api/v1/workspaces`)
+## Factory API (`/api/v1/factories`)
 
-Enabled by default (`coordinator.enabled: true` in `runtime.yaml`, exposing `"manager"` (legacy alias `"foreman"`) in `/api/version` `features`; returns `404` when opted out). Every write requires `member` or `admin` when auth is enabled (`403` for `viewer`), and `goal`, `instructions`, and message bodies are redacted through `SecretRedactor` before persistence or SSE broadcast.
+Enabled by default (`coordinator.enabled: true` in `runtime.yaml`, exposing `"manager"` (legacy alias `"foreman"`) in `/api/version` `features`; returns `404` when opted out). With auth enabled, factory create requires global `operator`/`admin`; factory settings, attach, and promote require global `operator`/`admin`/`member` or a scoped `owner`; tasks and Library writes allow scoped `manager`/`owner` (scoped `approver`/`viewer` are read-only); messages allow scoped `manager`/`owner` and global `operator`/`admin`/`member`. Global `viewer` remains read-only. All writes require CSRF-safe browser requests and out-of-scope access returns `403 FORBIDDEN_SCOPE`; unauthorized roles return `403 FORBIDDEN_ROLE`. `goal`, `instructions`, and message bodies are redacted through `SecretRedactor` before persistence or SSE broadcast.
 
-| Method | Path | Description |
-| --- | --- | --- |
-| `GET` | `/api/v1/workspaces` | Lists workspaces (`?status=active,paused,archived`, `?limit=50`, max `200`), each with `{ workspace, activeRunsCount, activeTasksCount, openGatesCount }` |
-| `POST` | `/api/v1/workspaces` | Creates a workspace (`201`). Body: `{ name, goal?, instructions?, repos?, factoryChoice?, factoryName? }`. `repos` supports `0..N` `RunRepoSpec` entries (`[]` by default) |
-| `GET` | `/api/v1/workspaces/:id` | Returns `{ workspace, messages, runs, tasks, gates, questions }` with bounded recent `messages` (`?limit=100`, max `200`, optional `?afterSeq=`), linked runs/tasks, open gates, and open agent questions |
-| `PATCH` | `/api/v1/workspaces/:id` | Updates `{ name?, goal?, instructions?, repos?, factoryChoice?, status?, expectedVersion? }` (`status`: `active`, `paused`, `archived`). Returns `409` with `code: "WORKSPACE_VERSION_CONFLICT"` when `expectedVersion` does not match |
-| `POST` | `/api/v1/workspaces/:id/messages` | Appends a user message `{ content, author? }` and enqueues an immediate `user_message` coordinator wake event (`202`). Returns `409` if the workspace is `archived` |
-| `POST` | `/api/v1/workspaces/:id/attach` | Links an existing standalone `runId` and/or Blueprint `taskId` into this workspace (`200`) |
-| `POST` | `/api/v1/workspaces/:id/promote-factory-pr` | Generates and validates Open Factory Spec `v0.2.0` `factory/` files from workspace instructions, `MEMORY.md`, and `preferences.md` (redacted via `SecretRedactor`). Body: `{ repo?, dryRun?, title?, body?, allowConcurrentPr? }`. `dryRun: true` returns `{ ok: true, dryRun: true, mode, repo, files, validation, prTitle, prBody, forgeConfigured, canOpenPr, reason? }`; live mode opens a PR via `RepoFactoryEditor` (`201`) or returns a structured `{ ok: false, code, error, files, validation }` fallback when offline or unconfigured |
-| `GET` | `/api/v1/workspaces/:id/stream` | Workspace-scoped SSE stream; replays recent persisted messages honoring `?afterSeq=` or `Last-Event-ID`, then streams live `workspace_updated`, `workspace_message_updated`, `project_task_updated`, `project_document_updated`, and linked run/task frames |
-
-### Workspace Task Board (`/api/v1/workspaces/:id/tasks`)
-
-Every workspace maintains an independent monotonic `taskKey` sequence (`DF-1`, `DF-2`, ...). Task mutations support optimistic concurrency via `expectedVersion` (returning `409` with `code: "PROJECT_TASK_VERSION_CONFLICT"` on stale writes) and redact `title`, `description`, and `notes` through `SecretRedactor`.
+A **Factory** is the grouping object (formerly "Workspace"): it has `0..N` repos, goal/instructions, a Factory Library, a Task Board (`DF-N` keys), and a default hosted Factory Manager chat. Stable IDs keep their existing prefixes (`ws-*`, `ptask-*`, `task-*`, `run-*`, `DF-N`).
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/v1/workspaces/:id/tasks` | Lists workspace project tasks (`?status=queued,in_progress,needs_you,in_review,done,cancelled`, `?parentTaskId=<id\|null>`, `?tag=<tag>`, `?limit=50`, max `200`) |
-| `POST` | `/api/v1/workspaces/:id/tasks` | Creates a project task (`201`) with an atomic per-workspace `taskKey`. Body: `{ title, description?, status?, priority?, parentTaskId?, tags?, notes?, linkedRunIds?, linkedTaskIds?, prRefs? }` |
-| `GET` | `/api/v1/workspaces/:id/tasks/:taskId` | Returns `{ task }`; `:taskId` accepts either the task `id` or `taskKey` (e.g. `DF-1`) |
-| `PATCH` | `/api/v1/workspaces/:id/tasks/:taskId` | Updates task fields with optional `expectedVersion` check (`409` with `PROJECT_TASK_VERSION_CONFLICT` on mismatch) and broadcasts compact `project_task_updated` SSE |
-| `DELETE` | `/api/v1/workspaces/:id/tasks/:taskId` | Deletes a task (`?expectedVersion=<n>` or JSON body `{ expectedVersion? }`; `409` on mismatch) and broadcasts `project_task_updated` |
+| `GET` | `/api/v1/factories` | Lists factories (`?status=active,paused,archived`, `?limit=50`, max `200`, `?cursor=`/`nextCursor`), each with `{ factory, activeRunsCount, activeBlueprintRunsCount, openGatesCount }`. Factory-scoped keys see only their allowed factories, with summary counts computed only for those |
+| `POST` | `/api/v1/factories` | Creates a factory (`201 { factory, existing: false }`). Body: `{ name, goal?, instructions?, repos?, definitionMode?, definitionName?, ifNotExists? }` (`definitionMode`: `auto`, `repo`, or `server`; `ifNotExists` also accepted as `?ifNotExists=true`). With `ifNotExists: true`, an exact case-sensitive name match returns the existing Factory (`200 { factory, existing: true }`) instead of creating a duplicate; multiple exact matches return `409 code: "FACTORY_NAME_CONFLICT"` with `factoryIds` to disambiguate by ID. Supports `Idempotency-Key`. `repos` supports `0..N` `RunRepoSpec` entries (`[]` by default). Requires global `operator`/`admin` when auth is enabled; scoped keys get `403 FORBIDDEN_ROLE` |
+| `GET` | `/api/v1/factories/:id` | Returns `{ factory, messages, runs, blueprintRuns, gates, questions }` with bounded recent `messages` (`?limit=100`, max `200`, optional `?afterSeq=`), linked runs/Blueprint Runs, open gates, and open agent questions. Requires factory read scope |
+| `PATCH` | `/api/v1/factories/:id` | Updates `{ name?, goal?, instructions?, repos?, definitionMode?, definitionName?, status?, expectedVersion? }` (`status`: `active`, `paused`, `archived`). Returns `409` with `code: "FACTORY_VERSION_CONFLICT"` when `expectedVersion` does not match. Requires scoped `owner` or global `operator`/`admin` |
+| `POST` | `/api/v1/factories/:id/messages` | Appends a user message `{ content, author? }` and enqueues an immediate `user_message` coordinator wake event (`202`). Returns `409` if the factory is `archived`. Requires scoped `manager`/`owner` or global `operator`/`admin`; scoped `approver`/`viewer` get `403 FORBIDDEN_ROLE` |
+| `POST` | `/api/v1/factories/:id/attach` | Links an existing standalone `runId` and/or Blueprint Run `blueprintRunId` (`taskId` legacy alias) into this factory (`200`). Returns `{ factory, run?, blueprintRun? }`. Requires factory `owner` capability or global `operator`/`admin`; attaching a resource owned by another factory also requires that factory's scope |
+| `POST` | `/api/v1/factories/:id/promote-factory-pr` | Generates and validates Open Factory Spec `v0.2.0` `factory/` files from factory instructions, `MEMORY.md`, and `preferences.md` (redacted via `SecretRedactor`). Body: `{ repo?, dryRun?, title?, body?, allowConcurrentPr? }`. `dryRun: true` returns `{ ok: true, dryRun: true, mode, repo, files, validation, prTitle, prBody, forgeConfigured, canOpenPr, reason? }`; live mode opens a PR via `RepoFactoryEditor` (`201`) or returns a structured `{ ok: false, code, error, files, validation }` fallback when offline or unconfigured. Requires factory `owner` capability or global `operator`/`admin` |
+| `GET` | `/api/v1/factories/:id/stream` | Factory-scoped SSE stream; replays recent persisted messages honoring `?afterSeq=` or `Last-Event-ID`, then streams live frames. Default `schema=1` emits legacy `workspace_*`/`project_*` event names and fields; `?schema=2` emits `factory_updated`, `factory_message_updated`, `task_updated` (board Tasks only), `library_document_updated`, `blueprint_run_created`, `blueprint_run_updated`, and run/gate/question frames with `factoryId`/`blueprintRunId`. Requires factory read scope |
 
-### Workspace Library (`/api/v1/workspaces/:id/documents`)
+### Legacy `/api/v1/workspaces` Aliases
 
-Server-managed, versioned document store backed by content-addressed `ArtifactStore` blobs (`workspaces/<workspaceId>/blobs/<sha256>`). Paths are strictly validated against the taxonomy `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, `internal/*`, and `media/*` (rejecting path traversal, absolute paths, hidden dotfiles, `.env*`, and private keys). Text writes pass through `SecretRedactor`, and mutations support optimistic concurrency via `expectedVersion` (`0` asserts create-only) and/or `If-Match` / `expectedEtag` (`409` with `code: "PROJECT_DOCUMENT_VERSION_CONFLICT"`).
+`/api/v1/workspaces...` stays mounted against the same handlers. Every response carries `Deprecation: true` and `Link: </api/v1/factories...>; rel="successor-version"`, and uses the legacy envelope (`workspace`, `workspaces`, `workspaceId`, `activeTasksCount`, `factoryChoice`, `factoryName`, `factorySource`, `linkedTaskIds`, `taskId`, `tasks`). Conflict codes stay legacy on these paths (`WORKSPACE_VERSION_CONFLICT`, `PROJECT_TASK_VERSION_CONFLICT`, `PROJECT_DOCUMENT_VERSION_CONFLICT`), while the canonical routes return the new codes (`FACTORY_VERSION_CONFLICT`, `TASK_VERSION_CONFLICT`, `LIBRARY_DOCUMENT_VERSION_CONFLICT`). Request bodies on both paths accept new and legacy field names (`definitionMode`/`factoryChoice`, `definitionName`/`factoryName`, `blueprintRunId`/`taskId`, `linkedRunIds`/`linkedTaskIds`/`linkedBlueprintRunIds`). New code and new integrations should use `/api/v1/factories`.
+
+### SSE `schema=1` vs `schema=2`
+
+`/api/events/stream` and `/api/v1/factories/:id/stream` default to `schema=1` (legacy names and `workspaceId`/`taskId` fields). The web Control Plane opens them with `?schema=2`:
+
+| Semantic change | `schema=1` (legacy) | `schema=2` (canonical) |
+| --- | --- | --- |
+| Factory changed | `workspace_updated` | `factory_updated` |
+| Factory message changed | `workspace_message_updated` | `factory_message_updated` |
+| Board Task changed | `project_task_updated` | `task_updated` |
+| Library document changed | `project_document_updated` | `library_document_updated` |
+| Blueprint Run created | `task_updated` | `blueprint_run_created` |
+| Blueprint Run changed | `task_updated` | `blueprint_run_updated` |
+
+Payloads in `schema=1` use legacy record keys (`workspaceId`, `taskId`, `factoryChoice`, `factoryName`, `factorySource`, `linkedTaskIds` derived from Blueprint Run IDs in `linkedRunIds`); `schema=2` payloads use `factoryId`, `blueprintRunId`, `definitionMode`, `definitionName`, `definitionSource`, and the single `linkedRunIds` list.
+
+### Task Board (`/api/v1/factories/:id/tasks`)
+
+Every factory maintains an independent monotonic `taskKey` sequence (`DF-1`, `DF-2`, ...). Task mutations support optimistic concurrency via `expectedVersion` (returning `409` with `code: "TASK_VERSION_CONFLICT"` on canonical routes) and redact `title`, `description`, and `notes` through `SecretRedactor`.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/v1/workspaces/:id/documents` | Lists document metadata (`?prefix=docs/`, `?limit=100`, max `200`) |
-| `GET` | `/api/v1/workspaces/:id/documents/content` | Reads a document by `?path=<taxonomyPath>` (or `?id=<docId>`), with optional `?version=<n>` to inspect a historical revision and `?raw=true` to stream raw bytes with `Content-Type` and `ETag`. Default returns JSON `{ document, content, encoding }` |
-| `PUT` | `/api/v1/workspaces/:id/documents` | Creates (`201`) or updates (`200`) a document and appends a revision row. Body: `{ path, content, encoding?, contentType?, authorKind?, authorRunId?, summary?, expectedVersion?, expectedEtag? }` (plus optional `If-Match` header). Broadcasts compact `project_document_updated` SSE |
-| `DELETE` | `/api/v1/workspaces/:id/documents` | Deletes a document by `?path=...` or `?id=...` (or JSON body), with optional `expectedVersion` / `If-Match` check (`409` on mismatch) |
-| `GET` | `/api/v1/workspaces/:id/documents/:docId/revisions` | Lists revision history (`?limit=50`, max `200`) newest-first |
-| `POST` | `/api/v1/workspaces/:id/documents/:docId/rollback` | Rolls back a document to `{ targetVersion, summary?, authorKind?, expectedVersion?, expectedEtag? }` by appending a new monotonic revision pointing to the target revision's blob (preserving full history) |
+| `GET` | `/api/v1/factories/:id/tasks` | Lists factory Tasks (`?status=queued,in_progress,needs_you,in_review,done,cancelled`, `?priority=low,medium,high,urgent`, `?parentTaskId=<id or DF-N\|null>`, `?tag=<tag>`, `?limit=50`, max `200`, `?cursor=`/`nextCursor`) |
+| `POST` | `/api/v1/factories/:id/tasks` | Creates a Task (`201`) with an atomic per-factory `taskKey`. Body: `{ title, description?, status?, priority?, parentTaskId?, tags?, notes?, linkedRunIds?, prRefs?, start? }`. **No `start` creates only the Task and triggers no Run/Blueprint.** Optional `start` creates and links one top-level Run atomically: `{ kind: "blueprint", prompt?, repo?, startStage?, budget? }` or `{ kind: "agent", prompt?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, budget? }`; prompt defaults to the Task title + description, Run starts async by default, and validation happens before creating the Task (a failed start leaves no orphan Task). Response is `201 { task, run }` when started or `201 { task }` otherwise. Legacy `linkedTaskIds`/`linkedBlueprintRunIds` inputs map into `linkedRunIds` (and legacy `/api/v1/workspaces` responses derive `linkedTaskIds` from Blueprint Run IDs) |
+| `GET` | `/api/v1/factories/:id/tasks/:taskIdOrKey` | Returns `{ task }`; `:taskIdOrKey` accepts either the Task `id` or `taskKey` (e.g. `DF-1`). Tasks keep one `linkedRunIds` list of top-level Agent (`run-*`) and Blueprint (`task-*`) Runs; Blueprint stage runs are not linked, and `prRefs` aggregates PRs from all linked Runs (including a Blueprint Run final PR) plus manual links (many Runs/PRs per Task) |
+| `POST` | `/api/v1/factories/:id/tasks/:taskIdOrKey/runs` | Starts and links a top-level Run on an existing Task (`202 { run }`) using the same body as `start` above (prompt defaults to Task title + description, async by default; `?sync=true` waits). Refused with `409 code: "TASK_CANCELLED"` when the Task is `cancelled`; allows `done`/`needs_you`/`in_review`/`queued`/`in_progress` and only moves `queued` → `in_progress` without clobbering terminal states |
+| `GET` | `/api/v1/factories/:id/tasks/:taskIdOrKey/runs` | Returns `{ runs: RunSummary[] }` in link order, resolving both Agent Runs and Blueprint Runs with `kind`, `id`, `status`, `workerName?`, `title?`, `prUrl?`/`prRefs?`, etc. |
+| `PATCH` | `/api/v1/factories/:id/tasks/:taskIdOrKey` | Updates Task fields (including `linkedRunIds`, `prRefs`, `notes`, `status`) with optional `expectedVersion` check (`409` with `TASK_VERSION_CONFLICT` on mismatch) and broadcasts compact `task_updated` SSE |
+| `DELETE` | `/api/v1/factories/:id/tasks/:taskIdOrKey` | Deletes a Task (`?expectedVersion=<n>` or JSON body `{ expectedVersion? }`; `409` on mismatch) and broadcasts `task_updated` |
+
+### Factory Library (`/api/v1/factories/:id/documents`)
+
+Server-managed, versioned document store backed by content-addressed `ArtifactStore` blobs (`factories/<factoryId>/blobs/<sha256>`). Existing rows keep their stored `blobKey` (including pre-rename `workspaces/<factoryId>/blobs/<sha256>` keys), so no blob migration is needed. Paths are strictly validated against the taxonomy `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, `internal/*`, and `media/*` (rejecting path traversal, absolute paths, hidden dotfiles, `.env*`, and private keys). Text writes pass through `SecretRedactor`, and mutations support optimistic concurrency via `expectedVersion` (`0` asserts create-only) and/or `If-Match` / `expectedEtag` (`409` with `code: "LIBRARY_DOCUMENT_VERSION_CONFLICT"`).
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/factories/:id/documents` | Lists document metadata (`?prefix=docs/`, `?limit=100`, max `200`, `?cursor=`/`nextCursor`) |
+| `GET` | `/api/v1/factories/:id/documents/content` | Reads a document by `?path=<taxonomyPath>` (or `?id=<docId>`), with optional `?version=<n>` to inspect a historical revision and `?raw=true` to stream raw bytes with `Content-Type` and `ETag`. Default returns JSON `{ document, content, encoding }` |
+| `PUT` | `/api/v1/factories/:id/documents` | Creates (`201 { document, revision, created: true, existing: false }`) or updates (`200`) a document and appends a revision row. Body: `{ path, content, encoding?, contentType?, authorKind?, authorRunId?, summary?, expectedVersion?, expectedEtag?, ifNotExists? }` (plus optional `If-Match` header or `?ifNotExists=true`). With `ifNotExists: true`, an existing document is returned unchanged as `200 { document, content, encoding, existing: true }` (no overwrite and no new revision). Supports `Idempotency-Key`. Broadcasts compact `library_document_updated` SSE |
+| `DELETE` | `/api/v1/factories/:id/documents` | Deletes a document by `?path=...` or `?id=...` (or JSON body), with optional `expectedVersion` / `If-Match` check (`409` on mismatch) |
+| `GET` | `/api/v1/factories/:id/documents/:docId/revisions` | Lists revision history (`?limit=50`, max `200`) newest-first |
+| `POST` | `/api/v1/factories/:id/documents/:docId/rollback` | Rolls back a document to `{ targetVersion, summary?, authorKind?, expectedVersion?, expectedEtag? }` by appending a new monotonic revision pointing to the target revision's blob (preserving full history) |
 
 ## Benchmarks, Analytics, Server Factory, Repo Secrets & Webhook Inspector
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/v1/benchmarks` | Lists configured benchmark suites and the 25 most recent benchmark runs with `summaryByConfig` |
-| `GET` | `/api/v1/benchmarks/runs/:id` | Returns `{ benchmarkRun, trials, summaryByConfig }` for a benchmark run. A trial [without a score](#missing-scores) has `score` and `passed` set to `null`, and `rationale` says why |
-| `POST` | `/api/v1/benchmarks/:slug/run` | Runs a benchmark suite (`201`). Optional body `{ configFilter?, taskFilter? }` |
-| `GET` | `/api/v1/analytics/spend` | Aggregates up to 500 recent runs into `{ totals, byWorker, byModel, byDay }` |
-| `GET` | `/api/v1/factory/files` | Lists all Open Factory Spec files under the server's factory root, or reads a single file with `?path=<relPath>` |
+| `GET` | `/api/v1/benchmarks` | Lists configured benchmark suites and the 25 most recent benchmark runs with `summaryByConfig`. Server-factory only; factory-scoped keys are denied (`403 FORBIDDEN_ROLE`) |
+| `GET` | `/api/v1/benchmarks/runs/:id` | Returns `{ benchmarkRun, trials, summaryByConfig }` for a benchmark run. A trial [without a score](#missing-scores) has `score` and `passed` set to `null`, and `rationale` says why. Server-factory only |
+| `POST` | `/api/v1/benchmarks/:slug/run` | Runs a benchmark suite (`201`). Optional body `{ configFilter?, taskFilter? }`. Global `operator`/`admin` only; scoped keys are denied |
+| `GET` | `/api/v1/analytics/spend` | Aggregates up to 500 recent runs into `{ totals, byWorker, byModel, byDay }`. Admin-only when auth is enabled (`403 FORBIDDEN_ROLE` for operator, viewer, and scoped keys) |
+| `GET` | `/api/v1/factory/files` | Lists all Open Factory Spec files under the server's factory root, or reads a single file with `?path=<relPath>`. Readable by any authenticated role (including scoped viewers); `PUT` is admin-only |
 | `PUT` | `/api/v1/factory/files` | Admin-only when auth is enabled. Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves when `validateOnly` is false. [Whatever starts next](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) uses the change, without a restart |
 | `GET` | `/api/v1/repo-secrets` | Admin-only when auth is enabled (`403` for `member` and `viewer`). Lists every repository with stored repo-factory secrets as `{ repos: [{ repo, secrets }], forges, repoFactoriesEnabled, repoFactoriesOffReason? }` — secret names only, never values |
 | `PUT` | `/api/v1/repo-secrets` | Admin-only when auth is enabled. Sets or overwrites a write-only repository secret `{ codeForge?, repo, secretName, value }` and returns `{ ok: true, repo, secrets }` |
@@ -262,7 +335,7 @@ Server-managed, versioned document store backed by content-addressed `ArtifactSt
 
 ## Provider Credentials & Onboarding (`/api/v1/providers`, `/api/v1/onboarding`)
 
-Every `/api/v1/providers*` route is admin-only when sign-in is on (`403` for `member` and `viewer`, like `/api/v1/repo-secrets`), and open to everyone when sign-in is off. Keys are write-only: `value` is accepted only in a JSON body, no response or error contains it, and a row shows at most `••••` and the last 4 characters. A key set here beats the environment variable for the same provider. See [Providers](/docs/foundry-config/providers).
+Every `/api/v1/providers*` route is admin-only when sign-in is on (`403 FORBIDDEN_ROLE` for `member`, `operator`, `viewer`, and factory-scoped keys, like `/api/v1/repo-secrets`), and open to everyone when sign-in is off. Keys are write-only: `value` is accepted only in a JSON body, no response or error contains it, and a row shows at most `••••` and the last 4 characters. A key set here beats the environment variable for the same provider. See [Providers](/docs/foundry-config/providers).
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -278,7 +351,7 @@ Every `/api/v1/providers*` route is admin-only when sign-in is on (`403` for `me
 | `GET` | `/api/v1/onboarding` | Any signed-in role (and open when sign-in is off), because the UI calls it on every page load. Returns `{ authEnabled, required, showBanner, canManage, status, step, hasStoredCredential, hasEnvCredential, configuredProviders }`. `required` is true only for an admin, with sign-in on, no stored or environment key, and `status` neither `done` nor `skipped` |
 | `PUT` | `/api/v1/onboarding` | Admin-only. Saves wizard progress: `{ status: "in_progress", step: "add-key" \| "choose-default" }`, `{ status: "done", step: "done" }` or `{ status: "skipped" }`. Returns the same shape as `GET`. Never touches credentials |
 
-Endpoint errors use `{ error }`. Unknown paths and methods on a known path are `404` and `405`. Provider error text is redacted of the key, stripped of control characters and capped at 300 characters.
+Endpoint errors use `{ error }` and, for authorization failures, `{ error, code }` with stable codes such as `FORBIDDEN_SCOPE`, `FORBIDDEN_ROLE`, and `GATE_APPROVAL_REQUIRES_HUMAN`. Unknown paths and methods on a known path are `404` and `405`. Provider error text is redacted of the key, stripped of control characters and capped at 300 characters.
 
 ## Multi-Agent MCP & External Webhooks
 

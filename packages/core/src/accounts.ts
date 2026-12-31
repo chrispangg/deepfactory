@@ -5,10 +5,15 @@ import type { StateStore } from "@deepagentsdk/factory-protocol";
 import {
   type AuthenticatedPrincipal,
   type AuthRole,
+  type ControlPlaneApiKeyEntry,
   type ControlPlaneAuthConfig,
   type ResolvedControlPlaneAuthConfig,
+  parseCookieHeader,
   resolveControlPlaneAuthConfig,
   sha256Hex,
+  SESSION_COOKIE_NAME,
+  verifyApiKey,
+  verifySessionCookieValue,
 } from "./auth-guardrails.ts";
 
 export const INVITE_COOKIE_NAME = "df_invite";
@@ -249,6 +254,22 @@ function normalizeBaseUrl(value: string | undefined): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function principalFromStaticKey(
+  entry: ControlPlaneApiKeyEntry,
+  method: AuthenticatedPrincipal["method"],
+): AuthenticatedPrincipal {
+  return {
+    user: entry.user,
+    userId: `static-key:${entry.user}`,
+    name: entry.user,
+    email: entry.user,
+    role: entry.role,
+    isAdmin: entry.role === "admin" && !entry.factories,
+    method,
+    ...(entry.factories ? { factories: [...entry.factories] } : {}),
+  };
 }
 
 export function createAccountsService(options: {
@@ -527,22 +548,29 @@ export function createAccountsService(options: {
       for (const candidate of candidates) {
         if (!candidate.key) continue;
         const record = await authStore.findPersonalApiKeyByHash(sha256Hex(candidate.key));
-        if (!record) continue;
-        if (record.revokedAt) continue;
-        if (record.expiresAt && Date.parse(record.expiresAt) <= Date.now()) continue;
-        const user = await authStore.getUser(record.userId);
-        if (!user || user.disabled) continue;
-        await authStore.touchPersonalApiKey(record.id, new Date().toISOString()).catch(() => {});
-        const role: AuthRole = user.role;
-        return {
-          user: user.name || user.email,
-          userId: user.id,
-          name: user.name,
-          email: user.email,
-          role,
-          isAdmin: role === "admin",
-          method: candidate.method,
-        };
+        if (record) {
+          if (record.revokedAt) continue;
+          if (record.expiresAt && Date.parse(record.expiresAt) <= Date.now()) continue;
+          const user = await authStore.getUser(record.userId);
+          if (!user || user.disabled) continue;
+          await authStore.touchPersonalApiKey(record.id, new Date().toISOString()).catch(() => {});
+          const role: AuthRole = user.role;
+          return {
+            user: user.name || user.email,
+            userId: user.id,
+            name: user.name,
+            email: user.email,
+            role,
+            isAdmin: role === "admin",
+            method: candidate.method,
+          };
+        }
+        // Static API keys (runtime.yaml auth.apiKeys or DEEPFACTORY_API_KEYS /
+        // DEEPFACTORY_FACTORY_KEYS) coexist with personal keys and Better Auth sessions.
+        const staticEntry = verifyApiKey(candidate.key, resolved);
+        if (staticEntry) {
+          return principalFromStaticKey(staticEntry, candidate.method);
+        }
       }
       const session = await service.getSession(req);
       if (session) {
@@ -556,6 +584,26 @@ export function createAccountsService(options: {
           isAdmin: role === "admin",
           method: "session-cookie",
         };
+      }
+      // Factory-scoped static key session cookies issued by POST /api/auth/login.
+      if (resolved.sessionSecret) {
+        const cookies = parseCookieHeader(req.headers.get("cookie"));
+        const sessionCookie = cookies[SESSION_COOKIE_NAME];
+        if (sessionCookie) {
+          const verified = verifySessionCookieValue(sessionCookie, resolved.sessionSecret);
+          if (verified) {
+            return {
+              user: verified.user,
+              userId: `static-session:${verified.user}`,
+              name: verified.user,
+              email: verified.user,
+              role: verified.role,
+              isAdmin: verified.role === "admin" && !verified.factories,
+              method: "session-cookie",
+              ...(verified.factories ? { factories: [...verified.factories] } : {}),
+            };
+          }
+        }
       }
       return null;
     },

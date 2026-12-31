@@ -237,7 +237,7 @@ test("serves pinned Blueprint and factory files for tasks, runs, and children ev
     compiledIr: compiledV1.factory,
     createdAt: new Date().toISOString(),
   });
-  await store.createTask({
+  await store.createBlueprintRun({
     id: "task-legacy",
     snapshotId: "snap-legacy-no-files",
     triggerSource: "test",

@@ -6,7 +6,7 @@ import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
 import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
 import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
-import type { CoordinatorEventRecord, WorkspaceRecord } from "@deepagentsdk/factory-protocol";
+import type { CoordinatorEventRecord, FactoryRecord } from "@deepagentsdk/factory-protocol";
 import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
@@ -66,16 +66,16 @@ function createEnv(opts?: { debounceMs?: number; workerConcurrency?: number }) {
   return { dir, factory: compiled.factory, stateStore, artifactStore, runEngine, orchestrator };
 }
 
-async function createWorkspace(
+async function createFactory(
   stateStore: SqliteStateStore,
   id: string,
-  status: WorkspaceRecord["status"] = "active",
-): Promise<WorkspaceRecord> {
+  status: FactoryRecord["status"] = "active",
+): Promise<FactoryRecord> {
   const now = new Date().toISOString();
-  return stateStore.createWorkspace({
+  return stateStore.createFactory({
     id,
     name: `Workspace ${id}`,
-    factoryChoice: "auto",
+    definitionMode: "auto",
     repos: [],
     status,
     createdAt: now,
@@ -101,12 +101,12 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
     // A wider window than the 120ms used elsewhere: on a busy CI box the five runs can finish
     // hundreds of milliseconds apart, and the first turn has to catch all five of them anyway.
     const { stateStore, runEngine } = createEnv({ debounceMs: 1_000 });
-    const ws = await createWorkspace(stateStore, "ws-coalesce");
+    const ws = await createFactory(stateStore, "ws-coalesce");
 
-    const turns: Array<{ workspaceId: string; events: CoordinatorEventRecord[] }> = [];
+    const turns: Array<{ factoryId: string; events: CoordinatorEventRecord[] }> = [];
     const runner: CoordinatorTurnRunner = {
       async runTurn(input) {
-        turns.push({ workspaceId: input.workspace.id, events: input.events });
+        turns.push({ factoryId: input.workspace.id, events: input.events });
       },
     };
 
@@ -125,7 +125,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
       const { run } = await runEngine.enqueueRun({
         prompt: `Parallel task #${i + 1}`,
         worker: "implementer",
-        workspaceId: ws.id,
+        factoryId: ws.id,
       });
       runIds.push(run.id);
     }
@@ -142,7 +142,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
     await Bun.sleep(80);
 
     expect(turns).toHaveLength(1);
-    expect(turns[0]!.workspaceId).toBe(ws.id);
+    expect(turns[0]!.factoryId).toBe(ws.id);
     expect(turns[0]!.events).toHaveLength(5);
     expect(turns[0]!.events.every((e) => e.kind === "child_run_finished")).toBe(true);
     const finishedRunIds = turns[0]!.events.map((e) => String(e.payload.runId)).sort();
@@ -156,7 +156,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
     const { stateStore, artifactStore, runEngine, orchestrator, factory } = createEnv({
       debounceMs: 10_000,
     });
-    const ws = await createWorkspace(stateStore, "ws-immediate");
+    const ws = await createFactory(stateStore, "ws-immediate");
 
     const turns: CoordinatorTurnInput[] = [];
     const loop = new CoordinatorLoop({
@@ -202,14 +202,14 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
 
   test("BlueprintOrchestrator emits deduplicated blueprint_gate_opened and blueprint_task_finished events", async () => {
     const { stateStore, orchestrator, factory } = createEnv({ debounceMs: 0 });
-    const ws = await createWorkspace(stateStore, "ws-blueprint");
+    const ws = await createFactory(stateStore, "ws-blueprint");
 
     const task = await orchestrator.startTask(factory, {
       prompt: "Build audited payment service",
-      workspaceId: ws.id,
+      factoryId: ws.id,
       triggerSource: "coordinator",
     });
-    expect(task.workspaceId).toBe(ws.id);
+    expect(task.factoryId).toBe(ws.id);
 
     // Run until sample-factory's schema_signoff gate opens
     const pausedOutcome = await orchestrator.runUntilBlocked(task.id);
@@ -219,7 +219,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
     const gateEvents = await stateStore.listCoordinatorEvents(ws.id, { status: "pending" });
     expect(gateEvents.some((e) => e.kind === "blueprint_gate_opened")).toBe(true);
     const gateEv = gateEvents.find((e) => e.kind === "blueprint_gate_opened")!;
-    expect(gateEv.payload.taskId).toBe(task.id);
+    expect(gateEv.payload.blueprintRunId).toBe(task.id);
     expect(gateEv.payload.gateId).toBe(pausedOutcome.openGate!.id);
 
     // Re-running runUntilBlocked while paused must NOT duplicate the gate_opened event
@@ -238,19 +238,19 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
     const allEvents = await stateStore.listCoordinatorEvents(ws.id, { status: "pending" });
     const finishEvent = allEvents.find((e) => e.kind === "blueprint_task_finished");
     expect(finishEvent).toBeDefined();
-    expect(finishEvent!.payload.taskId).toBe(task.id);
+    expect(finishEvent!.payload.blueprintRunId).toBe(task.id);
     expect(finishEvent!.payload.status).toBe("completed");
 
-    // Also verify stopTask emits blueprint_task_finished with status='cancelled'
+    // Also verify stopBlueprintRun emits blueprint_task_finished with status='cancelled'
     const cancelledTask = await orchestrator.startTask(factory, {
       prompt: "Task to cancel",
-      workspaceId: ws.id,
+      factoryId: ws.id,
       triggerSource: "coordinator",
     });
-    await orchestrator.stopTask(cancelledTask.id);
+    await orchestrator.stopBlueprintRun(cancelledTask.id);
     const afterCancel = await stateStore.listCoordinatorEvents(ws.id, { status: "pending" });
     const cancelEv = afterCancel.find(
-      (e) => e.kind === "blueprint_task_finished" && e.payload.taskId === cancelledTask.id,
+      (e) => e.kind === "blueprint_task_finished" && e.payload.blueprintRunId === cancelledTask.id,
     );
     expect(cancelEv).toBeDefined();
     expect(cancelEv!.payload.status).toBe("cancelled");
@@ -258,11 +258,11 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
 
   test("skips paused workspaces until resumed", async () => {
     const { stateStore } = createEnv();
-    const ws = await createWorkspace(stateStore, "ws-paused", "paused");
+    const ws = await createFactory(stateStore, "ws-paused", "paused");
 
     const now = new Date().toISOString();
     await stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { content: "Queued while paused" },
       availableAt: now,
@@ -287,7 +287,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
     expect((await stateStore.listCoordinatorEvents(ws.id, { status: "pending" })).length).toBe(1);
 
     // Resume workspace -> queued event runs cleanly
-    await stateStore.updateWorkspace(ws.id, { status: "active" });
+    await stateStore.updateFactory(ws.id, { status: "active" });
     loop.wake(0);
     await waitUntil(() => turns.length === 1, 2_000);
     expect(turns[0]!.workspace.id).toBe(ws.id);
@@ -295,7 +295,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
 
   test("rate-limit circuit breaker trips cleanly and resumes after wake window rolls over", async () => {
     const { stateStore } = createEnv();
-    const ws = await createWorkspace(stateStore, "ws-ratelimit");
+    const ws = await createFactory(stateStore, "ws-ratelimit");
 
     let fakeNowMs = Date.parse("2026-12-26T10:00:00.000Z");
     const turns: string[] = [];
@@ -321,7 +321,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
 
     // Wake 1 -> runs
     await stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { n: 1 },
       availableAt: new Date(fakeNowMs).toISOString(),
@@ -334,7 +334,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
     // Wake 2 -> runs (hits cap of 2)
     fakeNowMs += 5_000;
     await stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { n: 2 },
       availableAt: new Date(fakeNowMs).toISOString(),
@@ -347,7 +347,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
     // Wake 3 within same window -> circuit breaker trips, defers to window reset
     fakeNowMs += 5_000;
     const ev3 = await stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { n: 3 },
       availableAt: new Date(fakeNowMs).toISOString(),
@@ -373,7 +373,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
 
   test("backs off failed events up to maxAttempts and then permanently marks them failed", async () => {
     const { stateStore } = createEnv();
-    const ws = await createWorkspace(stateStore, "ws-backoff");
+    const ws = await createFactory(stateStore, "ws-backoff");
 
     let fakeNowMs = Date.parse("2026-12-26T11:00:00.000Z");
     let attemptsSeen = 0;
@@ -397,7 +397,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
     loop.start();
 
     await stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { content: "flaky" },
       availableAt: new Date(fakeNowMs).toISOString(),
@@ -438,7 +438,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
 
   test("uses a dedicated RunSlots lane isolated from saturated coding worker slots", async () => {
     const { stateStore, runEngine } = createEnv({ workerConcurrency: 1 });
-    const ws = await createWorkspace(stateStore, "ws-isolated-lane");
+    const ws = await createFactory(stateStore, "ws-isolated-lane");
 
     // Saturate CloudAgentRunEngine's worker RunSlots completely
     const occupiedWorkerSlot = await runEngine.slots.take();
@@ -461,7 +461,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
 
     const now = new Date().toISOString();
     await stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { content: "Worker lane is full, Foreman must still respond!" },
       availableAt: now,
@@ -474,7 +474,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
 
   test("multi-replica leases serialize turns per workspace and prevent double-execution", async () => {
     const { stateStore } = createEnv();
-    const ws = await createWorkspace(stateStore, "ws-replica");
+    const ws = await createFactory(stateStore, "ws-replica");
 
     let activeInWorkspace = 0;
     let maxConcurrent = 0;
@@ -507,7 +507,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
 
     const now = new Date().toISOString();
     const ev = await stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { content: "Process once" },
       availableAt: now,
@@ -527,7 +527,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
 
   test("graceful stop aborts in-flight turns and releases workspace leases cleanly", async () => {
     const { stateStore } = createEnv();
-    const ws = await createWorkspace(stateStore, "ws-shutdown");
+    const ws = await createFactory(stateStore, "ws-shutdown");
 
     const turnStarted = Promise.withResolvers<void>();
     let sawAbort = false;
@@ -550,7 +550,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
 
     const now = new Date().toISOString();
     await stateStore.enqueueCoordinatorEvent({
-      workspaceId: ws.id,
+      factoryId: ws.id,
       kind: "user_message",
       payload: { content: "Long turn" },
       availableAt: now,
@@ -564,7 +564,7 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
     expect(sawAbort).toBe(true);
 
     // Workspace lease must be released and interrupted event re-queued for next server
-    const freshWs = await stateStore.getWorkspace(ws.id);
+    const freshWs = await stateStore.getFactory(ws.id);
     expect(freshWs?.leaseOwner).toBeUndefined();
     expect(freshWs?.leaseExpiresAt).toBeUndefined();
 

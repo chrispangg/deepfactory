@@ -25,7 +25,7 @@ import {
 } from "../src/features/requests/utils/run-options";
 import { SAMPLE_FACTORY } from "../src/lib/sample-data";
 import { MERGE, PARALLEL_GRAPH, scopeOf } from "./parallel-fixtures";
-import type { GateRecord, RepoFactoryCheck, RunRecord, TaskListItem } from "../src/types/api";
+import type { GateRecord, RepoFactoryCheck, RunRecord, BlueprintRunListItem } from "../src/types/api";
 
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 22, 10, minute)).toISOString();
 
@@ -45,9 +45,9 @@ function run(id: string, patch: Partial<RunRecord> = {}): RunRecord {
 
 function task(
   id: string,
-  status: TaskListItem["task"]["status"],
-  patch: Partial<TaskListItem> = {},
-): TaskListItem {
+  status: BlueprintRunListItem["task"]["status"],
+  patch: Partial<BlueprintRunListItem> = {},
+): BlueprintRunListItem {
   return {
     task: {
       id,
@@ -69,7 +69,7 @@ function task(
 
 const gate: GateRecord = {
   id: "g1",
-  taskId: "t1",
+  blueprintRunId: "t1",
   runId: "r2",
   stageName: "spec",
   gateName: "schema_signoff",
@@ -80,9 +80,9 @@ const gate: GateRecord = {
 };
 const pr = { filesChanged: 2, prUrl: "https://github.com/a/b/pull/7", prNumber: 7 } as RunRecord["gitOutcome"];
 
-const build = (runs: RunRecord[], tasks: TaskListItem[] = []) =>
+const build = (runs: RunRecord[], tasks: BlueprintRunListItem[] = []) =>
   buildRequests({ runs, tasks, openGates: [] });
-const only = (runs: RunRecord[], tasks: TaskListItem[] = []) => {
+const only = (runs: RunRecord[], tasks: BlueprintRunListItem[] = []) => {
   const requests = build(runs, tasks);
   expect(requests).toHaveLength(1);
   return requests[0]!;
@@ -92,8 +92,8 @@ describe("buildRequests", () => {
   test("folds a task's runs into one row titled by its prompt", () => {
     const request = only(
       [
-        run("r1", { taskId: "t1", stageName: "triage", title: "[triage] Task" }),
-        run("r2", { taskId: "t1", stageName: "spec", status: "running", createdAt: at(6) }),
+        run("r1", { blueprintRunId: "t1", stageName: "triage", title: "[triage] Task" }),
+        run("r2", { blueprintRunId: "t1", stageName: "spec", status: "running", createdAt: at(6) }),
       ],
       [task("t1", "running")],
     );
@@ -116,7 +116,7 @@ describe("buildRequests", () => {
   });
 
   test("opens the run that is waiting for approval", () => {
-    const runs = [run("r2", { taskId: "t1" }), run("r3", { taskId: "t1", createdAt: at(9) })];
+    const runs = [run("r2", { blueprintRunId: "t1" }), run("r3", { blueprintRunId: "t1", createdAt: at(9) })];
     const request = only(runs, [task("t1", "waiting_on_gate", { openGate: gate })]);
     expect(request).toMatchObject({ state: "approval", since: at(8) });
   });
@@ -131,19 +131,19 @@ describe("buildRequests", () => {
   });
 
   test("tells a stopped task from a failed one", () => {
-    expect(only([run("r1", { taskId: "t1", status: "cancelled" })], [task("t1", "failed")]).state).toBe(
+    expect(only([run("r1", { blueprintRunId: "t1", status: "cancelled" })], [task("t1", "failed")]).state).toBe(
       "stopped",
     );
     expect(
       only(
-        [run("r1", { taskId: "t1", status: "failed", errorMessage: "Boom" })],
+        [run("r1", { blueprintRunId: "t1", status: "failed", errorMessage: "Boom" })],
         [task("t1", "failed")],
       ),
     ).toMatchObject({ state: "failed", errorMessage: "Boom" });
   });
 
   test("shows a finished task as working while a follow-up runs", () => {
-    const runs = [run("r1", { taskId: "t1", status: "running" })];
+    const runs = [run("r1", { blueprintRunId: "t1", status: "running" })];
     expect(only(runs, [task("t1", "completed")]).state).toBe("working");
   });
 
@@ -173,7 +173,7 @@ describe("Blueprint stages", () => {
     status,
     startedAt: at(1),
   });
-  const list = (tasks: TaskListItem[], runs: RunRecord[] = []) =>
+  const list = (tasks: BlueprintRunListItem[], runs: RunRecord[] = []) =>
     buildRequests({ runs, tasks, openGates: [], graph: SAMPLE_FACTORY.blueprintGraph })[0]!;
   const states = (request: ReturnType<typeof list>) => request.stages?.map((step) => step.state);
 
@@ -225,7 +225,7 @@ describe("Blueprint stages", () => {
   });
 
   test("are left out when the server didn't send a history", () => {
-    const runs = [run("r1", { taskId: "t1", stageName: "implement", status: "running" })];
+    const runs = [run("r1", { blueprintRunId: "t1", stageName: "implement", status: "running" })];
     expect(list([task("t1", "running")], runs)).toMatchObject({
       currentStages: [{ label: "Implement", state: "working" }],
       stages: undefined,
@@ -244,7 +244,7 @@ describe("Blueprint stages", () => {
 
   test("are all done while the pull request is being opened, and when that fails", () => {
     const stages = [stage("triage"), stage("handoff")];
-    const runs = [run("r1", { taskId: "t1", stageName: "handoff" })];
+    const runs = [run("r1", { blueprintRunId: "t1", stageName: "handoff" })];
     const opening = list([task("t1", "running", { stages })], runs);
     expect(opening).toMatchObject({ state: "working", isOpeningPr: true, currentStages: [] });
     expect(states(opening)).toEqual(["done", "skipped", "skipped", "done"]);
@@ -265,7 +265,7 @@ describe("the agents of a request", () => {
     const agents = [{ harnessType: "claude-code", model: "claude-opus-4-6" }, codex];
     const [request] = buildRequests({
       tasks: [task("t1", "running", { agents })],
-      runs: [run("r2", { taskId: "t1", ...codex, status: "running" })],
+      runs: [run("r2", { blueprintRunId: "t1", ...codex, status: "running" })],
       openGates: [],
     });
     expect(request!.agents).toBe("Claude Code and Codex");
@@ -274,7 +274,7 @@ describe("the agents of a request", () => {
   test("are left out for a task the server didn't list them for", () => {
     const [request] = buildRequests({
       tasks: [task("t1", "running")],
-      runs: [run("r2", { taskId: "t1", ...codex })],
+      runs: [run("r2", { blueprintRunId: "t1", ...codex })],
       openGates: [],
     });
     expect(request!.agents).toBeUndefined();
@@ -288,7 +288,7 @@ describe("the agents of a request", () => {
 
 describe("a run nobody is working on any more", () => {
   const quiet = { status: "running", leaseExpiresAt: at(10) } as const;
-  const load = (minute: number, runs: RunRecord[], tasks: TaskListItem[] = []) =>
+  const load = (minute: number, runs: RunRecord[], tasks: BlueprintRunListItem[] = []) =>
     buildRequests({ runs, tasks, openGates: [], loadedAt: Date.parse(at(minute)) })[0]!;
 
   test("stopped responding once its lease is well past", () => {
@@ -298,7 +298,7 @@ describe("a run nobody is working on any more", () => {
   });
 
   test("counts for a task, even when its run is too old to be loaded", () => {
-    const step = run("r1", { ...quiet, taskId: "t1", stageName: "spec" });
+    const step = run("r1", { ...quiet, blueprintRunId: "t1", stageName: "spec" });
     const stages = [{ ...quiet, name: "spec", scopePath: [], visits: 1, runId: "r1", startedAt: at(1) }];
     const item = task("t1", "running", { stages, activeStage: "spec" });
     for (const runs of [[step], []]) {
@@ -539,7 +539,7 @@ describe("stages that run at the same time", () => {
   });
   /** `places` is where each branch is, or undefined once it has finished. */
   const build = (
-    status: TaskListItem["task"]["status"],
+    status: BlueprintRunListItem["task"]["status"],
     stages: ReturnType<typeof stage>[],
     places: Record<string, string | undefined>,
     openGates: GateRecord[] = [],
@@ -584,7 +584,7 @@ describe("stages that run at the same time", () => {
       [stage("plan"), stage("migration", "failed"), stage("page", "running"), stage("emails")],
       { backend: "migration", frontend: "page", emails: undefined },
       [],
-      [run("run-page", { taskId: "t1", stageName: "page", scopePath: scopeOf("page"), status: "running" })],
+      [run("run-page", { blueprintRunId: "t1", stageName: "page", scopePath: scopeOf("page"), status: "running" })],
     );
     expect(request.state).toBe("working");
     expect(current(request)).toEqual(["migration failed", "page working"]);
@@ -596,7 +596,7 @@ describe("stages that run at the same time", () => {
       [stage("plan"), stage("migration"), stage("check"), stage("emails", "queued")],
       { backend: "migration", frontend: undefined, emails: undefined },
       [open("migration", 4)],
-      [run("run-emails", { taskId: "t1", stageName: "emails", scopePath: scopeOf("emails"), status: "queued" })],
+      [run("run-emails", { blueprintRunId: "t1", stageName: "emails", scopePath: scopeOf("emails"), status: "queued" })],
     );
     expect(current(request)).toEqual(["migration approval"]);
   });

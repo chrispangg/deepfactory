@@ -10,16 +10,16 @@ import {
 } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 
-export const workspaces = sqliteTable(
-  "workspaces",
+export const factories = sqliteTable(
+  "factories",
   {
     id: text("id").primaryKey(),
     name: text("name").notNull(),
     goal: text("goal"),
     instructions: text("instructions"),
-    factoryChoice: text("factory_choice").notNull().default("auto"),
-    factoryName: text("factory_name"),
-    factorySourceJson: text("factory_source_json"),
+    definitionMode: text("definition_mode").notNull().default("auto"),
+    definitionName: text("definition_name"),
+    definitionSourceJson: text("definition_source_json"),
     reposJson: text("repos_json").notNull().default("[]"),
     status: text("status").notNull().default("active"),
     version: integer("version").notNull().default(0),
@@ -33,18 +33,18 @@ export const workspaces = sqliteTable(
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
-  (t) => [index("idx_workspaces_status_updated").on(t.status, t.updatedAt)],
+  (t) => [index("idx_factories_status_updated").on(t.status, t.updatedAt)],
 );
 
-export const projectTasks = sqliteTable(
-  "project_tasks",
+export const tasks = sqliteTable(
+  "tasks",
   {
     id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
+    factoryId: text("factory_id")
       .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
+      .references(() => factories.id, { onDelete: "cascade" }),
     taskKey: text("task_key").notNull(),
-    parentTaskId: text("parent_task_id").references((): AnySQLiteColumn => projectTasks.id, {
+    parentTaskId: text("parent_task_id").references((): AnySQLiteColumn => tasks.id, {
       onDelete: "set null",
     }),
     title: text("title").notNull(),
@@ -54,26 +54,25 @@ export const projectTasks = sqliteTable(
     tagsJson: text("tags_json").notNull().default("[]"),
     notes: text("notes"),
     linkedRunIdsJson: text("linked_run_ids_json").notNull().default("[]"),
-    linkedTaskIdsJson: text("linked_task_ids_json").notNull().default("[]"),
     prRefsJson: text("pr_refs_json").notNull().default("[]"),
     version: integer("version").notNull().default(0),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
   (t) => [
-    uniqueIndex("idx_project_tasks_ws_key_uniq").on(t.workspaceId, t.taskKey),
-    index("idx_project_tasks_ws_status_updated").on(t.workspaceId, t.status, t.updatedAt),
-    index("idx_project_tasks_ws_parent").on(t.workspaceId, t.parentTaskId),
+    uniqueIndex("idx_tasks_factory_key_uniq").on(t.factoryId, t.taskKey),
+    index("idx_tasks_factory_status_updated").on(t.factoryId, t.status, t.updatedAt),
+    index("idx_tasks_factory_parent").on(t.factoryId, t.parentTaskId),
   ],
 );
 
-export const projectDocuments = sqliteTable(
-  "project_documents",
+export const libraryDocuments = sqliteTable(
+  "library_documents",
   {
     id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
+    factoryId: text("factory_id")
       .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
+      .references(() => factories.id, { onDelete: "cascade" }),
     path: text("path").notNull(),
     contentType: text("content_type").notNull(),
     blobKey: text("blob_key").notNull(),
@@ -86,18 +85,18 @@ export const projectDocuments = sqliteTable(
     updatedAt: text("updated_at").notNull(),
   },
   (t) => [
-    uniqueIndex("idx_project_documents_ws_path_uniq").on(t.workspaceId, t.path),
-    index("idx_project_documents_ws_path").on(t.workspaceId, t.path),
+    uniqueIndex("idx_library_documents_factory_path_uniq").on(t.factoryId, t.path),
+    index("idx_library_documents_factory_path").on(t.factoryId, t.path),
   ],
 );
 
-export const projectDocumentRevisions = sqliteTable(
-  "project_document_revisions",
+export const libraryDocumentRevisions = sqliteTable(
+  "library_document_revisions",
   {
     id: text("id").primaryKey(),
     documentId: text("document_id")
       .notNull()
-      .references(() => projectDocuments.id, { onDelete: "cascade" }),
+      .references(() => libraryDocuments.id, { onDelete: "cascade" }),
     version: integer("version").notNull(),
     blobKey: text("blob_key").notNull(),
     sizeBytes: integer("size_bytes").notNull(),
@@ -107,18 +106,18 @@ export const projectDocumentRevisions = sqliteTable(
     createdAt: text("created_at").notNull(),
   },
   (t) => [
-    uniqueIndex("idx_project_doc_revisions_doc_ver_uniq").on(t.documentId, t.version),
-    index("idx_project_doc_revisions_doc_ver").on(t.documentId, t.version),
+    uniqueIndex("idx_library_doc_revisions_doc_ver_uniq").on(t.documentId, t.version),
+    index("idx_library_doc_revisions_doc_ver").on(t.documentId, t.version),
   ],
 );
 
-export const workspaceMessages = sqliteTable(
-  "workspace_messages",
+export const factoryMessages = sqliteTable(
+  "factory_messages",
   {
     id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
+    factoryId: text("factory_id")
       .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
+      .references(() => factories.id, { onDelete: "cascade" }),
     seq: integer("seq").notNull(),
     role: text("role").notNull(),
     content: text("content").notNull(),
@@ -128,8 +127,8 @@ export const workspaceMessages = sqliteTable(
     createdAt: text("created_at").notNull(),
   },
   (t) => [
-    uniqueIndex("idx_workspace_messages_ws_seq_uniq").on(t.workspaceId, t.seq),
-    index("idx_workspace_messages_ws_seq").on(t.workspaceId, t.seq),
+    uniqueIndex("idx_factory_messages_factory_seq_uniq").on(t.factoryId, t.seq),
+    index("idx_factory_messages_factory_seq").on(t.factoryId, t.seq),
   ],
 );
 
@@ -137,9 +136,9 @@ export const coordinatorEvents = sqliteTable(
   "coordinator_events",
   {
     id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
+    factoryId: text("factory_id")
       .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
+      .references(() => factories.id, { onDelete: "cascade" }),
     kind: text("kind").notNull(),
     dedupeKey: text("dedupe_key"),
     payloadJson: text("payload_json").notNull(),
@@ -151,9 +150,9 @@ export const coordinatorEvents = sqliteTable(
     processedAt: text("processed_at"),
   },
   (t) => [
-    index("idx_coord_events_ws_status_avail").on(t.workspaceId, t.status, t.availableAt),
+    index("idx_coord_events_factory_status_avail").on(t.factoryId, t.status, t.availableAt),
     uniqueIndex("idx_coord_events_dedupe")
-      .on(t.workspaceId, t.dedupeKey)
+      .on(t.factoryId, t.dedupeKey)
       .where(sql`${t.dedupeKey} IS NOT NULL`),
   ],
 );
@@ -167,14 +166,14 @@ export const factorySnapshots = sqliteTable("factory_snapshots", {
   createdAt: text("created_at").notNull(),
 });
 
-export const tasks = sqliteTable(
-  "tasks",
+export const blueprintRuns = sqliteTable(
+  "blueprint_runs",
   {
     id: text("id").primaryKey(),
     snapshotId: text("snapshot_id")
       .notNull()
       .references(() => factorySnapshots.id),
-    workspaceId: text("workspace_id").references(() => workspaces.id, { onDelete: "set null" }),
+    factoryId: text("factory_id").references(() => factories.id, { onDelete: "set null" }),
     triggerSource: text("trigger_source").notNull(),
     triggerPayloadJson: text("trigger_payload_json"),
     prompt: text("prompt").notNull(),
@@ -183,7 +182,7 @@ export const tasks = sqliteTable(
     errorMessage: text("error_message"),
     version: integer("version").notNull().default(0),
     budgetJson: text("budget_json"),
-    factorySourceJson: text("factory_source_json"),
+    definitionSourceJson: text("definition_source_json"),
     retriedAt: text("retried_at"),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: text("lease_expires_at"),
@@ -191,18 +190,18 @@ export const tasks = sqliteTable(
     updatedAt: text("updated_at").notNull(),
   },
   (t) => [
-    index("idx_tasks_status_updated").on(t.status, t.updatedAt),
-    index("idx_tasks_workspace").on(t.workspaceId, t.updatedAt),
+    index("idx_blueprint_runs_status_updated").on(t.status, t.updatedAt),
+    index("idx_blueprint_runs_factory").on(t.factoryId, t.updatedAt),
   ],
 );
 
-export const taskSessions = sqliteTable(
-  "task_sessions",
+export const blueprintRunSessions = sqliteTable(
+  "blueprint_run_sessions",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id")
+    blueprintRunId: text("blueprint_run_id")
       .notNull()
-      .references(() => tasks.id),
+      .references(() => blueprintRuns.id),
     workerName: text("worker_name").notNull(),
     isRoot: integer("is_root").notNull().default(0),
     parentSessionId: text("parent_session_id"),
@@ -214,15 +213,18 @@ export const taskSessions = sqliteTable(
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
-  (t) => [index("idx_task_sessions_task").on(t.taskId), index("idx_task_sessions_worker").on(t.taskId, t.workerName)],
+  (t) => [
+    index("idx_blueprint_run_sessions_run").on(t.blueprintRunId),
+    index("idx_blueprint_run_sessions_worker").on(t.blueprintRunId, t.workerName),
+  ],
 );
 
 export const runs = sqliteTable(
   "runs",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id").references(() => tasks.id),
-    workspaceId: text("workspace_id").references(() => workspaces.id, { onDelete: "set null" }),
+    blueprintRunId: text("blueprint_run_id").references(() => blueprintRuns.id),
+    factoryId: text("factory_id").references(() => factories.id, { onDelete: "set null" }),
     parentRunId: text("parent_run_id"),
     sessionId: text("session_id"),
     scopePathJson: text("scope_path_json").notNull(),
@@ -230,9 +232,9 @@ export const runs = sqliteTable(
     title: text("title"),
     triggerSource: text("trigger_source").notNull().default("blueprint"),
     externalRef: text("external_ref"),
-    factoryName: text("factory_name"),
+    definitionName: text("definition_name"),
     factorySnapshotId: text("factory_snapshot_id"),
-    factorySourceJson: text("factory_source_json"),
+    definitionSourceJson: text("definition_source_json"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
     model: text("model"),
@@ -260,11 +262,11 @@ export const runs = sqliteTable(
     updatedAt: text("updated_at").notNull(),
   },
   (t) => [
-    index("idx_runs_task").on(t.taskId),
+    index("idx_runs_blueprint_run").on(t.blueprintRunId),
     index("idx_runs_status_updated").on(t.status, t.updatedAt),
     index("idx_runs_parent").on(t.parentRunId),
     index("idx_runs_session").on(t.sessionId),
-    index("idx_runs_workspace").on(t.workspaceId, t.updatedAt),
+    index("idx_runs_factory").on(t.factoryId, t.updatedAt),
   ],
 );
 
@@ -292,9 +294,9 @@ export const gates = sqliteTable(
   "gates",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id")
+    blueprintRunId: text("blueprint_run_id")
       .notNull()
-      .references(() => tasks.id),
+      .references(() => blueprintRuns.id),
     runId: text("run_id")
       .notNull()
       .references(() => runs.id),
@@ -311,7 +313,7 @@ export const gates = sqliteTable(
     createdAt: text("created_at").notNull(),
     answeredAt: text("answered_at"),
   },
-  (t) => [index("idx_gates_status").on(t.status), index("idx_gates_task").on(t.taskId)],
+  (t) => [index("idx_gates_status").on(t.status), index("idx_gates_blueprint_run").on(t.blueprintRunId)],
 );
 
 export const userQuestions = sqliteTable(
@@ -319,8 +321,8 @@ export const userQuestions = sqliteTable(
   {
     id: text("id").primaryKey(),
     runId: text("run_id"),
-    taskId: text("task_id"),
-    workspaceId: text("workspace_id"),
+    blueprintRunId: text("blueprint_run_id"),
+    factoryId: text("factory_id"),
     questionsJson: text("questions_json").notNull(),
     status: text("status").notNull().default("open"),
     answersJson: text("answers_json"),
@@ -331,8 +333,8 @@ export const userQuestions = sqliteTable(
   (t) => [
     index("idx_user_questions_status").on(t.status),
     index("idx_user_questions_run").on(t.runId),
-    index("idx_user_questions_task").on(t.taskId),
-    index("idx_user_questions_workspace").on(t.workspaceId),
+    index("idx_user_questions_blueprint_run").on(t.blueprintRunId),
+    index("idx_user_questions_factory").on(t.factoryId),
   ],
 );
 
@@ -340,7 +342,7 @@ export const events = sqliteTable(
   "events",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id").references(() => tasks.id),
+    blueprintRunId: text("blueprint_run_id").references(() => blueprintRuns.id),
     runId: text("run_id"),
     stageName: text("stage_name"),
     seq: integer("seq").notNull(),
@@ -349,7 +351,7 @@ export const events = sqliteTable(
     ts: text("ts").notNull(),
   },
   (t) => [
-    index("idx_events_task_seq").on(t.taskId, t.seq),
+    index("idx_events_blueprint_run_seq").on(t.blueprintRunId, t.seq),
     index("idx_events_run_seq").on(t.runId, t.seq),
   ],
 );
@@ -358,7 +360,7 @@ export const scores = sqliteTable(
   "scores",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id").references(() => tasks.id),
+    blueprintRunId: text("blueprint_run_id").references(() => blueprintRuns.id),
     runId: text("run_id"),
     stageName: text("stage_name"),
     scorerName: text("scorer_name").notNull(),
@@ -369,23 +371,26 @@ export const scores = sqliteTable(
     modelUsed: text("model_used"),
     createdAt: text("created_at").notNull(),
   },
-  (t) => [index("idx_scores_task").on(t.taskId), index("idx_scores_run").on(t.runId)],
+  (t) => [index("idx_scores_blueprint_run").on(t.blueprintRunId), index("idx_scores_run").on(t.runId)],
 );
 
 export const missingScores = sqliteTable(
   "missing_scores",
   {
-    /** The run, or the task if the scorer looks at the whole task. */
+    /** The run, or the Blueprint Run if the scorer looks at the whole Blueprint Run. */
     targetId: text("target_id").notNull(),
     scorerName: text("scorer_name").notNull(),
-    taskId: text("task_id").references(() => tasks.id),
+    blueprintRunId: text("blueprint_run_id").references(() => blueprintRuns.id),
     runId: text("run_id"),
     stageName: text("stage_name"),
     model: text("model"),
     reason: text("reason").notNull(),
     createdAt: text("created_at").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.targetId, t.scorerName] }), index("idx_missing_scores_task").on(t.taskId)],
+  (t) => [
+    primaryKey({ columns: [t.targetId, t.scorerName] }),
+    index("idx_missing_scores_blueprint_run").on(t.blueprintRunId),
+  ],
 );
 
 export const runMailbox = sqliteTable(
@@ -453,6 +458,27 @@ export const webhookDeliveries = sqliteTable(
     receivedAt: text("received_at").notNull(),
   },
   (t) => [primaryKey({ columns: [t.webhookName, t.deliveryId] })],
+);
+
+export const idempotencyKeys = sqliteTable(
+  "idempotency_keys",
+  {
+    principal: text("principal").notNull(),
+    keyHash: text("key_hash").notNull(),
+    method: text("method").notNull(),
+    path: text("path").notNull(),
+    requestHash: text("request_hash").notNull(),
+    responseStatus: integer("response_status").notNull(),
+    responseBody: text("response_body").notNull(),
+    createdAt: text("created_at").notNull(),
+    expiresAt: text("expires_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.principal, t.keyHash] }),
+    index("idx_idempotency_keys_expires")
+      .on(t.expiresAt)
+      .where(sql`${t.expiresAt} IS NOT NULL`),
+  ],
 );
 
 // ---------------------------------------------------------------------------

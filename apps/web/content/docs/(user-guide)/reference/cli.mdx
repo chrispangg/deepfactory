@@ -46,14 +46,193 @@ Most commands that execute runs or query `StateStore` accept these overrides (wh
 | Flag | Description |
 | --- | --- |
 | `--runtime <path>` | Path to a `runtime.yaml` profile (falls back to `DEEPFACTORY_RUNTIME`, then `<factory>/runtime.yaml` when `DATABASE_URL` is unset) |
-| `--factory <path>`, `--dir <path>` | Factory directory path (when not supplied positionally). When omitted, commands check `DEEPFACTORY_FACTORY_DIR` (`SPECFOUNDRY_FACTORY_DIR`), `./factory.yaml`, then `./factory/factory.yaml` |
+| `--factory-dir <path>` | Factory definition directory (when not supplied positionally). `--dir <path>` is a supported alias; legacy path-style `--factory <path>` still works with a deprecation warning on local/runtime commands. `--factory <id\|name>` itself is reserved for Factory commands. When omitted, commands check `DEEPFACTORY_FACTORY_DIR` (`SPECFOUNDRY_FACTORY_DIR`), `./factory.yaml`, then `./factory/factory.yaml` |
 | `--db <path>` | Override SQLite database path |
 | `--artifacts <dir>` | Override local artifact storage directory |
 | `--secrets-file <path>` | Override `.env.secrets` file path |
 | `--harness <name>` | `auto`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, or a custom harness type |
 | `--sandbox <kind>` | `docker`, `local`, `azure-aca-sessions`, or `computesdk` |
 | `--env-file <path>` | Read variables from a file. A `.env` file [isn't read by itself](#inside-a-repository-you-dont-trust) |
-| `--json` | Emit machine-readable JSON output |
+| `--format text\|json` | Output format for every command; `--json` is an alias for `--format json` |
+| `--jq <expr>` | Filter JSON output with the built-in jq subset described below |
+| `--exit-codes legacy\|agent` | Choose legacy exit codes (default) or agent-mode typed exit codes |
+| `--idempotency-key <key>` | Retry-safe key for mutating requests (also `DEEPFACTORY_IDEMPOTENCY_KEY`) |
+| `--yes` | Confirm a destructive action without prompting (required when stdin is not a TTY) |
+| `--help` | Print help; `deepfactory <command> --help` prints command-specific flags and examples |
+
+## Agent & Script Interface
+
+Everything below is opt-in or additive: existing scripts that use `--json`, `--dir`, and legacy exit codes keep working.
+
+### Output Contract (`--format json` / `--json`)
+
+- **Stdout is pure data:** a single JSON value. Lists emit a JSON array and print `[]` when empty; detail and mutation commands emit a JSON object. Progress, chat lines, notices, deprecation warnings, and errors always go to **stderr**.
+- **Existing work-command JSON shapes stay compatible:** `send`/`follow` emit `{ id, url, state, title?, pr?, error?, question?, approvals? }`; `list` emits `{ requests: [...] }`; `approve`/`revise`/`reply`/`stop` emit `{ id, url, result }`. New fields are additive only.
+- **Errors in JSON mode:** `--format json` / `--json` writes a single JSON error object on stderr, never stdout: `{"error":"...","code":"BAD_INPUT","exitCode":1,"nextCommand":"..."}` (the server's `code` is preserved when it sent one, and `nextCommand` appears when a concrete next action is known).
+- **Text mode:** errors end with a concrete next command or action when known. Unknown commands and flags include edit-distance "Did you mean" suggestions (for example `deepfactory valiate` or `deepfactory validate --factroy-dir`).
+- **Lean lists:** list commands return summaries rather than transcripts or file blobs; detail commands fetch the full resource. `GET /api/v1/runs` list entries do not include transcript messages/events; use the detail/events endpoints.
+
+### Built-in `--jq` Subset
+
+`--jq <expr>` works on every command that emits JSON (and implies JSON output). It is implemented in pure TypeScript (no system `jq` binary) and is validated before any HTTP request is made; an invalid expression exits `1` without contacting the server.
+
+Supported syntax:
+
+| Filter | Example |
+| --- | --- |
+| Identity and field access | `.`, `.id`, `.foo.bar` |
+| Array/object indexing and iteration | `.[0]`, `.[]`, `.items[].id` |
+| Pipes | `.items[] \| .id` |
+| `select(...)` with comparisons | `select(.status == "queued")`, `select(.status != "done")` (also `<`, `<=`, `>`, `>=`, `and`, `or`) |
+| Array construction | `[.items[].id]` |
+| Object construction | `{id, status}`, `{id: .id, name: .title}` |
+| Literals and parentheses | `"x"`, `42`, `true`, `false`, `null`, `(...)` |
+
+Each output value is printed as pretty JSON; multiple results (for example `.items[].id`) are printed one per line. Not supported: arithmetic, `map`/`group_by`/`reduce`, regex functions, assignment, recursive descent, and slice syntax — use `deepfactory api` plus your own tooling for those.
+
+Examples:
+
+```bash
+deepfactory agent list --format json --jq '.[].id'
+deepfactory api GET /api/v1/runs --format json --jq '.runs[] | select(.status == "queued") | .id'
+deepfactory api GET /api/v1/factories/ws-1 --format json --jq '{id: .factory.id, name: .factory.name}'
+```
+
+### Exit Codes: Legacy vs Agent Mode
+
+Legacy mode is the default and preserves every documented code (`0/1/2/3/130/143`) for existing scripts. Agent mode is opt-in with `--exit-codes=agent` or `DEEPFACTORY_EXIT_CODES=agent` (the flag wins):
+
+| Failure kind | Legacy default | Agent mode | Examples |
+| --- | --- | --- | --- |
+| Success | `0` | `0` | completed work, successful read/write |
+| Bad input / usage / validation | command-specific (`1` or `2`) | `1` | unknown flag, invalid `--jq`, validation error |
+| Auth / permission | work commands `2`, agent/task `1` | `2` | `401`, `403 FORBIDDEN_SCOPE`/`FORBIDDEN_ROLE`/`GATE_APPROVAL_REQUIRES_HUMAN` |
+| Not found | `2` (work) / `1` (agent/task) | `3` | missing factory/task/run, HTTP `404` |
+| Conflict | `2` (work) / `1` (agent/task) | `4` | HTTP `409`, stale `expectedVersion`, already-answered gate mismatch |
+| Timeout | `2` (work) / `1` (agent/task) | `5` | request timeout / aborted fetch |
+| Server unavailable | `2` (work) / `1` (agent/task) | `6` | connection failed, HTTP `5xx` |
+| Rate limited | `2` / `1` | `7` | HTTP `429` (message includes `Retry-After` when sent) |
+| Needs human approval | `3` | `8` | `send`/`follow` stops at an approval with no TTY |
+| Work failed or cancelled | `1` | `9` | terminal failed/stopped Blueprint Run or Agent Run |
+
+Ctrl-C / `docker stop` still exit `130` / `143` in both modes and print how to watch the work again. Connection drops while following retry automatically; when it can't recover, the error names the follow command to resume.
+
+### Retry Safety and Idempotency
+
+Mutating Control Plane requests support the server-backed `Idempotency-Key` header (see [REST API](/docs/reference/rest-api#idempotency-keys)):
+
+- `--idempotency-key <key>` or `DEEPFACTORY_IDEMPOTENCY_KEY` supplies a key; create/write commands (`send`, `agent run`, `agent followup`, `agent spawn`, `factory create`, `factory message`, `task create`, `task start`, `runs start`, `runs followup`, `library put`, `library rollback`, `gate respond`, and mutating `api` calls) generate one when omitted. On an ambiguous network/timeout/5xx failure the error includes the exact key to reuse, e.g. `Re-run with the same key: deepfactory agent run "..." --idempotency-key cli-...`.
+- The same key + same request replays the stored status/body without repeating side effects. The same key + a different method/path/body returns `409 IDEMPOTENCY_KEY_CONFLICT`. Keys are scoped per principal (different users or API keys cannot collide) and expire after 24 hours.
+- **Keys are never printed on success.** API tokens and keys are redacted from errors and logs (including tokens echoed by a server); only the reusable idempotency key appears in an ambiguous-failure hint.
+- `--if-not-exists` maps to the server's create-or-return-existing semantics for Factory create (`POST /api/v1/factories` with `ifNotExists: true`: exact case-sensitive name match returns the existing Factory with `existing: true`, or `409 FACTORY_NAME_CONFLICT` when multiple match) and Library create (`PUT /api/v1/factories/:id/documents?ifNotExists=true`: returns the existing document with `existing: true` and its content without overwriting).
+- **Destructive commands require `--yes` when stdin is not a TTY.** The shared confirmation helper refuses and prints `Refusing to <action> without --yes. Ask the user before re-running with --yes.` Piped input such as `y` is never read as consent; in an interactive terminal it prompts `[y/N]`.
+
+### Cursor Pagination and Notices
+
+List endpoints for Factories, board Tasks, Runs (agent/blueprint/all), Library documents, and the legacy `/api/tasks` Blueprint Run list accept `?limit=<n>&cursor=<nextCursor>` and return `nextCursor` when more rows exist (stable `updated_at DESC, id DESC` ordering; Library documents use `path ASC, id ASC`). Malformed cursors return `400`.
+
+CLI list commands accept `--limit <n>` and `--cursor <token>`. When more results remain, the CLI prints only a notice on stderr:
+
+- JSON mode: `{"notice":"more_results","nextCursor":"<token>"}` (stdout remains the pure list/array)
+- Text mode: `More: deepfactory <list command> --cursor <token>`
+
+Example:
+
+```bash
+deepfactory agent list --format json --limit 20
+deepfactory agent list --format json --limit 20 --cursor "$NEXT"
+```
+
+### Deprecation Warnings
+
+Renamed/aliased flags keep working for at least three months or until the next major release. Warnings go to stderr; in JSON mode they are JSON objects so stdout stays pure data:
+
+```json
+{"deprecated":"--factory <path>","replacement":"--factory-dir <path>","removeIn":"next major"}
+```
+
+The legacy `--factory <path>` form is accepted only on local/runtime commands when the value exists or looks like a path (contains `/` or `\\`, starts with `.`/`~`, or exists on disk); it warns and behaves like `--factory-dir`. On `factory`/`task`/`runs`/`library`/`gate`(remote)/`inbox`/`blueprint`, `--factory <id|name>` selects the Factory; `DEEPFACTORY_FACTORY` does the same. Deprecated commands also emit JSON notices on stderr: `agent run|list|logs|diff|followup|cancel|score` map to `runs start|list|events|diff|followup|cancel|score`; `task cancel|retry` map to `runs cancel|retry` (`blueprint cancel|retry`); legacy local `runs` maps to `runs list`.
+
+### API Escape Hatch: `deepfactory api`
+
+Call any Control Plane endpoint with the same server resolution, redirect refusal, and auth as the rest of the CLI:
+
+```bash
+deepfactory api <METHOD> <path> [--body <json|@file|->] [--query k=v]... [--header k=v]... [--idempotency-key <key>] [--remote <name>|--server <url> --token <key>] [--format text|json] [--jq <expr>]
+```
+
+- `<METHOD>` is `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, or `HEAD`; `<path>` must start with `/` (no host/URL).
+- `--body` accepts inline JSON, `@file`, or `-` (stdin) and is validated before sending. `--query` and `--header` are repeatable; `Host`, `Content-Length`, `Transfer-Encoding`, and `Connection` headers are refused. `--if-not-exists` adds `ifNotExists=true` for `POST`/`PUT`.
+- Redirects are never followed (nothing is sent to another origin). The command prints the response JSON (pretty-printed) to stdout; `--format text` prints non-JSON bodies raw. Auth keys and `--token` values are never logged.
+- Non-2xx responses use the same typed errors and exit-code mapping; in agent mode HTTP `404` → 3, `409` → 4, `429` → 7, `5xx`/network → 6, timeouts → 5.
+
+List the curated catalog of Control Plane operations with method, path, auth scope, body/query summaries, and next command hints:
+
+```bash
+deepfactory api info                         # human-readable catalog
+deepfactory api info --format json           # full machine-readable catalog (array)
+deepfactory api info runs.create --format json
+deepfactory api info factories.lst           # unknown operation -> "Did you mean" suggestions
+```
+
+The catalog covers health/auth/version, repos, Factories, Tasks, Library, Runs (agent & Blueprint, including sessions/followups/cancel/retry/interrupt/children/mailbox), gates, questions, automations, scores, benchmarks, repo secrets, providers/onboarding, platform files/analytics/webhooks, and the multi-agent MCP bridge. A contract test asserts every catalog method/path (and alias) resolves to a real server route.
+
+## Agent Setup and Reference
+
+### `deepfactory docs agents`
+
+Print a compact reference generated from the installed CLI version: command groups and flags, the agent exit-code table, JSON/jq/cursor conventions, canonical Factory/Task/Runs/Library examples, and setup instructions. It needs no server, network, or saved config and exits `0`.
+
+```bash
+deepfactory docs agents
+deepfactory docs agents --format json
+deepfactory docs agents --format json --jq '.commandGroups[].name'
+```
+
+| Flag | Description |
+| --- | --- |
+| `--format text\|markdown\|json` | Output format. Default `text` is markdown-like; `markdown` is an alias for `text`; `json` emits the structured reference (`version`, `connect`, `output`, `exitCodes`, `commandGroups`, `examples`, `setup`, ...) |
+| `--jq <expr>` | Filter JSON output (implies `--format json`) |
+
+The reference is generated from the same command help metadata, exit-code mapping, setup target matrix, and `package.json` version as the shipped CLI, so `deepfactory --version` and `deepfactory docs agents` stay in sync.
+
+### `deepfactory setup`
+
+Install or update the bundled coordinator skill (`.agents/skills/deepfactory-coordinator/SKILL.md`) into coding-agent environments. The skill is embedded in the CLI and single-file binary, so it works from any directory without repository files.
+
+```bash
+deepfactory setup --project --dry-run
+deepfactory setup --agent claude-code --project
+deepfactory setup --agent pi --agent cursor --global --force --json
+```
+
+| Flag | Description |
+| --- | --- |
+| `--agent <name>` | Target agent; repeatable (`claude-code`, `cursor`, `codex`, `pi`). Omit to detect agents in the selected scope |
+| `--project` / `--global` | Install in the project (git root when inside a repository, else current directory) or the user's `HOME`/agent directory. Default: project inside a git repo, otherwise global |
+| `--dry-run` | Show planned paths/actions (`would-install`, `would-update`, `up-to-date`) without writing files or creating directories |
+| `--force` | Overwrite an existing coordinator skill whose content differs from the bundled version |
+| `--json` | Machine-readable result: `{ dryRun, scope, skill, installed: [{ agent, label, scope, path, action, sha256 }], nextSteps }` |
+
+Supported targets:
+
+| Agent | Project path | Global path | Detection markers |
+| --- | --- | --- | --- |
+| `claude-code` | `.claude/skills/deepfactory-coordinator/SKILL.md` | `~/.claude/skills/deepfactory-coordinator/SKILL.md` | `.claude/` dir, `CLAUDECODE` |
+| `cursor` | `.cursor/skills/deepfactory-coordinator/SKILL.md` | `~/.cursor/skills/deepfactory-coordinator/SKILL.md` | `.cursor/` dir, `CURSOR_TRACE_ID`, `CURSOR_AGENT` |
+| `codex` | `.codex/skills/deepfactory-coordinator/SKILL.md` | `$CODEX_HOME/skills/deepfactory-coordinator/SKILL.md` (default `~/.codex/...`) | `.codex/` dir, `CODEX_HOME`, `CODEX_SANDBOX` |
+| `pi` | `.agents/skills/deepfactory-coordinator/SKILL.md` | `~/.pi/agent/skills/deepfactory-coordinator/SKILL.md` (`$PI_CODING_AGENT_DIR/skills/...` when set) | `.agents/` dir, `PI_CODING_AGENT`, `PI_CODING_AGENT_DIR`, `PI_SESSION_*` |
+
+Behavior and safety:
+
+- **Idempotent:** an identical installed skill is reported `up-to-date` and not rewritten. A differing file is never silently overwritten: the CLI prints a concise sha256/line diff summary and exits `1` until you pass `--force`. All targets are checked before any write, so a conflict leaves every target unchanged.
+- **Atomic writes:** missing directories are created only when writing; the file is written to a temporary name in the target directory and renamed into place.
+- **No config/key writes:** `setup` only writes the skill's `SKILL.md`; it never writes API keys, remotes/config, or `AGENTS.md`, and never modifies other files.
+- **No detected target:** without `--agent`, when no marker or installed agent directory is found in the selected scope, the command lists every supported target/path and exits `1` with a concrete `--agent` example.
+- **Next steps:** text output prints installed/updated paths and next commands (`deepfactory docs agents`, `deepfactory remote add <name> <url>`, `deepfactory factory list`).
+- **Runtime hint:** when a known coding-agent environment variable marker is present but the skill is not installed for that context, successful CLI commands print one line on stderr suggesting `deepfactory setup`. It is suppressed automatically in JSON output (`--format json`, `--json`, `--jq`) and by `DEEPFACTORY_NO_SETUP_HINT=1`; stdout stays pure data.
+
+The coordinator skill itself is a CLI-first operational guide for coding agents: discover the Factory, create Tasks without starting work, start Agent/Blueprint Runs explicitly, follow and report them, hand gates to a human/approver, review/merge PRs, and maintain the Library safely. Read `.agents/skills/deepfactory-coordinator/SKILL.md` in the repository for the source, or run `deepfactory docs agents` after installing any version.
 
 ## Factory Validation & Inspection
 
@@ -79,7 +258,7 @@ Exits `0` when the factory is within the limits or the repo has none, and `1` ot
 | `--branch <name>` | Branch to read (default: the repo's default branch) |
 | `--forge <name>` | `github` (default), `gitlab` or `azure-devops` |
 | `--runtime <runtime.yaml>` | The server's runtime profile, for its secrets and custom harnesses |
-| `--json` | Print the result as JSON |
+| `--format json` / `--json` | Print the result as JSON (arrays/objects follow the [output contract](#output-contract---format-json----json)) |
 
 ```bash
 deepfactory validate /srv/specfoundry/factory --repo acme/shop --branch new-review-stage
@@ -97,7 +276,7 @@ Choose which secrets [a repo's own factory](/docs/foundry-config/repo-factories#
 
 | Flag | Description |
 | --- | --- |
-| `--dir <path>` | The server's own factory folder (default: `DEEPFACTORY_FACTORY_DIR`, or the current folder) |
+| `--factory-dir <path>` (or `--dir <path>`) | The server's own factory folder (default: `DEEPFACTORY_FACTORY_DIR`, or the current folder) |
 | `--runtime <runtime.yaml>` | The server's runtime profile, which says where these secrets are kept |
 | `--forge <name>` | `github` (default), `gitlab` or `azure-devops` |
 | `--json` | Print the names as JSON |
@@ -124,6 +303,131 @@ Check `bun`, `git`, and `docker` availability, validate `factory.yaml`, verify r
 
 ```bash
 deepfactory doctor examples/sample-factory --runtime examples/runtime.local.yaml
+```
+
+The CLI keeps the existing command surface and stable IDs (`ws-*`, `ptask-*`, `task-*`, `run-*`, `DF-N`). The server's canonical Factory API is `/api/v1/factories`; `/api/v1/workspaces` and `task cancel|retry` remain available as compatibility aliases in this release.
+
+For local Factory definition commands, `--factory-dir <path>` (or its alias `--dir <path>`) selects the Open Factory Spec definition directory. Path-style `--factory <path>` is kept only as a deprecated local/runtime compatibility shim; `--factory <id|name>` selects the Factory grouping object for remote-first Factory commands (`factory`, `task`, `runs`, `library`, `gate` remote, `inbox`, `blueprint`) and `DEEPFACTORY_FACTORY` works the same.
+
+## Factory Manager CLI (`factory`, `task`, `runs`, `blueprint`, `library`, `gate`, `inbox`)
+
+These command groups are **remote-first**. They resolve the server with `--remote <name>`, `--server <url>` + `--token <key>`, `DEEPFACTORY_SERVER_URL` / `DEEPFACTORY_API_TOKEN`, or the default remote resolution used by `send` (`chooseServer`). They never open a local database directly.
+
+### Shared Rules
+
+- **Factory resolution:** `--factory <id|name>`, then `DEEPFACTORY_FACTORY`, then the sole accessible factory. Exact ID or exact case-sensitive name only; ambiguity lists matching IDs and asks for an ID; no factory lists accessible IDs and points to `deepfactory factory list`. `inbox` across accessible factories is the exception when no factory is chosen; `runs list` without `--factory` lists every accessible run.
+- **Machine contract:** every command supports `--format text|json` (`--json` alias), `--jq <expr>`, `--remote`, `--server`, `--token`, `--env-file`, and `--exit-codes=agent`. Lists print a JSON array (`[]` when empty); details and mutations print an object; starts/mutations/show summaries include `nextCommands` where helpful. Progress, notices, and deprecation warnings go to **stderr**; stdout stays pure JSON. `--limit`/`--cursor` lists emit the stderr `more_results` notice.
+- **Idempotency & safety:** creates/start/PUT/gate answers send an `Idempotency-Key` (supplied via `--idempotency-key` / `DEEPFACTORY_IDEMPOTENCY_KEY`, or generated and named only on ambiguous failure). Destructive `task delete` and `library delete` require `--yes` when stdin isn't a TTY; piped `y` is never consent.
+- **Scoped keys:** read-only `viewer`/`approver` keys can run reads. Mutations return the server's `403` (`FORBIDDEN_SCOPE`, `FORBIDDEN_ROLE`, or `GATE_APPROVAL_REQUIRES_HUMAN`) with a clear role/scope hint. API keys are never printed. Gate answers require owner/approver or global operator/admin — never auto-approved.
+- **Optimistic concurrency:** `--expected-version <n>` on factory/task/library mutations; `409` replies show the current version and a retry command with `--expected-version <current>` (and `--if-match`/etag guidance for Library). Successful create commands never echo request bodies or secrets.
+
+### `deepfactory factory <list|show|create|update|message|status>`
+
+| Command | Purpose |
+| --- | --- |
+| `factory list [--status active,paused,archived] [--limit n] [--cursor token] [--json]` | Lists accessible factories with repo count, active runs/Blueprint runs, and open gates. JSON array. |
+| `factory show [<id\|name>] [--messages] [--after-seq n] [--limit n] [--json]` | Lean factory fields, repos, status, counts; `--messages` includes recent hosted-manager messages. JSON object `{ factory, counts, messages?, nextCommands }`. |
+| `factory create --name <name> [--goal <text>\|--goal-file <file>] [--instructions <text>\|--instructions-file <file>] [--repo <spec>]... [--definition-mode auto\|repo\|server] [--definition-name <name>] [--if-not-exists] [--idempotency-key <key>] [--json]` | Creates a factory (global operator/admin or auth-off). `--repo` accepts `owner/name`, `github:owner/name`, `gitlab:owner/name`, `azure-devops:owner/name`, a URL, or a local path. `--if-not-exists` returns the exact-name existing factory with `existing: true` instead of duplicating. |
+| `factory update [<id\|name>] [--name ...] [--goal ...] [--instructions ...] [--definition-mode ...] [--definition-name ...] [--status active\|paused\|archived] [--add-repo <spec>]... [--remove-repo <spec>]... [--expected-version n] [--json]` | Patches fields; add/remove repos preserve order and use the current version automatically. Archive with `--status archived` (no hard delete). Owner/global operator/admin. |
+| `factory message [<id\|name>] "<text>" [--json]` | Posts a user message to the hosted default Factory Manager (`POST /api/v1/factories/:id/messages`) and reports message seq/id and that the manager wakes. JSON is the server result. Not for direct task/run control. |
+| `factory status [<id\|name>] [--json]` | One-call summary: task counts by status, `needs_you` tasks, active runs/Blueprint runs, open gates with prompts/next commands, open questions, recent failures, Library count (or unavailable), and concrete `nextCommands` (`inbox`, `task list --status needs_you`, `runs follow`, ...). |
+
+```bash
+deepfactory factory create --name docs --repo acme/docs --if-not-exists
+deepfactory factory status docs --format json
+deepfactory factory message docs "Focus on the retry work first"
+deepfactory factory update docs --status archived
+```
+
+### `deepfactory task <list|show|create|update|delete|start|link-run|unlink-run|add-pr|remove-pr|runs>`
+
+Task IDs or `DF-N` keys are accepted everywhere. Tasks live at `/api/v1/factories/:factoryId/tasks`.
+
+- **`task create "<title>"` never starts work by default.** Without `--start`, only the Task is created (no Run/Blueprint). Passing start-only flags (`--kind`, `--worker`, `--harness`, `--model`, `--reasoning-level`, `--runner`, `--start-stage`, `--repo`, `--prompt`/`--prompt-file`, `--max-run-*`, `--max-task-*`) without `--start` is rejected with a suggestion to use `--start` or `task start`.
+- With `--start`, the server atomically creates the Task and starts/links one top-level Run (non-blocking). `--kind` defaults to `blueprint` unless `--worker` is supplied (then `agent`). Incompatible flags are rejected (for example `--start-stage` with `agent`, or blueprint flags such as `--worker`/`--harness`). Prompt defaults server-side to the Task title + description. `--description-file`/`--prompt-file` accept `-` for stdin.
+- `task start <id|DF-N>` starts and links a Run on an existing Task (`POST .../tasks/:id/runs`) with the same kind inference and compatibility rules. Starting a `cancelled` Task is refused (`409 TASK_CANCELLED`).
+- `task list` filters: `--factory`, `--status` CSV (`queued,in_progress,needs_you,in_review,done,cancelled`), `--priority` CSV (`low,medium,high,urgent`), `--parent <id|DF-N>`, `--tag <tag>`, `--limit`, `--cursor`. Lean JSON rows contain `id`, `taskKey`, `title`, `status`, `priority`, `parentTaskId?`, `linkedRunIds`, `prRefs`, `updatedAt`.
+- `task show <id|DF-N> [--with-runs]`: JSON `{ task, runs? }`; `--with-runs` includes linked Agent/Blueprint run summaries with `kind`. Text prints links/PRs and next commands.
+- `task update` patches title/description/priority/status/parent (`--no-parent`), tags (`--tag`/`--clear-tags`), notes (`--notes`/`--clear-notes`), with `--expected-version`.
+- `task delete <id|DF-N> [--expected-version n] --yes`: refuses non-TTY without `--yes`; deletes the Task record only (runs/history remain).
+- `task link-run <id> <run-id>`, `task unlink-run <id> <run-id>`, `task runs <id>` manage several linked top-level runs (Agent `run-*` and Blueprint `task-*`).
+- `task add-pr <id> <url> [--number n] [--repo owner/name] [--title text] [--state open\|draft\|merged\|closed]` and `task remove-pr <id> <url>` dedupe PRs by URL and report resulting links.
+
+```bash
+deepfactory task create "Fix retries" --factory docs --description "Only a board task"
+deepfactory task create "Build retry stage" --factory docs --start --kind blueprint
+deepfactory task start DF-2 --factory docs --worker implementer --prompt "Implement it"
+deepfactory task add-pr DF-2 --factory docs https://github.com/acme/docs/pull/7 --state open
+deepfactory task delete DF-2 --factory docs --yes
+```
+
+### `deepfactory runs <list|show|start|follow|events|diff|followup|cancel|retry|score>` (Agent + Blueprint)
+
+Unified Run management on `/api/v1/runs`; IDs from either kind resolve consistently (`run-*` Agent, `task-*` Blueprint).
+
+| Command | Behavior |
+| --- | --- |
+| `runs list [--factory] [--task <id\|DF-N>] [--kind agent\|blueprint\|all] [--status ...] [--limit n] [--cursor token] [--json]` | Lean JSON array entries (`id`, `kind`, `status`, `title`, prompt snippet, `factoryId?`, `taskId?`, `workerName?`, `stageName?`, `prUrl?`, timestamps). Default `--kind all`. `--task` uses the linked runs endpoint. |
+| `runs show <run-id> [--json]` | Canonical detail object with `kind`, `run`, events/messages/gates/scores as available, plus `nextCommands`. |
+| `runs start [--factory] [--task <id\|DF-N>] --prompt <text>\|--prompt-file <file\|-> [--kind agent\|blueprint] [--worker ...] [--harness ...] [--model ...] [--reasoning-level ...] [--runner ...] [--start-stage ...] [--repo <spec>] [--title ...] [--max-run-tokens n] [--max-run-cost-usd n] [--max-task-tokens n] [--max-task-cost-usd n] [--idempotency-key <key>] [--json]` | Starts a top-level run async (default `agent`). With `--task`, prompt defaults to the Task title + description and the run is linked. Non-blocking; prints run id/kind/status and `runs follow` next command. |
+| `runs follow <run-id> [--wait] [--json]` | Follows either kind over SSE/chat; prints gates without answering; in agent exit-code mode exits `8` when blocked on an approval without a TTY (legacy `3`). JSON outcome adds `kind`, `url`, PR, and open gate info. |
+| `runs events <run-id> [--after-seq n] [--json]` | Normalized events as a JSON array (text lines formatted like `agent logs`). |
+| `runs diff <run-id> [--json]` | Unified diff and untracked files. For a Blueprint Run resolves its latest stage run; ambiguous stage ties return `400` listing stage run IDs. |
+| `runs followup <run-id> "<message>" [--interrupt] [--json]` | Submits a follow-up (non-blocking). `--interrupt` tries to interrupt the active Agent Run turn first. Blueprint Runs target the single active stage run, or return `409 NO_ACTIVE_STAGE_RUN` / `400 AMBIGUOUS_STAGE_RUN` with guidance. |
+| `runs cancel <run-id> [--json]` | Cancels an Agent Run or stops a Blueprint Run and its stages; idempotently reports status/kind. |
+| `runs retry <run-id> [--max-task-tokens n] [--max-task-cost-usd n] [--follow\|--no-follow] [--json]` | Retries a Blueprint Run (non-blocking by default; `--follow` waits with `?sync=true`). Agent Runs get a clear unsupported message and the `runs followup` / `runs start` next command. |
+| `runs score <run-id> [--scorer <slug>] [--json]` | Runs scorers on demand for either kind (`{ scores, missingScores }`). |
+
+Blueprint wrappers: `deepfactory blueprint <list|show|follow|cancel|retry>` are thin wrappers over `runs` filtered/resolved to Blueprint Runs.
+
+```bash
+deepfactory runs list --factory docs --format json
+deepfactory runs start --factory docs --prompt "Audit retries" --kind blueprint
+deepfactory runs follow task-abc --wait
+deepfactory runs events task-abc --after-seq 10
+deepfactory runs retry task-abc --max-task-tokens 50000
+deepfactory blueprint show task-abc --format json
+```
+
+#### Legacy local `runs` and deprecated aliases
+
+- **Legacy local `deepfactory runs [dir] [--task <id>]`** keeps inspecting persisted local Blueprint Runs when invoked with no subcommand or with local runtime flags (`--dir`, `--factory-dir`, `--runtime`, `--db`, `--local`). It prints a deprecation warning on stderr suggesting `deepfactory runs list` for remote runs; local mode still refuses `--server`/`--token`/`--remote`.
+- **`deepfactory agent run|list|logs|diff|followup|cancel|score`** remain working deprecated aliases to `runs start|list|events|diff|followup|cancel|score` and emit stderr deprecation warnings. `agent spawn` and `agent mailbox` stay under `agent`.
+- **`deepfactory task cancel <task-id>` / `task retry <task-id>`** remain the legacy Blueprint shim (local or remote), emit a deprecation warning pointing to `runs cancel|retry` / `blueprint cancel|retry`, and never shadow the Task CRUD subcommands.
+
+### `deepfactory library <list|get|put|delete|history|rollback>`
+
+Factory Library taxonomy: `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, `internal/*`, `media/*`.
+
+| Command | Behavior |
+| --- | --- |
+| `library list [--factory] [--prefix <path>] [--limit n] [--cursor token] [--json]` | Lists document metadata as a JSON array; text shows path, version, size, type, update time. |
+| `library get <path> [--factory] [--version n] [--raw] [--out <file>] [--json]` | Default prints text content. Binary/media should use `--out <file>` (or `--raw --out`), which writes raw bytes. `--json` returns `{ document, content, encoding }`, or `{ document, savedTo }` with `--out`. Invalid paths return the server taxonomy error plus the allowed paths. |
+| `library put <path> [--factory] (--file <file\|->\|--content <text>) [--content-type <mime>] [--summary <text>] [--expected-version n \| --if-match <etag> \| --if-not-exists] [--idempotency-key <key>] [--json]` | Text is sent UTF-8; binary/media bytes are base64-encoded. Supports optimistic concurrency, `If-Match`, and `--if-not-exists` (returns the existing document without overwriting). Server redacts secrets before storage; the CLI never echoes content/secrets on writes. |
+| `library delete <path> [--factory] [--expected-version n \| --if-match <etag>] --yes [--json]` | Requires `--yes` when stdin isn't a TTY. Deletes the document (revision history cascades server-side). |
+| `library history <path> [--factory] [--limit n] [--json]` | Resolves the document by path/id and lists revisions newest-first as a JSON array. |
+| `library rollback <path> --to <version> [--factory] [--summary <text>] [--expected-version n \| --if-match <etag>] [--json]` | Resolves the document by path/id and appends a new revision pointing at the target version (no `--yes` needed; history is preserved). Prints the new version/etag and next command. |
+
+```bash
+deepfactory library put MEMORY.md --factory docs --content "# Memory\nPrefer small PRs." --summary "initial"
+deepfactory library get MEMORY.md --factory docs
+deepfactory library put media/run-1/shot.png --factory docs --file ./shot.png
+deepfactory library get media/run-1/shot.png --factory docs --out ./shot.png
+deepfactory library history MEMORY.md --factory docs --format json
+deepfactory library rollback MEMORY.md --factory docs --to 1 --summary "restore v1"
+deepfactory library delete docs/obsolete.md --factory docs --yes
+```
+
+### `deepfactory gate <list|respond>` and `deepfactory inbox`
+
+**Gate mode precedence:** remote mode when `--factory`, `--remote`, `--server`, `--token`, or `DEEPFACTORY_SERVER_URL` is present and `--local` is not; local mode otherwise, preserving the existing `--dir`/`--factory-dir`/`--runtime`/`--db`/`--local` local runtime behavior. Remote list supports `--status open|answered|expired|all`, `--task <id>`, `--run <id>`, `--limit`, and `--cursor`. Remote `gate respond [<gate-id>] --answer <value> [--note <text>] --factory <id>` submits the answer asynchronously (`?sync=false`) and prints the next `runs follow` command; JSON returns the server response. Without a gate ID it uses the single open gate (or lists them if several). `--answer` is always required and no command auto-approves. Manager/viewer keys receive `403 GATE_APPROVAL_REQUIRES_HUMAN`; owner/approver or global operator/admin/member keys can answer. The repo-work `approve`/`revise` commands remain unchanged.
+
+`deepfactory inbox [--factory <id|name>] [--json]` is the one-call needs-attention view across the chosen or all accessible factories: open gates (gate id, stage, prompt summary, next command), open questions, `needs_you` Tasks, and failed/stalled Runs, sorted needs-you first. JSON is an array (`[]` when empty); each item carries `kind`, `id`, `status`, relevant IDs/title/prompt, and `nextCommand`. Auth/server errors fail the command; a missing optional feature (404/501) is reported as a stderr partial notice.
+
+```bash
+deepfactory gate list --factory docs --status open --format json
+deepfactory gate respond gate-1 --factory docs --answer approved --note "Looks good"
+deepfactory inbox --factory docs
 ```
 
 ## Sending Work (`deepfactory send`)
@@ -160,9 +464,10 @@ Without an ID, these commands use the only work that's going on for this repo. I
 | `--stage <name>` | With `approve`, `revise` or `reply`: the stage it's for, when [several run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) |
 | `--all` | With `list`: every repo's work |
 | `--limit <n>` | With `list`: how many to show (default 20) |
+| `--idempotency-key <key>` | With `send`: reuse a supplied retry key (also `DEEPFACTORY_IDEMPOTENCY_KEY`); a key is generated when omitted and included in ambiguous-failure hints |
 | `--remote <name>` | Use this server. Without it, these commands use this repo's default [remote](#remotes-deepfactory-remote), then your global one, then the only one you have. With none, they offer the one [the repo suggests](#suggesting-a-server-to-your-team) |
 | `--server <url>`, `--token <key>` | Use a server that isn't saved |
-| `--json` | Print one result at the end, with `id`, `url`, `state`, and `pr`, `error` or `question` when there is one. With `send` and `follow`, `approvals` has the `stage` and `question` of every open approval. `approve`, `revise`, `reply` and `stop` print `id`, `url` and `result` |
+| `--format json` / `--json` | Print one result at the end, with `id`, `url`, `state`, and `pr`, `error` or `question` when there is one. With `send` and `follow`, `approvals` has the `stage` and `question` of every open approval. `approve`, `revise`, `reply` and `stop` print `id`, `url` and `result`. `list` keeps `{ requests: [...] }` |
 
 ### Answering, Replying and Stopping
 
@@ -181,7 +486,7 @@ deepfactory approve --stage frontend
 
 `follow` prints a **Merge** heading before what an agent does to combine the work of those stages.
 
-The first answer counts. If someone else was first, the command says who and what they answered. It exits with `0` if that's the same answer, and with `2` if yours wasn't used. If the connection drops while you answer, look with `follow` before you answer again, because the next approval may be open by then.
+The first answer counts. If someone else was first, the command says who and what they answered. It exits with `0` if that's the same answer, with `2` (legacy) or `4` (agent mode conflict) if yours wasn't used. If the connection drops while you answer, look with `follow` before you answer again, because the next approval may be open by then.
 
 `reply` reaches the agent when it finishes [its current turn](/docs/cloud-runs/followups-and-cancellation#in-the-chat). If several agents are working, add `--stage`. It can't answer an approval, and a Blueprint that has ended can't take one.
 
@@ -203,6 +508,8 @@ If the git remote is a folder, only a server on this machine can use it, and the
 
 Ctrl-C and `docker stop` only stop watching. The work carries on, and the command prints how to watch it again.
 
+Legacy default exit codes:
+
 | Code | Meaning |
 | --- | --- |
 | `0` | It's done |
@@ -210,6 +517,8 @@ Ctrl-C and `docker stop` only stop watching. The work carries on, and the comman
 | `2` | It couldn't start, or the server couldn't be reached for 10 minutes |
 | `3` | It needs an approval, and there's no terminal. How to answer is in the output |
 | `130`, `143` | You pressed Ctrl-C, or something else stopped the command, such as `docker stop` |
+
+With `--exit-codes=agent` or `DEEPFACTORY_EXIT_CODES=agent`, these commands use the typed mapping: `0` success, `1` bad input, `2` auth, `3` not found, `4` conflict, `5` timeout, `6` server unavailable, `7` rate limited, `8` needs approval with no TTY, `9` work failed/cancelled. See [Exit Codes](#exit-codes-legacy-vs-agent-mode).
 
 In CI, set `DEEPFACTORY_SERVER_URL` and `DEEPFACTORY_API_TOKEN`. They win over your remotes. Without a terminal, nothing is ever asked: the command stops and says which flag to add.
 
@@ -223,7 +532,7 @@ deepfactory remote add team https://factory.example.com
 deepfactory agent list --remote team
 ```
 
-If the server has auth on, `remote add` asks for a **personal API key**. It isn't shown, and nothing is saved if the server doesn't accept it. Create one under **Settings → Account** in the Web UI after signing in (or bootstrap the first admin from the setup screen). Shared API keys and the old `admin-key` command were removed.
+If the server has auth on, `remote add` asks for a **personal API key**. It isn't shown, and nothing is saved if the server doesn't accept it. Create one under **Settings → Account** in the Web UI after signing in (or bootstrap the first admin from the setup screen). The old `admin-key` command was removed; optionally configured static/factory-scoped keys still work for automation.
 
 | Command | What it does |
 | --- | --- |
@@ -240,7 +549,7 @@ If the server has auth on, `remote add` asks for a **personal API key**. It isn'
 | `--key-stdin` | With `add` or `login`: read the key from standard input, for scripts |
 | `--allow-http` | With `add` or `login`: use an `http://` address on another machine. Anyone on the network can read your key |
 
-The [commands that send and follow work](#sending-work-deepfactory-send) use the default. `agent` and `task` only use a remote when you add `--remote <name>`.
+The [commands that send and follow work](#sending-work-deepfactory-send) use the default. The remote-first Factory groups (`factory`, `task`, `runs`, `blueprint`, `library`, remote `gate`, `inbox`) use the same default remote resolution; legacy `agent` and local `task cancel|retry` only use a remote when you add `--remote <name>` or `--server`.
 
 ### Where Remotes Are Saved
 
@@ -280,13 +589,11 @@ You can leave out `default` when there's only one server.
 - **The file changes, and a script runs:** it keeps your server, and says that there's a new one.
 - **Plain `http://` on another machine:** it's only used after `remote add team --allow-http`.
 
-## Cloud Agent Runs (`deepfactory agent`)
+## Cloud Agent Runs (`deepfactory agent` — legacy aliases)
 
-Every `agent` subcommand works locally against `StateStore` **or** remotely against a running Control Plane when `--server <url>` (or `DEEPFACTORY_SERVER_URL`) is set. Pass `--token <key>` (or `DEEPFACTORY_API_TOKEN`) when Control Plane auth is enabled.
+`agent run|list|logs|diff|followup|cancel|score` still work locally against `StateStore` or remotely with `--server`/`--remote`/`--token`, but each prints a deprecation warning and points to the unified [runs commands](#deepfactory-runs-listshowstartfolloweventsdifffollowupcancelretryscore-agent--blueprint): `agent run` → `runs start`, `list` → `runs list`, `logs` → `runs events`, `diff` → `runs diff`, `followup` → `runs followup`, `cancel` → `runs cancel`, `score` → `runs score`. `agent spawn` and `agent mailbox` stay supported under `agent`.
 
-Or use a [remote](#remotes-deepfactory-remote) with `--remote <name>`, which brings its own key and ignores both variables.
-
-`deepfactory task` takes the same flags. [The commands that send and follow work](#sending-work-deepfactory-send) always use a server. Every other command works only on this machine and refuses `--server`, `--token` and `--remote`. If the server redirects to another address, the command stops and shows it, and sends nothing there.
+Every `agent` subcommand works locally against `StateStore` **or** remotely against a running Control Plane when `--server <url>` (or `DEEPFACTORY_SERVER_URL`) is set. Pass `--token <key>` (or `DEEPFACTORY_API_TOKEN`) when Control Plane auth is enabled. Or use a [remote](#remotes-deepfactory-remote) with `--remote <name>`, which brings its own key and ignores both variables. If the server redirects to another address, the command stops and shows it, and sends nothing there.
 
 ### `deepfactory agent run <prompt> [dir]`
 
@@ -309,7 +616,7 @@ Or use a [remote](#remotes-deepfactory-remote) with `--remote <name>`, which bri
 
 ### `deepfactory agent list [dir]`
 
-List standalone Cloud Agent Runs. Supports `--status <csv>` (e.g. `running,queued`), `--limit <n>` (default `25`), `--server`, `--token`, and `--json`.
+List standalone Cloud Agent Runs. Supports `--status <csv>` (e.g. `running,queued`), `--limit <n>` (default `25`), `--cursor <token>` (paginated with a stderr `more_results` notice when more rows exist), `--server`, `--token`, `--format json`, `--jq <expr>`, and `--exit-codes=agent`.
 
 ### `deepfactory agent logs <run-id> [dir]`
 
@@ -354,15 +661,15 @@ Start a durable Blueprint task (or direct single-worker execution when `--worker
 | `--max-task-tokens <n>` | The most tokens the [whole task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) may use. `0` means no limit |
 | `--max-task-cost-usd <n>` | The most the whole task may cost |
 
-### `deepfactory task cancel <task-id>`
+### `deepfactory task cancel <task-id>` (legacy shim)
 
-[Stop a Blueprint task](/docs/concepts/blueprints-and-gates#stopping-a-task), with all its runs and their child runs. Supports `--server`, `--token`, `--dir`, and `--json`.
+Deprecated alias for `deepfactory runs cancel <task-id>` / `deepfactory blueprint cancel <task-id>` (warns on stderr, and never shadows Task CRUD subcommands). [Stops a Blueprint task](/docs/concepts/blueprints-and-gates#stopping-a-task), with all its runs and their child runs. Supports `--server`, `--token`, `--factory-dir` (or `--dir`), and `--format json` / `--json`.
 
 Without `--server`, the command changes the database directly, and a server that is working on the task notices within seconds.
 
-### `deepfactory task retry <task-id>`
+### `deepfactory task retry <task-id>` (legacy shim)
 
-[Retry a failed or stopped task](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended. With `--server`, the server does the work and the command returns at once. Without it, the task runs in this process until it finishes or needs an approval.
+Deprecated alias for `deepfactory runs retry <task-id>` / `deepfactory blueprint retry <task-id>` (warns on stderr). [Retry a failed or stopped task](/docs/concepts/blueprints-and-gates#retrying-a-task) from where it ended. With `--server`, the server does the work and the command returns at once. Without it, the task runs in this process until it finishes or needs an approval.
 
 | Flag | Description |
 | --- | --- |
@@ -371,15 +678,16 @@ Without `--server`, the command changes the database directly, and a server that
 | `--no-resume` | Save the retry without running it. A running server on the same database continues the task |
 | `--server <url>`, `--token <key>` | Use a running Control Plane |
 | `--remote <name>` | Use a [remote](#remotes-deepfactory-remote) instead |
-| `--dir <path>`, `--json` | Factory directory, and JSON output |
+| `--factory-dir <path>` (or `--dir`), `--format json` / `--json` | Factory directory, and JSON output |
+| `--idempotency-key <key>` | Safe-retry key for remote cancel/retry calls |
 
-### `deepfactory gate list [dir]`
+### `deepfactory gate list [dir]` (local mode) / `deepfactory gate list --factory <id>` (remote mode)
 
-List currently open human approval gates.
+List currently open human approval gates. Remote mode (when `--factory`, `--remote`, `--server`, `--token`, or `DEEPFACTORY_SERVER_URL` is set and `--local` isn't) supports `--status open|answered|expired|all`, `--task <id>`, `--run <id>`, `--limit`, `--cursor`, and JSON; see [Factory Manager CLI](#deepfactory-gate-listrespond-and-deepfactory-inbox). Without those flags it preserves the existing local runtime behavior (`--dir`, `--factory-dir`, `--runtime`, `--db`, `--local`).
 
 ### `deepfactory gate respond <gate-id> --answer <val>`
 
-Answer an open gate and resume the paused Blueprint task. The command then prints every gate of the task that is open: the [next one](/docs/concepts/blueprints-and-gates#where-an-answer-leads), and those of [stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time).
+Answer an open gate and resume the paused Blueprint task. Remote mode submits asynchronously and prints the next `runs follow` command; it requires an owner/approver key or global operator/admin (managers get `403 GATE_APPROVAL_REQUIRES_HUMAN`) and never auto-approves. Local mode then prints every gate of the task that is open: the [next one](/docs/concepts/blueprints-and-gates#where-an-answer-leads), and those of [stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time).
 
 | Flag | Description |
 | --- | --- |
@@ -388,9 +696,9 @@ Answer an open gate and resume the paused Blueprint task. The command then print
 | `--by <user>` | Reviewer identity (defaults to `$USER` or `cli-user`) |
 | `--no-resume` | Record the answer without immediately running the next stage. A running server on the same database continues the task once the lease time has passed |
 
-### `deepfactory runs [dir]`
+### `deepfactory runs [--local] [dir]` (legacy local inspection)
 
-List persisted Blueprint tasks and stage runs. Filter to one task with `--task <task-id>`.
+Deprecated local mode (warns on stderr; use `deepfactory runs list` for remote runs). Lists persisted local Blueprint tasks and stage runs; filter to one task with `--task <task-id>`. `--server`, `--token`, and `--remote` are refused in legacy local mode. New unified remote subcommands are documented under [Factory Manager CLI](#deepfactory-runs-listshowstartfolloweventsdifffollowupcancelretryscore-agent--blueprint).
 
 ### `deepfactory scores [dir]`
 

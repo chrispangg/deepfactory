@@ -802,7 +802,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
       expect(results[0]!.run).toBeDefined();
 
       const dispatchedRun = results[0]!.run!;
-      expect(dispatchedRun.taskId).toBeUndefined();
+      expect(dispatchedRun.blueprintRunId).toBeUndefined();
       expect(dispatchedRun.workerName).toBe("implementer");
       expect(dispatchedRun.triggerSource).toBe("automation:auto-pr-fixer:github:issue_labeled");
       expect(dispatchedRun.externalRef).toBe("github:acme-eng/payments-api#301");
@@ -811,7 +811,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
       expect(dispatchedRun.repoSpec?.autoCreatePr).toBe(true);
 
       // Confirm NO Blueprint task was created
-      expect(await env.stateStore.listTasks(10)).toHaveLength(0);
+      expect(await env.stateStore.listBlueprintRuns(10)).toHaveLength(0);
 
       // 2. Fallback to worker requiredRepos when payload omits repository info
       const fallbackResults = await dispatcher.dispatch({
@@ -884,7 +884,7 @@ describe("Interactive PR Comment Follow-ups, Slack & Teams Triggers, and Run-Mod
         expect(webhookBody.dispatched[0]!.automation).toBe("triage-run");
         expect(webhookBody.dispatched[0]!.mode).toBe("run");
         expect(webhookBody.dispatched[0]!.status).toBe("succeeded");
-        expect(await syncEnv.stateStore.listTasks(10)).toHaveLength(0);
+        expect(await syncEnv.stateStore.listBlueprintRuns(10)).toHaveLength(0);
       } finally {
         syncEnv.stateStore.close();
       }

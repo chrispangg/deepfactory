@@ -30,18 +30,18 @@ async function openPanel(
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 
-test("creates a 0..N repo workspace via 3-field modal, spawns a worker, and opens the inline worker inspector", async ({
+test("creates a 0..N repo factory via 3-field modal, spawns a worker, and opens the inline worker inspector", async ({
   page,
   isMobile,
 }, testInfo) => {
   const wsName = `storefront-${testInfo.project.name}-${testInfo.retry}`;
   await page.goto("/manager");
 
-  const newWorkspaceBtn = page.getByRole("button", { name: "New workspace" }).first();
+  const newWorkspaceBtn = page.getByRole("button", { name: "New factory" }).first();
   await expect(newWorkspaceBtn).toBeVisible();
   await newWorkspaceBtn.click();
 
-  const dialog = page.getByRole("dialog", { name: "New workspace" });
+  const dialog = page.getByRole("dialog", { name: "New factory" });
   await expect(dialog).toBeVisible();
   await dialog.getByLabel("Name", { exact: true }).fill(wsName);
   await dialog.getByLabel("Repository(s)").selectOption("acme-eng/storefront");
@@ -53,16 +53,16 @@ test("creates a 0..N repo workspace via 3-field modal, spawns a worker, and open
   await dialog
     .getByLabel("Goal / Standing instructions")
     .fill("Ship checkout and webhook reliability fixes\nKeep PRs small and verified.");
-  await dialog.getByRole("button", { name: "Create workspace" }).click();
+  await dialog.getByRole("button", { name: "Create factory" }).click();
 
   await expect(dialog).toBeHidden({ timeout: 10_000 });
   await page.waitForURL(/\/manager\?id=ws-/);
   await expect(page.getByRole("heading", { level: 1, name: wsName })).toHaveCount(0);
-  await expect(page.getByRole("list", { name: "Workspace repositories" })).toContainText(
+  await expect(page.getByRole("list", { name: "Factory repositories" })).toContainText(
     "acme-eng/storefront",
     { timeout: 10_000 },
   );
-  await expect(page.getByRole("list", { name: "Workspace repositories" })).toContainText(
+  await expect(page.getByRole("list", { name: "Factory repositories" })).toContainText(
     "acme-eng/payments-api",
   );
   if (!isMobile) {
@@ -72,11 +72,11 @@ test("creates a 0..N repo workspace via 3-field modal, spawns a worker, and open
   }
   await expectNoSidewaysScroll(page);
 
-  // Switch workspace to 0 repos via Workspace Settings so mock worker runs completely offline without cloning.
+  // Switch factory to 0 repos via Factory Settings so mock worker runs completely offline without cloning.
   await openPanel(page, "Settings", isMobile);
-  const settingsPanel = page.getByRole("tabpanel", { name: "Workspace settings panel" });
+  const settingsPanel = page.getByRole("tabpanel", { name: "Factory settings panel" });
   await expect(settingsPanel).toBeVisible();
-  await settingsPanel.getByLabel("Workspace name").fill(wsName);
+  await settingsPanel.getByLabel("Factory name").fill(wsName);
   await settingsPanel.getByRole("button", { name: "Remove acme-eng/storefront" }).click();
   await settingsPanel.getByRole("button", { name: "Remove acme-eng/payments-api" }).click();
   await settingsPanel.getByRole("button", { name: "Save changes" }).click();
@@ -86,7 +86,7 @@ test("creates a 0..N repo workspace via 3-field modal, spawns a worker, and open
   } else {
     await page.getByRole("button", { name: "Close Settings tab" }).click();
   }
-  await expect(page.getByText("No repos · Docs / research workspace")).toBeVisible();
+  await expect(page.getByText("No repos · Docs / research factory")).toBeVisible();
 
   // Send a prompt to the Factory Manager and verify async worker spawn + coalesced wake summary in mock mode.
   await composerBox(page).fill("Implement retry unit tests for webhooks");
@@ -129,7 +129,7 @@ test("creates a 0..N repo workspace via 3-field modal, spawns a worker, and open
 
   // Close the inspector and verify background wake summary arrives in Factory Manager chat.
   await inspector.getByRole("button", { name: "Close worker inspector" }).click();
-  await expect(managerMessages(page)).toContainText("Update from workspace background work:", {
+  await expect(managerMessages(page)).toContainText("Update from factory background work:", {
     timeout: 15_000,
   });
 
@@ -147,13 +147,13 @@ test("creates a 0..N repo workspace via 3-field modal, spawns a worker, and open
     .toBe(wasDark);
 });
 
-test("supports docked multi-gate approvals and moving an existing run to a workspace", async ({
+test("supports docked multi-gate approvals and moving an existing run to a factory", async ({
   page,
   request,
   isMobile,
 }, testInfo) => {
   const wsName = `approvals-ws-${testInfo.project.name}-${testInfo.retry}`;
-  const wsRes = await request.post("/api/v1/workspaces", {
+  const wsRes = await request.post("/api/v1/factories", {
     data: {
       name: wsName,
       goal: "Verify multi-gate approvals and attaching standalone runs",
@@ -161,7 +161,7 @@ test("supports docked multi-gate approvals and moving an existing run to a works
     },
   });
   expect(wsRes.status()).toBe(201);
-  const { workspace } = (await wsRes.json()) as { workspace: { id: string } };
+  const { factory } = (await wsRes.json()) as { factory: { id: string } };
 
   // Start two schema-migration Blueprint tasks (each pauses on schema_signoff) and attach both.
   const taskPrompts = [
@@ -175,14 +175,14 @@ test("supports docked multi-gate approvals and moving an existing run to a works
       openGate?: { id: string };
     };
     expect(openGate).toBeTruthy();
-    const attachRes = await request.post(`/api/v1/workspaces/${workspace.id}/attach`, {
-      data: { taskId: task.id },
+    const attachRes = await request.post(`/api/v1/factories/${factory.id}/attach`, {
+      data: { blueprintRunId: task.id },
     });
     expect(attachRes.status()).toBe(200);
   }
 
-  await page.goto(`/manager?id=${workspace.id}`);
-  await expect(page.getByText("No repos · Docs / research workspace")).toBeVisible();
+  await page.goto(`/manager?id=${factory.id}`);
+  await expect(page.getByText("No repos · Docs / research factory")).toBeVisible();
 
   const approvals = page.getByRole("list", { name: "Approvals" });
   await expect(approvals.getByRole("listitem")).toHaveCount(2, { timeout: 10_000 });
@@ -205,27 +205,126 @@ test("supports docked multi-gate approvals and moving an existing run to a works
   await approvals.getByRole("button", { name: /^Approve/ }).first().click();
   await expect(page.getByRole("list", { name: "Approvals" })).toHaveCount(0, { timeout: 15_000 });
 
-  // Create a standalone run, then move it to the workspace from /chat?id=...
+  // Create a standalone run, then move it to the factory from /chat?id=...
   const standalonePrompt = `Standalone run to move ${testInfo.project.name}-${testInfo.retry}`;
   const runRes = await request.post("/api/v1/runs", { data: { prompt: standalonePrompt } });
   const { run } = (await runRes.json()) as { run: { id: string } };
 
   await page.goto(`/chat?id=${run.id}`);
-  await page.getByRole("button", { name: "Move run to workspace" }).click();
-  const moveDialog = page.getByRole("dialog", { name: "Move run to workspace" });
+  await page.getByRole("button", { name: "Move run to factory" }).click();
+  const moveDialog = page.getByRole("dialog", { name: "Move run to factory" });
   await expect(moveDialog).toBeVisible();
   await moveDialog.getByText(wsName, { exact: true }).click();
-  await moveDialog.getByRole("button", { name: "Move to workspace" }).click();
+  await moveDialog.getByRole("button", { name: "Move to factory" }).click();
   await expect(moveDialog).toBeHidden();
 
   const backLink = page.getByRole("link", { name: `Back to Factory Manager (${wsName})` });
   await expect(backLink).toBeVisible({ timeout: 10_000 });
   await backLink.click();
-  await page.waitForURL(`**/manager?id=${workspace.id}`);
+  await page.waitForURL(`**/manager?id=${factory.id}`);
 
   await openPanel(page, "Runs", isMobile);
-  const runsPanel = page.getByRole("tabpanel", { name: "Workspace runs panel" });
+  const runsPanel = page.getByRole("tabpanel", { name: "Factory runs panel" });
   await expect(runsPanel).toContainText(standalonePrompt.slice(0, 40), { timeout: 10_000 });
+  await expectNoSidewaysScroll(page);
+});
+
+async function seedFactoryWithGate(
+  request: import("@playwright/test").APIRequestContext,
+  name: string,
+) {
+  const factoryRes = await request.post("/api/v1/factories", {
+    data: { name, goal: "Verify scoped role UI", repos: [] },
+  });
+  expect(factoryRes.status()).toBe(201);
+  const { factory } = (await factoryRes.json()) as { factory: { id: string } };
+  const taskRes = await request.post("/api/tasks", {
+    data: { prompt: `Add database schema migration for ${name}` },
+  });
+  const { task, openGate } = (await taskRes.json()) as {
+    task: { id: string };
+    openGate?: { id: string };
+  };
+  expect(openGate).toBeTruthy();
+  const attachRes = await request.post(`/api/v1/factories/${factory.id}/attach`, {
+    data: { blueprintRunId: task.id },
+  });
+  expect(attachRes.status()).toBe(200);
+  return factory;
+}
+
+test("a factory-scoped approver sees read-only factory copy and can approve gates", async ({
+  page,
+  request,
+  isMobile,
+}, testInfo) => {
+  const factory = await seedFactoryWithGate(
+    request,
+    `approver-${testInfo.project.name}-${testInfo.retry}`,
+  );
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({
+      json: {
+        authenticated: true,
+        user: "ava",
+        role: "approver",
+        authEnabled: true,
+        factories: [factory.id],
+      },
+    }),
+  );
+  await page.goto(`/manager?id=${factory.id}`);
+  await expect(
+    page.getByText(
+      "Your account has read-only access to this factory and can answer approval gates.",
+    ),
+  ).toBeVisible();
+  await expect(page.getByRole("form", { name: "Message" })).toHaveCount(0);
+  const approvals = page.getByRole("list", { name: "Approvals" });
+  await expect(approvals.getByRole("listitem")).toHaveCount(1);
+  await expect(approvals.getByRole("button", { name: /^Approve/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New task" })).toHaveCount(0);
+  if (!isMobile) {
+    await expect(
+      page.getByRole("navigation", { name: "Runs" }).getByRole("button", { name: "New factory" }),
+    ).toHaveCount(0);
+  }
+  await expectNoSidewaysScroll(page);
+});
+
+test("a factory-scoped manager can message and manage tasks but cannot approve or change settings", async ({
+  page,
+  request,
+  isMobile,
+}, testInfo) => {
+  const factory = await seedFactoryWithGate(
+    request,
+    `manager-${testInfo.project.name}-${testInfo.retry}`,
+  );
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({
+      json: {
+        authenticated: true,
+        user: "mia",
+        role: "manager",
+        authEnabled: true,
+        factories: [factory.id],
+      },
+    }),
+  );
+  await page.goto(`/manager?id=${factory.id}`);
+  await expect(page.getByRole("form", { name: "Message" })).toBeVisible();
+  await expect(
+    page.getByText("Your account can message the Factory Manager but cannot approve human gates."),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Approve/ })).toHaveCount(0);
+  if (isMobile) await openPanel(page, "Tasks", isMobile);
+  await expect(page.getByRole("button", { name: "New task" })).toBeVisible();
+  await openPanel(page, "Settings", isMobile);
+  const settingsPanel = page.getByRole("tabpanel", { name: "Factory settings panel" });
+  await expect(settingsPanel).toBeVisible();
+  await expect(settingsPanel.getByRole("button", { name: "Save changes" })).toHaveCount(0);
+  await expect(settingsPanel.getByRole("button", { name: "Promote to factory/ PR" })).toHaveCount(0);
   await expectNoSidewaysScroll(page);
 });
 
@@ -235,7 +334,7 @@ test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and 
   isMobile,
 }, testInfo) => {
   const wsName = `board-ws-${testInfo.project.name}-${testInfo.retry}`;
-  const wsRes = await request.post("/api/v1/workspaces", {
+  const wsRes = await request.post("/api/v1/factories", {
     data: {
       name: wsName,
       goal: "Ship checkout idempotency and multi-currency ledger",
@@ -244,10 +343,10 @@ test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and 
     },
   });
   expect(wsRes.status()).toBe(201);
-  const { workspace } = (await wsRes.json()) as { workspace: { id: string } };
+  const { factory } = (await wsRes.json()) as { factory: { id: string } };
 
   // Seed initial tasks across states.
-  await request.post(`/api/v1/workspaces/${workspace.id}/tasks`, {
+  await request.post(`/api/v1/factories/${factory.id}/tasks`, {
     data: {
       title: "Migrate ledger columns",
       status: "in_progress",
@@ -256,7 +355,7 @@ test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and 
       notes: "Running migration dry-run",
     },
   });
-  await request.post(`/api/v1/workspaces/${workspace.id}/tasks`, {
+  await request.post(`/api/v1/factories/${factory.id}/tasks`, {
     data: {
       title: "Sign off currency schema",
       status: "needs_you",
@@ -265,7 +364,7 @@ test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and 
       notes: "Waiting for schema review",
     },
   });
-  await request.post(`/api/v1/workspaces/${workspace.id}/tasks`, {
+  await request.post(`/api/v1/factories/${factory.id}/tasks`, {
     data: {
       title: "Old cancelled spike",
       status: "cancelled",
@@ -273,9 +372,9 @@ test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and 
     },
   });
 
-  await page.goto(`/manager?id=${workspace.id}`);
+  await page.goto(`/manager?id=${factory.id}`);
   await openPanel(page, "Tasks", isMobile);
-  const tasksPanel = page.getByRole("tabpanel", { name: "Workspace tasks panel" });
+  const tasksPanel = page.getByRole("tabpanel", { name: "Factory tasks panel" });
   await expect(tasksPanel).toBeVisible();
   await expect(tasksPanel).toContainText("DF-1");
   await expect(tasksPanel).toContainText("Migrate ledger columns");
@@ -301,7 +400,7 @@ test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and 
   await expect(tasksPanel.getByLabel("Status for DF-4")).toHaveValue("done");
 
   // Live SSE update from backend API appears without reloading.
-  await request.post(`/api/v1/workspaces/${workspace.id}/tasks`, {
+  await request.post(`/api/v1/factories/${factory.id}/tasks`, {
     data: {
       title: "Live SSE task from Factory Manager",
       status: "queued",
@@ -323,11 +422,31 @@ test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and 
   );
   await expectNoSidewaysScroll(page);
 
-  // Switch back to List view, then open Workspace Settings -> Promote to factory/ PR.
+  // Switch back to List view, then open Factory Settings -> Promote to factory/ PR.
   await tasksPanel.getByRole("button", { name: "List" }).click();
   await openPanel(page, "Settings", isMobile);
-  const settingsPanel = page.getByRole("tabpanel", { name: "Workspace settings panel" });
+  const settingsPanel = page.getByRole("tabpanel", { name: "Factory settings panel" });
   await expect(settingsPanel).toBeVisible();
+
+  const definitionSelect = settingsPanel.getByLabel("Factory definition", { exact: true });
+  await expect(definitionSelect).toBeVisible();
+  await expect(definitionSelect.locator("option")).toHaveText([
+    "Auto (repo definition if present)",
+    "Server definition",
+    "Repository definition only",
+  ]);
+  await definitionSelect.selectOption("server");
+  await settingsPanel.getByLabel("Factory definition name").fill("acme-platform");
+  const saveRequest = page.waitForRequest(
+    (req) =>
+      req.method() === "PATCH" && req.url().endsWith(`/api/v1/factories/${factory.id}`),
+  );
+  await settingsPanel.getByRole("button", { name: "Save changes" }).click();
+  expect((await saveRequest).postDataJSON()).toMatchObject({
+    definitionMode: "server",
+    definitionName: "acme-platform",
+  });
+  await expect(settingsPanel.getByRole("status")).toHaveText("Saved");
 
   await settingsPanel.getByRole("button", { name: "Promote to factory/ PR" }).click();
   await expect(settingsPanel).toContainText("Spec valid", { timeout: 10_000 });
@@ -341,7 +460,7 @@ test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and 
   await expect(settingsPanel.getByRole("note")).toBeVisible();
   await expect(settingsPanel.getByRole("button", { name: "Open factory/ PR" })).toBeDisabled();
   const offlinePromoteRes = await request.post(
-    `/api/v1/workspaces/${workspace.id}/promote-factory-pr`,
+    `/api/v1/factories/${factory.id}/promote-factory-pr`,
     { data: { dryRun: false } },
   );
   expect(offlinePromoteRes.status()).toBe(400);
@@ -361,7 +480,7 @@ test("supports Library browser, Markdown & PNG previews, revision diff, rollback
   isMobile,
 }, testInfo) => {
   const wsName = `library-ws-${testInfo.project.name}-${testInfo.retry}`;
-  const wsRes = await request.post("/api/v1/workspaces", {
+  const wsRes = await request.post("/api/v1/factories", {
     data: {
       name: wsName,
       goal: "Test Library documents, revisions, and media previews",
@@ -369,18 +488,18 @@ test("supports Library browser, Markdown & PNG previews, revision diff, rollback
     },
   });
   expect(wsRes.status()).toBe(201);
-  const { workspace } = (await wsRes.json()) as { workspace: { id: string } };
+  const { factory } = (await wsRes.json()) as { factory: { id: string } };
 
   // Seed MEMORY.md (human), internal worker note (worker), and binary PNG in media/.
-  await request.put(`/api/v1/workspaces/${workspace.id}/documents`, {
+  await request.put(`/api/v1/factories/${factory.id}/documents`, {
     data: {
       path: "MEMORY.md",
-      content: "# Workspace Memory\n\nPrimary store is SQLite locally and Postgres in production.\n",
+      content: "# Factory Memory\n\nPrimary store is SQLite locally and Postgres in production.\n",
       authorKind: "human",
       summary: "Seed memory",
     },
   });
-  await request.put(`/api/v1/workspaces/${workspace.id}/documents`, {
+  await request.put(`/api/v1/factories/${factory.id}/documents`, {
     data: {
       path: "internal/worker-audit.md",
       content: "# Worker Audit\n\nObserved flaky timeout on retry backoff test.\n",
@@ -389,7 +508,7 @@ test("supports Library browser, Markdown & PNG previews, revision diff, rollback
       summary: "Worker audit report",
     },
   });
-  await request.put(`/api/v1/workspaces/${workspace.id}/documents`, {
+  await request.put(`/api/v1/factories/${factory.id}/documents`, {
     data: {
       path: "media/demo-capture.png",
       content: TINY_PNG_BASE64,
@@ -400,10 +519,10 @@ test("supports Library browser, Markdown & PNG previews, revision diff, rollback
     },
   });
 
-  await page.goto(`/manager?id=${workspace.id}`);
+  await page.goto(`/manager?id=${factory.id}`);
   await openPanel(page, "Library", isMobile);
 
-  const libraryPanel = page.getByRole("tabpanel", { name: "Workspace library panel" });
+  const libraryPanel = page.getByRole("tabpanel", { name: "Factory library panel" });
   await expect(libraryPanel).toBeVisible();
   await expect(libraryPanel).toContainText("MEMORY.md");
   await expect(libraryPanel).toContainText("worker-audit.md");
@@ -446,12 +565,12 @@ test("supports Library browser, Markdown & PNG previews, revision diff, rollback
   await expect(libraryPanel).not.toContainText("Added Promote to factory/ PR");
 
   // Navigate back to Library browser and check untrusted worker callout on internal/ doc.
-  await libraryPanel.getByRole("button", { name: "Library", exact: true }).click();
+  await libraryPanel.getByRole("button", { name: "Factory Library", exact: true }).click();
   await libraryPanel.getByRole("button", { name: /worker-audit\.md/ }).click();
   await expect(libraryPanel.getByRole("note")).toContainText("Worker-authored internal note");
 
   // Check binary PNG preview in media/.
-  await libraryPanel.getByRole("button", { name: "Library", exact: true }).click();
+  await libraryPanel.getByRole("button", { name: "Factory Library", exact: true }).click();
   await libraryPanel.getByRole("button", { name: /demo-capture\.png/ }).click();
   const img = libraryPanel.getByRole("img", { name: "media/demo-capture.png" });
   await expect(img).toBeVisible();
@@ -460,8 +579,8 @@ test("supports Library browser, Markdown & PNG previews, revision diff, rollback
     .toBe(true);
 
   // Live SSE update when the Factory Manager writes a new plan document via API.
-  await libraryPanel.getByRole("button", { name: "Library", exact: true }).click();
-  await request.put(`/api/v1/workspaces/${workspace.id}/documents`, {
+  await libraryPanel.getByRole("button", { name: "Factory Library", exact: true }).click();
+  await request.put(`/api/v1/factories/${factory.id}/documents`, {
     data: {
       path: "plans/phase2-rollout.md",
       content: "# Phase 2 Rollout\n\nShip UI cleanly.\n",
@@ -472,7 +591,7 @@ test("supports Library browser, Markdown & PNG previews, revision diff, rollback
   await expectNoSidewaysScroll(page);
 });
 
-test("loads sample workspace in static preview mode with Tasks, Library, and zero console errors", async ({
+test("loads sample factory in static preview mode with Tasks, Library, and zero console errors", async ({
   page,
   isMobile,
 }) => {
@@ -489,11 +608,35 @@ test("loads sample workspace in static preview mode with Tasks, Library, and zer
   await expect(page.getByRole("list", { name: "Approvals" }).getByRole("listitem")).toHaveCount(1);
 
   await openPanel(page, "Tasks", isMobile);
-  await expect(page.getByRole("tabpanel", { name: "Workspace tasks panel" })).toContainText(
-    "DF-1",
+  const sampleTasksPanel = page.getByRole("tabpanel", { name: "Factory tasks panel" });
+  await expect(sampleTasksPanel).toContainText("DF-1");
+  await sampleTasksPanel.getByRole("button", { name: /^Add idempotency keys/ }).click();
+  const taskDetail = page.locator('[data-slot="task-detail-dialog"]');
+  await expect(taskDetail).toBeVisible();
+  await expect(taskDetail.getByRole("heading", { name: "Agent Runs (1)" })).toBeVisible();
+  await expect(taskDetail.getByRole("heading", { name: "Blueprint Runs (1)" })).toBeVisible();
+  await expect(taskDetail.getByText("Failed", { exact: true })).toBeVisible();
+  await expect(taskDetail.getByText("Waiting on gate", { exact: true })).toBeVisible();
+  const pullRequests = taskDetail.getByRole("region", { name: "Task pull requests" });
+  await expect(pullRequests.getByRole("listitem")).toHaveCount(2);
+  await expect(pullRequests.getByRole("link", { name: /PR #412/ })).toHaveAttribute(
+    "href",
+    "https://github.com/acme-eng/payments-api/pull/412",
   );
+  await expect(pullRequests.getByRole("link", { name: /PR #417/ })).toHaveAttribute(
+    "href",
+    "https://github.com/acme-eng/payments-api/pull/417",
+  );
+  const linkedRuns = taskDetail.getByRole("region", { name: "Linked runs" });
+  const agentRuns = linkedRuns.getByRole("list", { name: "Agent Runs" });
+  await expect(agentRuns.getByRole("link", { name: "Full chat" })).toHaveAttribute(
+    "href",
+    "/chat?id=run_01j9cloud_004",
+  );
+  await agentRuns.getByRole("button", { name: "Inspect" }).click();
+  await expect(page.getByRole("tabpanel", { name: "Worker inspector panel" })).toBeVisible();
   await openPanel(page, "Library", isMobile);
-  await expect(page.getByRole("tabpanel", { name: "Workspace library panel" })).toContainText(
+  await expect(page.getByRole("tabpanel", { name: "Factory library panel" })).toContainText(
     "MEMORY.md",
   );
   await expectNoSidewaysScroll(page);
@@ -505,13 +648,13 @@ test("multiplexer opens panels from + menu, reorders tabs by drag and drop, pers
   isMobile,
 }, testInfo) => {
   const wsName = `multiplexer-ws-${testInfo.project.name}-${testInfo.retry}`;
-  const wsRes = await request.post("/api/v1/workspaces", {
+  const wsRes = await request.post("/api/v1/factories", {
     data: { name: wsName, goal: "Verify multiplexer panels and resizable panes", repos: [] },
   });
   expect(wsRes.status()).toBe(201);
-  const { workspace } = (await wsRes.json()) as { workspace: { id: string } };
+  const { factory } = (await wsRes.json()) as { factory: { id: string } };
 
-  await page.goto(`/manager?id=${workspace.id}`);
+  await page.goto(`/manager?id=${factory.id}`);
   await expect(page.getByRole("heading", { level: 1, name: wsName })).toHaveCount(0);
   for (const label of ["Pause", "Resume", "Tasks", "Library", "Runs", "Settings"]) {
     await expect(page.getByRole("button", { name: label, exact: true })).toHaveCount(0);
@@ -520,7 +663,7 @@ test("multiplexer opens panels from + menu, reorders tabs by drag and drop, pers
   if (isMobile) {
     await page.getByRole("button", { name: "Open panels" }).click();
   }
-  const multiplexer = page.getByRole("complementary", { name: "Workspace multiplexer panel" });
+  const multiplexer = page.getByRole("complementary", { name: "Factory multiplexer panel" });
   await expect(multiplexer).toBeVisible();
   await expect(multiplexer.getByRole("tab", { name: /^Tasks/ })).toHaveAttribute(
     "aria-selected",
@@ -535,13 +678,13 @@ test("multiplexer opens panels from + menu, reorders tabs by drag and drop, pers
     "true",
   );
   await expect(
-    page.getByRole("tabpanel", { name: "Workspace library panel" }),
+    page.getByRole("tabpanel", { name: "Factory library panel" }),
   ).toBeVisible();
 
   await openPanel(page, "Runs", isMobile);
   await openPanel(page, "Settings", isMobile);
-  const settingsPanel = page.getByRole("tabpanel", { name: "Workspace settings panel" });
-  await expect(settingsPanel.getByLabel("Workspace name")).toHaveValue(wsName);
+  const settingsPanel = page.getByRole("tabpanel", { name: "Factory settings panel" });
+  await expect(settingsPanel.getByLabel("Factory name")).toHaveValue(wsName);
 
   if (!isMobile) {
     const tileOrder = () =>
@@ -586,7 +729,7 @@ test("multiplexer opens panels from + menu, reorders tabs by drag and drop, pers
     await expect(multiplexer).toBeVisible();
     expect(await tileOrder()).toEqual(["runs", "settings", "tasks"]);
     await expect(
-      page.getByRole("tabpanel", { name: "Workspace settings panel" }),
+      page.getByRole("tabpanel", { name: "Factory settings panel" }),
     ).toBeVisible();
 
     // Resize multiplexer (drag handle left) and sidebar (drag handle right); both persist.
@@ -655,14 +798,14 @@ test("multiplexer behaves like tmux: one tile has no tiling, splits create tabbe
 }, testInfo) => {
   test.skip(isMobile, "split-pane pointer workflow targets the desktop multiplexer");
   const wsName = `split-ws-${testInfo.project.name}-${testInfo.retry}`;
-  const wsRes = await request.post("/api/v1/workspaces", {
+  const wsRes = await request.post("/api/v1/factories", {
     data: { name: wsName, goal: "Verify tmux-style split panes", repos: [] },
   });
   expect(wsRes.status()).toBe(201);
-  const { workspace } = (await wsRes.json()) as { workspace: { id: string } };
+  const { factory } = (await wsRes.json()) as { factory: { id: string } };
 
-  await page.goto(`/manager?id=${workspace.id}`);
-  const multiplexer = page.getByRole("complementary", { name: "Workspace multiplexer panel" });
+  await page.goto(`/manager?id=${factory.id}`);
+  const multiplexer = page.getByRole("complementary", { name: "Factory multiplexer panel" });
   await expect(multiplexer).toBeVisible();
 
   // Initially there is one tile with one tab: dragging its only tab offers no tiling drop zones.
@@ -730,8 +873,8 @@ test("multiplexer behaves like tmux: one tile has no tiling, splits create tabbe
   const panes = page.locator("[data-pane-id]");
   await expect(panes.nth(0).locator('[data-tab-tile-id="tasks"]')).toHaveCount(1);
   await expect(panes.nth(1).locator('[data-tab-tile-id="library"]')).toHaveCount(1);
-  await expect(page.getByRole("tabpanel", { name: "Workspace tasks panel" })).toBeVisible();
-  await expect(page.getByRole("tabpanel", { name: "Workspace library panel" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Factory tasks panel" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Factory library panel" })).toBeVisible();
 
   // Split the right tile further top/bottom: add Runs to the Library pane, then drag it to the
   // bottom edge. Three panes now exist, each with its own tab bar.
@@ -769,9 +912,9 @@ test("multiplexer behaves like tmux: one tile has no tiling, splits create tabbe
 
   await expect(page.locator("[data-pane-id]")).toHaveCount(3);
   await expect(page.locator("[data-pane-tabbar]")).toHaveCount(3);
-  await expect(page.getByRole("tabpanel", { name: "Workspace tasks panel" })).toBeVisible();
-  await expect(page.getByRole("tabpanel", { name: "Workspace library panel" })).toBeVisible();
-  await expect(page.getByRole("tabpanel", { name: "Workspace runs panel" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Factory tasks panel" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Factory library panel" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Factory runs panel" })).toBeVisible();
 
   // Resize both the root horizontal split and the nested vertical split.
   const horizontalDivider = page.getByRole("separator", { name: "Resize panes horizontally" });
@@ -810,9 +953,9 @@ test("multiplexer behaves like tmux: one tile has no tiling, splits create tabbe
   await page.reload();
   await expect(page.locator("[data-pane-id]")).toHaveCount(3);
   await expect(page.locator("[data-pane-tabbar]")).toHaveCount(3);
-  await expect(page.getByRole("tabpanel", { name: "Workspace tasks panel" })).toBeVisible();
-  await expect(page.getByRole("tabpanel", { name: "Workspace library panel" })).toBeVisible();
-  await expect(page.getByRole("tabpanel", { name: "Workspace runs panel" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Factory tasks panel" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Factory library panel" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Factory runs panel" })).toBeVisible();
 
   // Closing the only tab of a pane removes that pane and collapses its split.
   const bottomPane = page.locator("[data-pane-id]").last();
@@ -848,7 +991,7 @@ test("multiplexer behaves like tmux: one tile has no tiling, splits create tabbe
   await expect(page.locator("[data-drop-zone]:visible")).toHaveCount(5);
   await page.mouse.up();
   await expect(page.locator("[data-pane-id]")).toHaveCount(2);
-  await expect(page.getByRole("tabpanel", { name: "Workspace tasks panel" })).toBeVisible();
-  await expect(page.getByRole("tabpanel", { name: "Workspace library panel" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Factory tasks panel" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Factory library panel" })).toBeVisible();
   await expectNoSidewaysScroll(page);
 });

@@ -14,9 +14,9 @@ import type {
   GateRecord,
   RunRecord,
   StageRun,
-  TaskDetailResponse,
-  TaskListItem,
-  TaskRecord,
+  BlueprintRunDetailResponse,
+  BlueprintRunListItem,
+  BlueprintRunRecord,
 } from "../types/api";
 
 /** How many runs the pages load. The server sends the most recently updated ones. */
@@ -51,7 +51,7 @@ export interface RequestItem {
   title: string;
   state: RequestState;
   runIds: string[];
-  taskId?: string;
+  blueprintRunId?: string;
   /** The approval that has been open the longest. */
   gate?: GateRecord;
   /** Every open approval, oldest first. Stages that run at the same time can each have one. */
@@ -160,7 +160,7 @@ export function mayHaveStalled(run: RunRecord): boolean {
  * server starts it again once the task has ended, so the task isn't at that stage any more.
  */
 export function waitsForTaskEnd(
-  task: TaskRecord | undefined,
+  task: BlueprintRunRecord | undefined,
   run: { id: string; status: RunRecord["status"] },
   newestRunId: string | undefined,
 ): boolean {
@@ -196,7 +196,7 @@ function addSubAgents(all: Array<SubAgentProgress | undefined>): SubAgentProgres
 }
 
 /** The stages a task is at while several run at the same time, or the step that merges them. */
-function getParallelPlaces(task: TaskRecord | undefined): Array<{ name: string; retriedRunId?: string }> {
+function getParallelPlaces(task: BlueprintRunRecord | undefined): Array<{ name: string; retriedRunId?: string }> {
   const frame = task?.scopeStack.at(-1);
   if (!frame?.parallel) return [];
   const { branches } = frame.parallel;
@@ -218,7 +218,7 @@ function settledRunState(run: RunRecord): RequestState {
 function buildItem(
   input: Pick<RequestItem, "id" | "title" | "state" | "since"> & {
     runs: RunRecord[];
-    taskId?: string;
+    blueprintRunId?: string;
     gates?: GateRecord[];
     stages?: StageStep[];
     currentStages?: StageStep[];
@@ -240,7 +240,7 @@ function buildItem(
     title: input.title,
     state,
     runIds: runs.map((r) => r.id),
-    taskId: input.taskId,
+    blueprintRunId: input.blueprintRunId,
     gate: gates[0],
     gates,
     stages: input.stages,
@@ -281,9 +281,9 @@ interface RequestContext {
 
 /** Runs are newest first, and approvals oldest first. */
 export function buildTaskRequest(
-  taskId: string,
+  blueprintRunId: string,
   runs: RunRecord[],
-  item: TaskListItem | undefined,
+  item: BlueprintRunListItem | undefined,
   enrichedGates: EnrichedGate[],
   { graph, getSubAgents, loadedAt }: RequestContext = {},
 ): RequestItem {
@@ -347,15 +347,15 @@ export function buildTaskRequest(
     return { stages: item?.stages && stages, currentStages: stages && getCurrentSteps(stages) };
   };
   const base = {
-    id: taskId,
-    taskId,
+    id: blueprintRunId,
+    blueprintRunId,
     runs,
     title: toTitle(
       task?.prompt ??
         enrichedGates[0]?.taskPrompt ??
         newest?.title?.replace(/^\[[^\]]+\]\s*/, "") ??
         "",
-    ) || taskId,
+    ) || blueprintRunId,
     // The runs loaded here can be only the latest few, and the server counts them all.
     agents: summarizeAgents(item?.agents ?? [])?.label,
     subAgents: addSubAgents(
@@ -422,7 +422,7 @@ export function buildTaskRequest(
 
 /** The same for a task loaded on its own, with all its runs. */
 export function buildTaskDetailRequest(
-  { task, runs, stages, gates }: TaskDetailResponse,
+  { task, runs, stages, gates }: BlueprintRunDetailResponse,
   context?: RequestContext,
 ): RequestItem {
   const item = {
@@ -482,7 +482,7 @@ function createSubAgentLookup(runs: RunRecord[]): NonNullable<RequestContext["ge
 /** Hides benchmark runs and sub-agent runs, which nobody asked for directly. */
 export function buildRequests(input: {
   runs: RunRecord[];
-  tasks: TaskListItem[];
+  tasks: BlueprintRunListItem[];
   openGates: EnrichedGate[];
   graph?: BlueprintGraphPayload;
   /** Blueprints that came from a repo, by the version their tasks saved. */
@@ -499,13 +499,13 @@ export function buildRequests(input: {
     .sort((a, b) => Date.parse(startOf(b)) - Date.parse(startOf(a)));
   const runsByTask = new Map<string, RunRecord[]>();
   for (const run of runs) {
-    if (!run.taskId) continue;
-    runsByTask.set(run.taskId, [...(runsByTask.get(run.taskId) ?? []), run]);
+    if (!run.blueprintRunId) continue;
+    runsByTask.set(run.blueprintRunId, [...(runsByTask.get(run.blueprintRunId) ?? []), run]);
   }
   const taskById = new Map(input.tasks.map((t) => [t.task.id, t]));
   const gatesByTask = new Map<string, EnrichedGate[]>();
   for (const open of [...input.openGates].sort((a, b) => Date.parse(a.gate.createdAt) - Date.parse(b.gate.createdAt))) {
-    gatesByTask.set(open.gate.taskId, [...(gatesByTask.get(open.gate.taskId) ?? []), open]);
+    gatesByTask.set(open.gate.blueprintRunId, [...(gatesByTask.get(open.gate.blueprintRunId) ?? []), open]);
   }
   const taskIds = new Set([...taskById.keys(), ...runsByTask.keys(), ...gatesByTask.keys()]);
 
@@ -518,7 +518,7 @@ export function buildRequests(input: {
         graph: own ?? context.graph,
       });
     }),
-    ...runs.filter((r) => !r.taskId).map((run) => buildRunRequest(run, context)),
+    ...runs.filter((r) => !r.blueprintRunId).map((run) => buildRunRequest(run, context)),
   ];
 }
 

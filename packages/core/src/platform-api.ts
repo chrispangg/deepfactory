@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
   ArtifactStore,
+  BlueprintRunRecord,
   FactoryFileCategory,
   FactorySourceFile,
   RunRecord,
@@ -20,6 +21,7 @@ import type {
   WebhookDeliveryRecord,
 } from "@deepagentsdk/factory-protocol";
 import { compileFactory, type CompiledFactory, type Diagnostic, type ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
+import { authorizeFactory, type AuthenticatedPrincipal } from "./auth-guardrails.ts";
 import type { WorkspaceSnapshotBundle } from "./workspace-snapshot.ts";
 
 // ---------------------------------------------------------------------------
@@ -867,6 +869,10 @@ export interface PlatformApiContext {
   getSnapshotBundle?: (
     runId: string,
   ) => Promise<{ snapshotKey: string; bundle: WorkspaceSnapshotBundle } | null>;
+  authEnabled?: boolean;
+  principal?: AuthenticatedPrincipal | null;
+  resolveBlueprintRunFactoryId?: (task: BlueprintRunRecord) => Promise<string | undefined>;
+  resolveRunFactoryId?: (run: RunRecord) => Promise<string | undefined>;
 }
 
 function json(data: unknown, status = 200): Response {
@@ -892,34 +898,107 @@ export async function handlePlatformApiRequest(
     return json(aggregateSpendAnalytics(runs));
   }
 
-  // GET /api/v1/runs/:id/files
+  // GET /api/v1/runs/:id/files (Agent Run or a Blueprint Run's latest/selected stage run)
   const runFilesMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/files$/);
   if (runFilesMatch && req.method === "GET") {
-    const runId = decodeURIComponent(runFilesMatch[1]!);
-    const run = await ctx.stateStore.getRun(runId);
+    const requestedId = decodeURIComponent(runFilesMatch[1]!);
+    let blueprintRunId: string | undefined;
+    let run = await ctx.stateStore.getRun(requestedId);
+    if (run) {
+      const owningFactoryId = run.factoryId ?? (await ctx.resolveRunFactoryId?.(run));
+      const authz = authorizeFactory(
+        req,
+        ctx.principal ?? null,
+        ctx.authEnabled ?? false,
+        owningFactoryId,
+        "read",
+      );
+      if (!authz.ok) return json({ error: authz.error, code: authz.code }, authz.status);
+    }
     if (!run) {
-      return json({ error: `Run '${runId}' not found.` }, 404);
+      const blueprint = await ctx.stateStore.getBlueprintRun(requestedId);
+      if (!blueprint) {
+        return json({ error: `Run '${requestedId}' not found.` }, 404);
+      }
+      const owningFactoryId =
+        blueprint.factoryId ?? (await ctx.resolveBlueprintRunFactoryId?.(blueprint));
+      const authz = authorizeFactory(
+        req,
+        ctx.principal ?? null,
+        ctx.authEnabled ?? false,
+        owningFactoryId,
+        "read",
+      );
+      if (!authz.ok) return json({ error: authz.error, code: authz.code }, authz.status);
+      blueprintRunId = requestedId;
+      const runs = await ctx.stateStore.listRunsForBlueprintRun(blueprint.id);
+      const selectedParam =
+        url.searchParams.get("runId") ?? url.searchParams.get("stageRunId") ?? undefined;
+      if (selectedParam) {
+        const found =
+          runs.find((candidate) => candidate.id === selectedParam) ??
+          (await ctx.stateStore.getRun(selectedParam));
+        if (!found) return json({ error: `Run '${selectedParam}' not found.` }, 404);
+        if (found.blueprintRunId !== blueprint.id && !runs.some((candidate) => candidate.id === found.id)) {
+          return json(
+            { error: `Run '${selectedParam}' does not belong to Blueprint Run '${blueprint.id}'.` },
+            400,
+          );
+        }
+        run = found;
+      } else if (runs.length === 0) {
+        return json({ runId: blueprint.id, blueprintRunId, snapshotKey: null, files: [] });
+      } else {
+        const stages = runs.filter(
+          (candidate) =>
+            candidate.stageName !== undefined ||
+            Array.isArray(candidate.inputs?.mergedRunIds) ||
+            candidate.workspaceSnapshotKey,
+        );
+        const candidates = stages.length > 0 ? stages : runs;
+        const latest = candidates.at(-1)!;
+        const tied = candidates.filter(
+          (candidate) =>
+            candidate.id !== latest.id &&
+            (candidate.startedAt ?? candidate.createdAt ?? "") ===
+              (latest.startedAt ?? latest.createdAt ?? ""),
+        );
+        if (tied.length > 0) {
+          const runIds = [latest.id, ...tied.map((candidate) => candidate.id)];
+          return json(
+            {
+              error: `Blueprint Run '${blueprint.id}' has multiple stage runs; pass ?runId=<stage-run-id>. Stage runs: ${runIds.join(", ")}.`,
+              runIds,
+            },
+            400,
+          );
+        }
+        run = latest;
+      }
     }
 
-    if (!run.workspaceSnapshotKey) {
+    const effectiveRun = run!;
+    const extra = blueprintRunId ? { blueprintRunId } : {};
+    if (!effectiveRun.workspaceSnapshotKey) {
       return json({
-        runId,
+        runId: effectiveRun.id,
+        ...extra,
         snapshotKey: null,
         files: [],
       } satisfies RunFilesPayload);
     }
 
     let bundle: WorkspaceSnapshotBundle | null = null;
-    let snapshotKey = run.workspaceSnapshotKey;
+    let snapshotKey = effectiveRun.workspaceSnapshotKey;
 
     if (ctx.getSnapshotBundle) {
-      const loaded = await ctx.getSnapshotBundle(runId);
+      const loaded = await ctx.getSnapshotBundle(effectiveRun.id);
       if (loaded) {
         snapshotKey = loaded.snapshotKey;
         bundle = loaded.bundle;
       }
     } else if (ctx.artifactStore) {
-      const raw = await ctx.artifactStore.get(run.workspaceSnapshotKey);
+      const raw = await ctx.artifactStore.get(effectiveRun.workspaceSnapshotKey);
       if (raw) {
         bundle = JSON.parse(new TextDecoder().decode(raw)) as WorkspaceSnapshotBundle;
       }
@@ -932,13 +1011,14 @@ export async function handlePlatformApiRequest(
 
     if (!bundle) {
       return json({
-        runId,
+        runId: effectiveRun.id,
+        ...extra,
         snapshotKey: null,
         files: [],
       } satisfies RunFilesPayload);
     }
 
-    return json(extractSnapshotFiles(runId, snapshotKey, bundle));
+    return json({ ...extractSnapshotFiles(effectiveRun.id, snapshotKey, bundle), ...extra });
   }
 
   // GET /api/v1/factory/files

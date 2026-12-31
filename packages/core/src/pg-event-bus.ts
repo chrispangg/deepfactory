@@ -27,9 +27,9 @@ export type PgEventBusEnvelope =
       kind: "stream";
       message: {
         type: BridgeableStreamEventType;
-        taskId?: string;
+        blueprintRunId?: string;
         runId?: string;
-        workspaceId?: string;
+        factoryId?: string;
         seq?: number;
         payload: unknown;
         ts?: string;
@@ -69,10 +69,11 @@ const FORWARDED_STREAM_TYPES = new Set<LiveStreamMessage["type"]>([
   "question_opened",
   "question_answered",
   "scores_updated",
-  "workspace_updated",
-  "workspace_message_updated",
-  "project_task_updated",
-  "project_document_updated",
+  "factory_updated",
+  "factory_message_updated",
+  "library_document_updated",
+  "blueprint_run_created",
+  "blueprint_run_updated",
 ]);
 
 function serializeEnvelopeSafely(envelope: PgEventBusEnvelope): string {
@@ -89,9 +90,9 @@ function serializeEnvelopeSafely(envelope: PgEventBusEnvelope): string {
       kind: "stream",
       message: {
         type: envelope.message.type,
-        ...(envelope.message.taskId ? { taskId: envelope.message.taskId } : {}),
+        ...(envelope.message.blueprintRunId ? { blueprintRunId: envelope.message.blueprintRunId } : {}),
         ...(envelope.message.runId ? { runId: envelope.message.runId } : {}),
-        ...(envelope.message.workspaceId ? { workspaceId: envelope.message.workspaceId } : {}),
+        ...(envelope.message.factoryId ? { factoryId: envelope.message.factoryId } : {}),
         ...(envelope.message.seq !== undefined ? { seq: envelope.message.seq } : {}),
         payload: { truncated: true },
         ...(envelope.message.ts ? { ts: envelope.message.ts } : {}),
@@ -159,9 +160,9 @@ export class PgEventBusBridge {
         kind: "stream",
         message: {
           type: msg.type as BridgeableStreamEventType,
-          ...(msg.taskId !== undefined ? { taskId: msg.taskId } : {}),
+          ...(msg.blueprintRunId !== undefined ? { blueprintRunId: msg.blueprintRunId } : {}),
           ...(msg.runId !== undefined ? { runId: msg.runId } : {}),
-          ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+          ...(msg.factoryId !== undefined ? { factoryId: msg.factoryId } : {}),
           ...(msg.seq !== undefined ? { seq: msg.seq } : {}),
           payload: msg.payload,
           ts: msg.ts,
@@ -246,9 +247,9 @@ export class PgEventBusBridge {
       try {
         this.eventBus.publish({
           type: msg.type,
-          ...(msg.taskId !== undefined ? { taskId: msg.taskId } : {}),
+          ...(msg.blueprintRunId !== undefined ? { blueprintRunId: msg.blueprintRunId } : {}),
           ...(msg.runId !== undefined ? { runId: msg.runId } : {}),
-          ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+          ...(msg.factoryId !== undefined ? { factoryId: msg.factoryId } : {}),
           ...(msg.seq !== undefined ? { seq: msg.seq } : {}),
           payload: msg.payload,
         });

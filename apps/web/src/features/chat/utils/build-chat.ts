@@ -16,8 +16,8 @@ import type {
   RunMessageRecord,
   RunRecord,
   RunRepoSpec,
-  TaskDetailResponse,
-  TaskSessionSummary,
+  BlueprintRunDetailResponse,
+  BlueprintRunSessionSummary,
   UserQuestionRecord,
 } from "../../../types/api";
 import { type ChatSource, eventKey } from "./chat-source";
@@ -95,7 +95,7 @@ export interface Turn {
 export interface Chat {
   /** Task ID, or run ID for a run on its own. */
   id: string;
-  taskId?: string;
+  blueprintRunId?: string;
   request: RequestItem;
   prompt: string;
   /** Oldest first. A run on its own has one. */
@@ -124,7 +124,7 @@ export interface Chat {
   prRun?: RunRecord;
   parentRunId?: string;
   /** The task's worker sessions, when it has any. */
-  sessions?: TaskSessionSummary[];
+  sessions?: BlueprintRunSessionSummary[];
   /** The session whose transcript this chat shows; absent on the task overview. */
   sessionId?: string;
   sessionWorker?: string;
@@ -606,7 +606,7 @@ export function buildChat(
         }
       : source.detail;
   const request = isTask
-    ? buildTaskDetailRequest(requestDetail as TaskDetailResponse, { graph, getSubAgents, loadedAt: source.loadedAt })
+    ? buildTaskDetailRequest(requestDetail as BlueprintRunDetailResponse, { graph, getSubAgents, loadedAt: source.loadedAt })
     : buildRunRequest(source.detail.run, { getSubAgents, loadedAt: source.loadedAt });
 
   // A task writes the first message of each step itself, so only later ones came from a person.
@@ -662,7 +662,7 @@ export function buildChat(
 
   return {
     id: request.id,
-    taskId: isTask ? source.detail.task.id : undefined,
+    blueprintRunId: isTask ? source.detail.task.id : undefined,
     request,
     prompt: isTask
       ? source.detail.task.prompt
@@ -686,7 +686,7 @@ export function buildChat(
     ),
     queued,
     repoSpec: newestFirst.find((r) => r.repoSpec)?.repoSpec,
-    usesRepoFactory: runs.some((r) => r.factorySource),
+    usesRepoFactory: runs.some((r) => r.definitionSource),
     changesRun: findChangesRun(runs),
     prRun,
     parentRunId: isTask ? undefined : source.detail.run.parentRunId,

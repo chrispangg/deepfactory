@@ -162,16 +162,16 @@ describe.each(DATABASES)("a cut-off run's stops, leases and child runs (%s)", (d
     host.hold("code");
     host.hold("child");
     const first = await host.serve();
-    const taskId = await first.start();
+    const blueprintRunId = await first.start();
     await host.waitForStage("code");
-    const [stage] = await first.listRuns(taskId);
+    const [stage] = await first.listRuns(blueprintRunId);
     const childId = await first.startRun("child", { parentId: stage!.id });
     await host.waitForStage("child");
     await first.crash();
     host.release("code");
 
     const second = await host.serve();
-    expect((await second.waitForEnd(taskId)).status).toBe("completed");
+    expect((await second.waitForEnd(blueprintRunId)).status).toBe("completed");
     expect((await waitForEnd(second, childId)).status).toBe("cancelled");
     expect(host.started()).toEqual(["code", "child", "code"]);
     expect(host.forge.opened).toHaveLength(1);

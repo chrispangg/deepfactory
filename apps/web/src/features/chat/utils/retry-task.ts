@@ -1,4 +1,4 @@
-import type { TaskBudget, TaskDetailResponse } from "@/types/api";
+import type { TaskBudget, BlueprintRunDetailResponse } from "@/types/api";
 
 export interface RaisedLimit {
   budget: TaskBudget;
@@ -14,7 +14,7 @@ export function getRaisedLimit({
   task,
   usage,
   limit,
-}: Pick<TaskDetailResponse, "task" | "usage" | "limit">): RaisedLimit | undefined {
+}: Pick<BlueprintRunDetailResponse, "task" | "usage" | "limit">): RaisedLimit | undefined {
   // With all stages done, only the pull request is left, and that uses nothing.
   if (!usage || !limit || task.scopeStack.length === 0) return undefined;
   const { maxTaskTokens, maxTaskCostUsd } = limit;

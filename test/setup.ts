@@ -4,6 +4,10 @@
  * Signing a commit can call a slow or interactive signer, so tests turn it off for git and for
  * every process they start, whatever the machine's own git config says.
  */
+// Keep ambient coding-agent markers from adding the coordinator setup hint to existing CLI tests.
+// The agent CLI tests unsets this explicitly where they exercise the hint.
+process.env.DEEPFACTORY_NO_SETUP_HINT ??= "1";
+
 const index = Number(process.env.GIT_CONFIG_COUNT ?? 0);
 process.env[`GIT_CONFIG_KEY_${index}`] = "commit.gpgsign";
 process.env[`GIT_CONFIG_VALUE_${index}`] = "false";

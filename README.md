@@ -103,8 +103,8 @@ flowchart TB
 - **Per-Repo Factories & Live In-Run Editing** — Put a `factory/` folder on a repository's default branch and runs on that repo use its own workers and Blueprint automatically, pinned to the default-branch commit SHA and bounded by server-enforced sandbox, host, secret, and daily spend caps. Operators and admins can edit a repo's `factory/` files directly inside a run with live `v0.2.0` validation, automatic 3-way merge, and one-click PR creation. ([Repo Factories](./apps/web/content/docs/(user-guide)/foundry-config/repo-factories.mdx))
 - **Durable Blueprints, Parallel Stages & Stateless Gates** — Run database-backed multi-stage DAGs with nested scopes, LLM or deterministic routing evaluators, same-worker session continuity, parallel stage groups (`x-deepfactory.parallel`) merged into one pull request, configurable loop limits (`DEEPFACTORY_BLUEPRINT_MAX_STEPS`), crash recovery without repeating finished stages, and zero-idle-sandbox approval gates. ([Blueprints & Gates](./apps/web/content/docs/(user-guide)/concepts/blueprints-and-gates.mdx))
 - **Pluggable Multi-Harness & Multi-Agent Runtime** — Mix `claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, and custom CLI harnesses across workers in the same Blueprint. Every sandbox receives a run-scoped Streamable HTTP MCP bridge (`POST /api/v1/mcp/multi-agent`) so agents can spawn `spawnableBy` child runs, wait on results, exchange durable `run_mailbox` messages, or use **in-sandbox subagents** (`spawn_subagent`) that share the parent run's sandbox, working tree and budget with immediate file edits and compressed results. ([Workers & Harnesses](./apps/web/content/docs/(user-guide)/foundry-config/workers-and-harnesses.mdx) · [Multi-Agent Orchestration](./apps/web/content/docs/(user-guide)/cloud-runs/multi-agent-orchestration.mdx))
-- **Control Plane + Single-File `deepfactory` CLI** — Launch and follow runs from the Web UI (chat or terminal view, grouped file diffs, multi-turn follow-ups, cooperative cancellation), REST, GitHub PR comments (`/deepfactory`), Slack, Microsoft Teams, webhooks, cron, or your terminal (`deepfactory send`, `approve`, `revise`, `reply`, `stop`). Build `dist/deepfactory` as a single self-contained binary with zero runtime dependencies. ([CLI Reference](./apps/web/content/docs/(user-guide)/reference/cli.mdx))
-- **Security, Repo Secrets & Spend Analytics** — Better Auth accounts (Google/GitHub OAuth + email/password) with invitation-only onboarding, personal hashed API keys, first-admin bootstrap, RBAC (`admin`, `member`, legacy read-only `viewer`), `Sec-Fetch-Site` CSRF protection, provider API keys managed in **Settings → Providers** (encrypted at rest, env vars as optional fallbacks), write-only per-repo secrets (`/settings/admin/secrets`), `EgressProxy` `networkPolicy` enforcement, server-counted token/USD budget caps per run and per Blueprint task, LLM rubric scorers, benchmark matrices, and spend analytics (`/settings/admin/analytics`). ([Security & Networking](./apps/web/content/docs/self-hosting/security-and-networking.mdx) · [Admin & Analytics](./apps/web/content/docs/(user-guide)/foundry-config/studio-and-analytics.mdx))
+- **Control Plane + Single-File `deepfactory` CLI** — Launch and follow runs from the Web UI (chat or terminal view, grouped file diffs, multi-turn follow-ups, cooperative cancellation), REST, GitHub PR comments (`/deepfactory`), Slack, Microsoft Teams, webhooks, cron, or your terminal (`deepfactory send`, `approve`, `revise`, `reply`, `stop`). Manage Factories, board Tasks, unified Agent/Blueprint Runs, the Factory Library, human gates, and one-call `inbox`/`factory status` views remotely with Factory-scoped keys, JSON/jq, cursor pagination, idempotency keys, and `--exit-codes=agent` (`deepfactory factory`, `task`, `runs`, `blueprint`, `library`, `gate`, `inbox`). Install the bundled CLI-first coordinator skill into Claude Code, Codex, Cursor, or Pi/`.agents` with `deepfactory setup`, and print the version-matched agent reference with `deepfactory docs agents`. Build `dist/deepfactory` as a single self-contained binary with zero runtime dependencies. ([CLI Reference](./apps/web/content/docs/(user-guide)/reference/cli.mdx))
+- **Security, Repo Secrets & Spend Analytics** — Better Auth accounts (Google/GitHub OAuth + email/password) with invitation-only onboarding, personal hashed API keys, first-admin bootstrap and sessions, plus optional static/factory-scoped keys (`owner`/`manager`/`approver`/`viewer`) with human-gate separation and RBAC (`admin`, `member`, legacy `operator`, read-only `viewer`), `Sec-Fetch-Site` CSRF protection, provider API keys managed in **Settings → Providers** (encrypted at rest, env vars as optional fallbacks), write-only per-repo secrets (`/settings/admin/secrets`), `EgressProxy` `networkPolicy` enforcement, server-counted token/USD budget caps per run and per Blueprint task, LLM rubric scorers, benchmark matrices, and spend analytics (`/settings/admin/analytics`). ([Security & Networking](./apps/web/content/docs/self-hosting/security-and-networking.mdx) · [Admin & Analytics](./apps/web/content/docs/(user-guide)/foundry-config/studio-and-analytics.mdx))
 - **Strict Open Factory Spec `v0.2.0` Conformance** — Bundles the published `v0.2.0` JSON Schemas verbatim and fails closed with clear compile diagnostics on unsupported fields instead of silently ignoring them. ([Spec Support Matrix](./apps/web/content/docs/(user-guide)/concepts/spec-support.mdx))
 
 ## 5-Minute Quickstart
@@ -153,7 +153,7 @@ bun run build:web
 bun run serve -- --sandbox local
 ```
 
-Running `deepfactory serve` (or `bun run serve`) from a repository checkout automatically loads the root [`factory/`](./factory/factory.yaml) and [`factory/runtime.yaml`](./factory/runtime.yaml) with the Factory Manager enabled and `chrispangg/deepfactory` ready to select in the repo picker. Explicit `--factory <dir>`, `--dir <dir>`, positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` overrides always take precedence (and `bun run serve:sample` continues to run `examples/sample-factory`).
+Running `deepfactory serve` (or `bun run serve`) from a repository checkout automatically loads the root [`factory/`](./factory/factory.yaml) and [`factory/runtime.yaml`](./factory/runtime.yaml) with the Factory Manager enabled and `chrispangg/deepfactory` ready to select in the repo picker. Explicit `--factory-dir <dir>` (or its alias `--dir <dir>`), positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` overrides always take precedence (and `bun run serve:sample` continues to run `examples/sample-factory`).
 
 To build a single self-contained `deepfactory` binary (no Bun or Node.js required on target machines) and send work directly from any repository on your machine:
 
@@ -163,8 +163,17 @@ sudo install dist/deepfactory /usr/local/bin/
 
 deepfactory remote add local http://localhost:4310
 deepfactory send "Fix the login page"
+
+# Or drive the Factory Manager remotely:
+deepfactory factory create --name docs --if-not-exists
+deepfactory task create "Fix retries" --factory docs
+deepfactory inbox --factory docs --format json
 # Approve, revise, reply, or stop from your terminal:
 deepfactory approve
+
+# Install the coordinator skill for a coding agent and print the agent reference:
+deepfactory setup --agent claude-code --project   # or cursor | codex | pi; --global for user level
+deepfactory docs agents
 ```
 
 > With no provider key stored or set in the environment, `bun run serve` runs the practice agent (`mock`) and the examples below stay on it with `--harness mock`. Add a key in **Settings → Providers** to run the factory's real agent. To run real agents in Docker without Compose, build the sandbox image once with `bun run sandbox:build`.
@@ -222,7 +231,7 @@ Historical design RFCs live in [`docs/DESIGN.md`](./docs/DESIGN.md) and [`docs/C
 | `packages/adapter-secrets-env` | Environment and `.env.secrets` `SecretProvider` |
 | `packages/adapter-store-drizzle` | `SqliteStateStore`, multi-replica `PgStateStore` (`FOR UPDATE SKIP LOCKED` + `NOTIFY` + auto-migrations), and `LocalFsArtifactStore` |
 | `packages/adapter-azure` | `AcaDynamicSessionsSandboxProvider`, `AzureKeyVaultSecretProvider`, `AzureBlobArtifactStore`, `TeamsGateNotifier`, and `ManagedIdentityTokenProvider` |
-| `apps/cli` (`@deepagentsdk/factory-cli`) | `deepfactory` CLI, single-file binary builder, and runtime composition root |
+| `apps/cli` (`@deepagentsdk/factory-cli`) | `deepfactory` CLI, single-file binary builder, runtime composition root, embedded coordinator skill (`setup`/`docs agents`), and agent reference |
 | `apps/web` (`@deepagentsdk/factory-web`) | Next.js 16 App Router Control Plane UI + Fumadocs docs (`/docs`), supporting static export (`apps/web/out`) and `NEXT_OUTPUT=standalone` |
 | `demo/` & `apps/site` (`@deepagentsdk/factory-site`) | Public browser demo (`bun run build:demo`) and public website with 3D factory scene (`bun run build:site`); omitted from production Docker images |
 | `factory/` | Self-hosting Open Factory Spec `v0.2.0` factory for DeepFactory itself (`factory.yaml`, `runtime.yaml`, Factory Foreman + specialist workers, self-improvement Blueprint, repo conventions skills, and scorer) |

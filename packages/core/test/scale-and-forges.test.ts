@@ -146,9 +146,9 @@ describe("PgEventBusBridge & BunPgNotifyTransport", () => {
       busA.publish({ type: "event", runId: "run-1", seq: 1, payload: { kind: "assistant_text", text: "hi" } });
       busA.publish({ type: "run_updated", runId: "run-1", payload: { id: "run-1", status: "running" } });
       busA.publish({ type: "message_updated", runId: "run-1", payload: { id: "msg-1", status: "running" } });
-      busA.publish({ type: "task_updated", taskId: "task-1", payload: { id: "task-1", status: "running" } });
-      busA.publish({ type: "gate_opened", taskId: "task-1", payload: { id: "gate-1" } });
-      busA.publish({ type: "scores_updated", taskId: "task-1", payload: [{ id: "score-1", passed: true }] });
+      busA.publish({ type: "task_updated", blueprintRunId: "task-1", payload: { id: "task-1", status: "running" } });
+      busA.publish({ type: "gate_opened", blueprintRunId: "task-1", payload: { id: "gate-1" } });
+      busA.publish({ type: "scores_updated", blueprintRunId: "task-1", payload: [{ id: "score-1", passed: true }] });
       // Local handshake messages must not be bridged across replicas
       busA.publish({ type: "connected", payload: { factoryName: "demo" } });
 

@@ -1,7 +1,7 @@
-import type { RunRecord, TaskListItem } from "@deepagentsdk/factory-web/api";
+import type { RunRecord, BlueprintRunListItem } from "@deepagentsdk/factory-web/api";
 import { buildRequests, formatAge, groupRequests, type RequestItem, RUN_LIST_LIMIT } from "@deepagentsdk/factory-web/requests";
 import type { CliIo } from "./cli.ts";
-import { CliError } from "./cli-error.ts";
+import { CliError, type ExitMode } from "./cli-error.ts";
 import { follow, toOutcome } from "./follow.ts";
 import { COMMAND } from "./names.ts";
 import type { ChosenServer } from "./remotes.ts";
@@ -15,6 +15,7 @@ export interface Context {
   api: ServerApi;
   server: ChosenServer;
   flags: Record<string, string | boolean>;
+  exitMode: ExitMode;
 }
 
 /** Newest first within each group, and what needs someone comes first. */
@@ -22,7 +23,7 @@ async function loadRequests(api: ServerApi, address?: string): Promise<{ active:
   if (address) await api.requireFeatures("repo-filter");
   const query = new URLSearchParams({ limit: String(RUN_LIST_LIMIT), ...(address ? { repo: address } : {}) });
   const [{ tasks }, { runs }] = await Promise.all([
-    api.request<{ tasks: TaskListItem[] }>(`/api/tasks?${query}`),
+    api.request<{ tasks: BlueprintRunListItem[] }>(`/api/tasks?${query}`),
     api.request<{ runs: RunRecord[] }>(`/api/v1/runs?${query}`),
   ]);
   const requests = buildRequests({ runs, tasks, openGates: [], loadedAt: Date.now() });
@@ -55,7 +56,7 @@ function formatRequests(requests: RequestItem[]): string {
 
 export async function list({ io, api, flags }: Context): Promise<number> {
   const limit = Number(flags.limit ?? 20);
-  if (!Number.isInteger(limit) || limit < 1) throw new CliError("--limit needs a whole number above 0.");
+  if (!Number.isInteger(limit) || limit < 1) throw new CliError("--limit needs a whole number above 0.", 2, "bad_input");
   const repo = flags.all ? undefined : readRepoAddress();
   const { active, ended } = await loadRequests(api, repo?.address);
   const requests = [...active, ...ended].slice(0, limit);
@@ -83,7 +84,11 @@ export async function findWork(
   { isAnswer = false } = {},
 ): Promise<string> {
   if (id) {
-    if (!isWorkId(id)) throw new CliError(`'${cleanText(id)}' isn't an id. '${COMMAND} list' shows them.`);
+    if (!isWorkId(id)) {
+      throw new CliError(`'${cleanText(id)}' isn't an id. '${COMMAND} list' shows them.`, 2, "bad_input", {
+        nextCommand: `${COMMAND} list`,
+      });
+    }
     return id;
   }
   const repo = readRepoAddress();
@@ -91,10 +96,18 @@ export async function findWork(
   const found = isAnswer ? active.filter(({ state }) => state === "approval") : active;
   if (found.length === 1) return found[0]!.id;
   const what = isAnswer ? "waiting for an approval" : "going on";
+  if (found.length === 0) {
+    throw new CliError(
+      `Nothing is ${what} for ${repo.label} on ${api.name}. '${COMMAND} list' shows ${isAnswer ? "everything" : "what's finished"}.`,
+      2,
+      "not_found",
+      { nextCommand: `${COMMAND} list` },
+    );
+  }
   throw new CliError(
-    found.length === 0
-      ? `Nothing is ${what} for ${repo.label} on ${api.name}. '${COMMAND} list' shows ${isAnswer ? "everything" : "what's finished"}.`
-      : `${found.length} are ${what} for ${repo.label}. Say which: ${COMMAND} ${command} <id>${server.sameServer}\n${formatRequests(found).trimEnd()}`,
+    `${found.length} are ${what} for ${repo.label}. Say which: ${COMMAND} ${command} <id>${server.sameServer}\n${formatRequests(found).trimEnd()}`,
+    2,
+    "bad_input",
   );
 }
 
@@ -103,16 +116,21 @@ export async function orNotFound<T>({ api }: Context, id: string, loading: Promi
   try {
     return await loading;
   } catch (err) {
-    if (err instanceof RefusedError && err.status === 404) throw new CliError(`There's no ${id} on ${api.name}.`);
+    if (err instanceof RefusedError && err.status === 404) {
+      throw new CliError(`There's no ${id} on ${api.name}.`, 2, "not_found", {
+        nextCommand: `${COMMAND} list`,
+      });
+    }
     throw err;
   }
 }
 
-export function watch({ io, api, server, flags }: Context, id: string, { skipsPrompt = false } = {}): Promise<number> {
+export function watch({ io, api, server, flags, exitMode }: Context, id: string, { skipsPrompt = false } = {}): Promise<number> {
   return follow(io, api, id, {
     sameServer: server.sameServer,
     isJson: Boolean(flags.json),
     waits: Boolean(flags.wait),
     skipsPrompt,
+    exitMode,
   });
 }

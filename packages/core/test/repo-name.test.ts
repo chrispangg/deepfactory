@@ -88,8 +88,8 @@ describe("one repo with more than one name", () => {
 
     const renamed = await repoFactories.choose({ codeForge: "github", owner: "old", name: "shop" }, "repo", undefined);
     const current = await repoFactories.choose({ codeForge: "github", owner: "acme", name }, "repo", undefined);
-    expect(renamed.factorySource).toMatchObject({ owner: "acme", name });
-    expect(renamed.factorySource).toEqual(current.factorySource!);
+    expect(renamed.definitionSource).toMatchObject({ owner: "acme", name });
+    expect(renamed.definitionSource).toEqual(current.definitionSource!);
     expect(renamed.repo).toMatchObject({ owner: "acme", name });
 
     await repoFactories.choose({ codeForge: "github", owner: "OLD", name: "shop" }, "repo", undefined);
@@ -100,8 +100,8 @@ describe("one repo with more than one name", () => {
     const { name } = createRepo(BASE);
     for (const getRepoName of [undefined, async () => null, async () => Promise.reject(new Error("Offline"))]) {
       const { repoFactories } = createRepoFactories(getRepoName);
-      const { factorySource } = await repoFactories.choose({ codeForge: "github", owner: "acme", name }, "repo", undefined);
-      expect(factorySource).toMatchObject({ owner: "acme", name });
+      const { definitionSource } = await repoFactories.choose({ codeForge: "github", owner: "acme", name }, "repo", undefined);
+      expect(definitionSource).toMatchObject({ owner: "acme", name });
     }
   });
 

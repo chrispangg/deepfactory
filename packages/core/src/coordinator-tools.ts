@@ -1,39 +1,40 @@
 import { randomUUID } from "node:crypto";
 import type {
   GateRecord,
-  ProjectDocumentRecord,
-  ProjectTaskPriority,
-  ProjectTaskPrRef,
-  ProjectTaskRecord,
-  ProjectTaskStatus,
+  LibraryDocumentRecord,
+  TaskPriority,
+  TaskPrRef,
+  TaskRecord,
+  TaskStatus,
   RunRecord,
   RunRepoSpec,
   StateStore,
-  TaskRecord,
+  BlueprintRunRecord,
   UserQuestionRecord,
-  WorkspaceRecord,
+  FactoryRecord,
 } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory, ResolvedWorker } from "@deepagentsdk/factory-spec";
 import { SecretRedactor } from "./auth-guardrails.ts";
 import type { CloudAgentRunEngine } from "./cloud-agent-runner.ts";
 import type { BlueprintOrchestrator } from "./orchestrator.ts";
 import {
-  linkBlueprintTaskToProjectTask,
-  linkRunToProjectTask,
-  type ProjectDocumentUpdatedCallback,
-  type ProjectTaskUpdatedCallback,
-} from "./project-task-sync.ts";
+  linkRunToTask,
+  readBlueprintRunTaskLink,
+  readRunTaskLink,
+  type LibraryDocumentUpdatedCallback,
+  type TaskUpdatedCallback,
+} from "./task-run-sync.ts";
 import { getSpendingDay } from "./repo-budget.ts";
 import { normalizeUserQuestions } from "./user-questions.ts";
 import {
-  assertWorkspaceLibraryReadAccess,
-  assertWorkspaceLibraryWriteAccess,
+  assertFactoryLibraryReadAccess,
+  assertFactoryLibraryWriteAccess,
   canWorkerReadLibraryPath,
   isUntrustedWorkerDocument,
   normalizeAllowedWritePaths,
   wrapUntrustedWorkerDocument,
-  type WorkspaceLibrary,
-  type WorkspaceLibraryAccessRole,
+  type FactoryLibrary,
+  type FactoryLibraryAccessRole,
 } from "./workspace-library.ts";
 
 export interface CoordinatorToolDef {
@@ -43,27 +44,31 @@ export interface CoordinatorToolDef {
 }
 
 export interface CoordinatorToolContext {
-  workspace: WorkspaceRecord;
+  workspace: FactoryRecord;
   stateStore: StateStore;
   runEngine: CloudAgentRunEngine;
   orchestrator: BlueprintOrchestrator;
   factory?: CompiledFactory;
-  workspaceLibrary?: WorkspaceLibrary;
+  factoryLibrary?: FactoryLibrary;
+  /** Deprecated alias for `factoryLibrary`. */
+  workspaceLibrary?: FactoryLibrary;
   secretRedactor?: SecretRedactor;
   /** Optional coordinator run ID (set in sandboxed coordinator mode for revision provenance). */
   authorRunId?: string;
-  /** Cap on simultaneously active child runs and Blueprint tasks in this workspace (default 10). */
+  /** Cap on simultaneously active child runs and Blueprint tasks in this factory (default 10). */
   maxActiveChildrenPerWorkspace?: number;
   /** Optional UTC daily spend cap (USD) per workspace across coordinator turns and workspace runs. */
   maxDailySpendUsd?: number;
   /** Optional wall-clock override (ms since epoch) for deterministic daily spend tests. */
   now?: () => number;
-  /** Optional hook to drive a newly started Blueprint task in the background (e.g. with SSE broadcast). */
-  onTaskStarted?: (taskId: string) => void;
-  /** Optional hook called whenever a project_tasks row is created or updated via coordinator tools. */
-  onProjectTaskUpdated?: ProjectTaskUpdatedCallback;
-  /** Optional hook called whenever a project_documents row is created or updated via store_write. */
-  onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
+  /** Optional hook to drive a newly started Blueprint Run in the background (e.g. with SSE broadcast). */
+  onTaskStarted?: (blueprintRunId: string) => void;
+  /** Optional hook called whenever a board Task row is created or updated via coordinator tools. */
+  onTaskUpdated?: TaskUpdatedCallback;
+  /** @deprecated Use `onTaskUpdated`. */
+  onProjectTaskUpdated?: TaskUpdatedCallback;
+  /** Optional hook called whenever a library document row is created or updated via store_write. */
+  onProjectDocumentUpdated?: LibraryDocumentUpdatedCallback;
   /** Called when the Factory Manager asks the user a question (for live UI refresh). */
   onUserQuestionOpened?: (question: UserQuestionRecord) => void | Promise<void>;
   /** Longest AskUserQuestion waits for an answer before returning pending (default 110s). */
@@ -89,7 +94,7 @@ const VALID_RUN_STATUSES = new Set<RunRecord["status"]>([
   "cancelled",
 ]);
 
-const VALID_PROJECT_TASK_STATUSES = new Set<ProjectTaskStatus>([
+const VALID_PROJECT_TASK_STATUSES = new Set<TaskStatus>([
   "queued",
   "in_progress",
   "needs_you",
@@ -98,14 +103,14 @@ const VALID_PROJECT_TASK_STATUSES = new Set<ProjectTaskStatus>([
   "cancelled",
 ]);
 
-const VALID_PROJECT_TASK_PRIORITIES = new Set<ProjectTaskPriority>([
+const VALID_PROJECT_TASK_PRIORITIES = new Set<TaskPriority>([
   "low",
   "medium",
   "high",
   "urgent",
 ]);
 
-const VALID_PR_REF_STATES = new Set<NonNullable<ProjectTaskPrRef["state"]>>([
+const VALID_PR_REF_STATES = new Set<NonNullable<TaskPrRef["state"]>>([
   "open",
   "draft",
   "merged",
@@ -114,13 +119,13 @@ const VALID_PR_REF_STATES = new Set<NonNullable<ProjectTaskPrRef["state"]>>([
 
 /**
  * ACL-gated Workspace Library tools shared by both the Factory Manager (`role: "coordinator"`)
- * and workspace-linked worker runs (`role: "worker"`) over HMAC-authenticated MCP.
+ * and factory-linked worker runs (`role: "worker"`) over HMAC-authenticated MCP.
  */
 export const WORKSPACE_LIBRARY_TOOLS: CoordinatorToolDef[] = [
   {
     name: "store_list",
     description:
-      "List documents in the workspace Library (MEMORY.md, preferences.md, docs/*, plans/*, internal/*, media/*), optionally filtered by a folder or path prefix.",
+      "List documents in the Factory Library (MEMORY.md, preferences.md, docs/*, plans/*, internal/*, media/*), optionally filtered by a folder or path prefix.",
     inputSchema: {
       type: "object",
       properties: {
@@ -138,7 +143,7 @@ export const WORKSPACE_LIBRARY_TOOLS: CoordinatorToolDef[] = [
   {
     name: "store_read",
     description:
-      "Read a document from the workspace Library by normalized taxonomy path (e.g. 'MEMORY.md', 'docs/architecture.md'). Enforces role path ACLs and wraps worker-authored internal/* documents in untrusted-data framing for the Factory Manager.",
+      "Read a document from the Factory Library by normalized taxonomy path (e.g. 'MEMORY.md', 'docs/architecture.md'). Enforces role path ACLs and wraps worker-authored internal/* documents in untrusted-data framing for the Factory Manager.",
     inputSchema: {
       type: "object",
       required: ["path"],
@@ -157,7 +162,7 @@ export const WORKSPACE_LIBRARY_TOOLS: CoordinatorToolDef[] = [
   {
     name: "store_write",
     description:
-      "Create or update a document in the workspace Library. Enforces role path ACLs (workers can write internal/<slug>-<runId>.md, media/<runId>/*, and assigned deliverable paths; MEMORY.md and preferences.md are coordinator/human-only), secret redaction, and rejects .env* or private key material.",
+      "Create or update a document in the Factory Library. Enforces role path ACLs (workers can write internal/<slug>-<runId>.md, media/<runId>/*, and assigned deliverable paths; MEMORY.md and preferences.md are coordinator/human-only), secret redaction, and rejects .env* or private key material.",
     inputSchema: {
       type: "object",
       required: ["path", "content"],
@@ -201,13 +206,13 @@ export const WORKSPACE_LIBRARY_TOOL_NAMES: ReadonlySet<string> = new Set(
 );
 
 /**
- * Project Task Board tools — strictly coordinator-only (NEVER exposed to child worker runs).
+ * Task Board tools — strictly coordinator-only (NEVER exposed to child worker runs).
  */
 export const BOARD_TOOLS: CoordinatorToolDef[] = [
   {
     name: "create_task",
     description:
-      "Create a new task on this workspace's Project Task Board (allocates a monotonic DF-N key).",
+      "Create a new task on this factory's Task Board (allocates a monotonic DF-N key).",
     inputSchema: {
       type: "object",
       required: ["title"],
@@ -232,7 +237,7 @@ export const BOARD_TOOLS: CoordinatorToolDef[] = [
         },
         parentTaskId: {
           type: "string",
-          description: "Optional parent task ID or taskKey (e.g. 'DF-1') within this workspace.",
+          description: "Optional parent task ID or taskKey (e.g. 'DF-1') within this factory.",
         },
         tags: {
           type: "array",
@@ -246,12 +251,22 @@ export const BOARD_TOOLS: CoordinatorToolDef[] = [
         linkedRunIds: {
           type: "array",
           items: { type: "string" },
-          description: "Optional worker run IDs already linked to this task.",
+          description: "Optional top-level Run IDs (Agent `run-*` and Blueprint Run `task-*`) linked to this Task.",
         },
-        linkedTaskIds: {
+        prRefs: {
           type: "array",
-          items: { type: "string" },
-          description: "Optional Blueprint task IDs already linked to this task.",
+          items: {
+            type: "object",
+            required: ["url"],
+            properties: {
+              url: { type: "string" },
+              number: { type: "number" },
+              repo: { type: "string" },
+              title: { type: "string" },
+              state: { type: "string", enum: ["open", "draft", "merged", "closed"] },
+            },
+          },
+          description: "Optional manual pull request references for this Task.",
         },
       },
     },
@@ -259,13 +274,13 @@ export const BOARD_TOOLS: CoordinatorToolDef[] = [
   {
     name: "update_task",
     description:
-      "Update an existing task on this workspace's Project Task Board by task ID or taskKey (e.g. 'DF-1').",
+      "Update an existing task on this factory's Task Board by task ID or taskKey (e.g. 'DF-1').",
     inputSchema: {
       type: "object",
       properties: {
         taskId: {
           type: "string",
-          description: "Project task ID or taskKey (e.g. 'DF-1'). Required unless taskKey is provided.",
+          description: "Task ID or taskKey (e.g. 'DF-1'). Required unless taskKey is provided.",
         },
         taskKey: {
           type: "string",
@@ -302,12 +317,7 @@ export const BOARD_TOOLS: CoordinatorToolDef[] = [
         linkedRunIds: {
           type: "array",
           items: { type: "string" },
-          description: "Replacement list of linked worker run IDs.",
-        },
-        linkedTaskIds: {
-          type: "array",
-          items: { type: "string" },
-          description: "Replacement list of linked Blueprint task IDs.",
+          description: "Replacement list of top-level Run IDs (Agent `run-*` and Blueprint Run `task-*`).",
         },
         prRefs: {
           type: "array",
@@ -334,7 +344,7 @@ export const BOARD_TOOLS: CoordinatorToolDef[] = [
   {
     name: "list_tasks",
     description:
-      "List tasks on this workspace's Project Task Board with optional status, parentTaskId, or tag filters.",
+      "List tasks on this factory's Task Board with optional status, parentTaskId, or tag filters.",
     inputSchema: {
       type: "object",
       properties: {
@@ -374,7 +384,7 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
   {
     name: "spawn_worker_run",
     description:
-      "Start an independent background Cloud Agent Run linked to this workspace. The worker gets a clean repository checkout and opens its own pull request by default (openPr: true). Returns immediately without blocking.",
+      "Start an independent background Cloud Agent Run linked to this factory. The worker gets a clean repository checkout and opens its own pull request by default (openPr: true). Returns immediately without blocking.",
     inputSchema: {
       type: "object",
       required: ["prompt"],
@@ -393,7 +403,7 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
         },
         repo: {
           description:
-            "Target repository: either an 'owner/name' string matching one of this workspace's attached repositories, or a RunRepoSpec object ({ owner, name, codeForge?, baseBranch?, workingBranch?, cloneUrl? }). Defaults to the workspace's sole attached repository when exactly one is configured.",
+            "Target repository: either an 'owner/name' string matching one of this factory's attached repositories, or a RunRepoSpec object ({ owner, name, codeForge?, baseBranch?, workingBranch?, cloneUrl? }). Defaults to the factory's sole attached repository when exactly one is configured.",
           oneOf: [
             { type: "string" },
             {
@@ -433,37 +443,37 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
           type: "string",
           description: "Optional model override.",
         },
-        projectTaskId: {
+        taskId: {
           type: "string",
-          description: "Optional Project Task Board ID or taskKey (e.g. 'DF-1') to link this worker run to. Moves 'queued' tasks to 'in_progress' and syncs PR URLs/completion automatically.",
+          description: "Optional Task Board ID or taskKey (e.g. 'DF-1') to link this worker run to. Moves 'queued' tasks to 'in_progress' and syncs PR URLs/completion automatically.",
         },
         taskKey: {
           type: "string",
-          description: "Optional alias for projectTaskId (e.g. 'DF-1').",
+          description: "Optional alias for taskId (e.g. 'DF-1').",
         },
         deliverablePaths: {
           type: "array",
           items: { type: "string" },
-          description: "Optional list of normalized Workspace Library paths (e.g. ['docs/report.md']) this worker is explicitly permitted to write via store_write. MEMORY.md and preferences.md cannot be granted.",
+          description: "Optional list of normalized Factory Library paths (e.g. ['docs/report.md']) this worker is explicitly permitted to write via store_write. MEMORY.md and preferences.md cannot be granted.",
         },
       },
     },
   },
   {
-    name: "start_blueprint_task",
+    name: "start_blueprint_run",
     description:
-      "Start an asynchronous multi-stage Blueprint task linked to this workspace. Requires the active factory to define a blueprint. Human approval gates in the Blueprint can only be answered by a human.",
+      "Start an asynchronous multi-stage Blueprint Run linked to this factory. Requires the active factory to define a blueprint. Human approval gates in the Blueprint can only be answered by a human.",
     inputSchema: {
       type: "object",
       required: ["prompt"],
       properties: {
         prompt: {
           type: "string",
-          description: "Goal and requirements for the Blueprint task.",
+          description: "Goal and requirements for the Blueprint Run.",
         },
         repo: {
           description:
-            "Optional target repository ('owner/name' string or RunRepoSpec object). Defaults to the workspace's sole attached repository when exactly one is configured.",
+            "Optional target repository ('owner/name' string or RunRepoSpec object). Defaults to the factory's sole attached repository when exactly one is configured.",
           oneOf: [
             { type: "string" },
             {
@@ -491,18 +501,18 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
           type: "string",
           description: "Optional Blueprint stage to start at instead of the default entry stage.",
         },
-        projectTaskId: {
+        taskId: {
           type: "string",
-          description: "Optional Project Task Board ID or taskKey (e.g. 'DF-1') to link this Blueprint task to. Moves 'queued' tasks to 'in_progress' and syncs gates/PR URLs/completion automatically.",
+          description: "Optional Task Board ID or taskKey (e.g. 'DF-1') to link this Blueprint Run to. Moves 'queued' tasks to 'in_progress' and syncs gates/PR URLs/completion automatically.",
         },
         taskKey: {
           type: "string",
-          description: "Optional alias for projectTaskId (e.g. 'DF-1').",
+          description: "Optional alias for taskId (e.g. 'DF-1').",
         },
         deliverablePaths: {
           type: "array",
           items: { type: "string" },
-          description: "Optional list of normalized Workspace Library paths (e.g. ['docs/report.md']) Blueprint stage runs are explicitly permitted to write via store_write. MEMORY.md and preferences.md cannot be granted.",
+          description: "Optional list of normalized Factory Library paths (e.g. ['docs/report.md']) Blueprint stage runs are explicitly permitted to write via store_write. MEMORY.md and preferences.md cannot be granted.",
         },
       },
     },
@@ -510,14 +520,14 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
   {
     name: "message_worker_run",
     description:
-      "Send a follow-up instruction to a worker run belonging to this workspace. Set interrupt: true to interrupt a currently running turn before delivering the message.",
+      "Send a follow-up instruction to a worker run belonging to this factory. Set interrupt: true to interrupt a currently running turn before delivering the message.",
     inputSchema: {
       type: "object",
       required: ["runId", "message"],
       properties: {
         runId: {
           type: "string",
-          description: "ID of the workspace worker run to message.",
+          description: "ID of the factory worker run to message.",
         },
         message: {
           type: "string",
@@ -532,36 +542,36 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
   },
   {
     name: "stop_worker_run",
-    description: "Cancel a queued or running worker run belonging to this workspace.",
+    description: "Cancel a queued or running worker run belonging to this factory.",
     inputSchema: {
       type: "object",
       required: ["runId"],
       properties: {
         runId: {
           type: "string",
-          description: "ID of the workspace worker run to stop.",
+          description: "ID of the factory worker run to stop.",
         },
       },
     },
   },
   {
-    name: "stop_blueprint_task",
-    description: "Stop an active Blueprint task (and its stage runs) belonging to this workspace.",
+    name: "stop_blueprint_run",
+    description: "Stop an active Blueprint Run (and its stage runs) belonging to this factory.",
     inputSchema: {
       type: "object",
-      required: ["taskId"],
+      required: ["blueprintRunId"],
       properties: {
-        taskId: {
+        blueprintRunId: {
           type: "string",
-          description: "ID of the workspace Blueprint task to stop.",
+          description: "ID of the factory Blueprint Run to stop.",
         },
       },
     },
   },
   {
-    name: "list_workspace_runs",
+    name: "list_factory_runs",
     description:
-      "List recent worker runs, Blueprint tasks, and open human approval gates linked to this workspace.",
+      "List recent worker runs, Blueprint Runs, and open human approval gates linked to this factory.",
     inputSchema: {
       type: "object",
       properties: {
@@ -574,7 +584,7 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
         },
         limit: {
           type: "number",
-          description: `Maximum number of runs and tasks to return (1 to ${MAX_LIST_LIMIT}, default ${DEFAULT_LIST_LIMIT}).`,
+          description: `Maximum number of runs and Blueprint Runs to return (1 to ${MAX_LIST_LIMIT}, default ${DEFAULT_LIST_LIMIT}).`,
         },
       },
     },
@@ -582,17 +592,17 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
   {
     name: "get_worker_status",
     description:
-      "Inspect detailed compact status, latest summary, git branch/PR outcome, diff stats, and open human gates for a worker run or Blueprint task belonging to this workspace.",
+      "Inspect detailed compact status, latest summary, git branch/PR outcome, diff stats, and open human gates for a worker run or Blueprint Run belonging to this factory.",
     inputSchema: {
       type: "object",
       properties: {
         runId: {
           type: "string",
-          description: "ID of a worker run (or stage run of a workspace Blueprint task) to inspect.",
+          description: "ID of a worker run (or stage run of a factory Blueprint Run) to inspect.",
         },
-        taskId: {
+        blueprintRunId: {
           type: "string",
-          description: "ID of a Blueprint task belonging to this workspace to inspect.",
+          description: "ID of a Blueprint Run belonging to this factory to inspect.",
         },
       },
     },
@@ -600,7 +610,7 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
   {
     name: "get_factory_health",
     description:
-      "Summarize factory health for this workspace: active factory definition, workers, Blueprint stages, queue/run/task counts, open human gates, and recent failed runs.",
+      "Summarize factory health for this factory: active factory definition, workers, Blueprint stages, queue/run/Blueprint Run counts, open human gates, and recent failed runs.",
     inputSchema: {
       type: "object",
       properties: {
@@ -614,7 +624,7 @@ export const COORDINATOR_TOOLS: CoordinatorToolDef[] = [
   {
     name: "AskUserQuestion",
     description:
-      "Ask the user one or more multiple-choice questions in this workspace when you need a human decision, missing requirement, or preference. The question appears above the workspace composer with clickable options, and this call waits for the answer. Each question MUST have 2-4 options and ALWAYS exactly one recommended option: put the recommended option first and end its label with ' (Recommended)', for example 'Option 1 (Recommended)'. The server also marks the first option recommended if you don't. The user may write their own answer instead of choosing an option.",
+      "Ask the user one or more multiple-choice questions in this factory when you need a human decision, missing requirement, or preference. The question appears above the factory composer with clickable options, and this call waits for the answer. Each question MUST have 2-4 options and ALWAYS exactly one recommended option: put the recommended option first and end its label with ' (Recommended)', for example 'Option 1 (Recommended)'. The server also marks the first option recommended if you don't. The user may write their own answer instead of choosing an option.",
     inputSchema: {
       type: "object",
       required: ["questions"],
@@ -753,8 +763,10 @@ function summarizeRunForCoordinator(run: RunRecord, redactor: SecretRedactor): R
   const rawSummary = typeof run.outputs?.summary === "string" ? run.outputs.summary : null;
   return {
     id: run.id,
-    workspaceId: run.workspaceId ?? null,
-    taskId: run.taskId ?? null,
+    kind: "agent",
+    taskId: readRunTaskLink(run.inputs) ?? null,
+    factoryId: run.factoryId ?? null,
+    blueprintRunId: run.blueprintRunId ?? null,
     stageName: run.stageName ?? null,
     title: redactAndBound(run.title, redactor, 200),
     workerName: run.workerName,
@@ -782,10 +794,12 @@ function summarizeRunForCoordinator(run: RunRecord, redactor: SecretRedactor): R
   };
 }
 
-function summarizeTaskForCoordinator(task: TaskRecord, redactor: SecretRedactor): Record<string, unknown> {
+function summarizeTaskForCoordinator(task: BlueprintRunRecord, redactor: SecretRedactor): Record<string, unknown> {
   return {
     id: task.id,
-    workspaceId: task.workspaceId ?? null,
+    kind: "blueprint",
+    factoryId: task.factoryId ?? null,
+    taskId: readBlueprintRunTaskLink(task.triggerPayload) ?? null,
     status: task.status,
     prompt: redactAndBound(task.prompt, redactor, 400),
     currentStage: task.scopeStack.at(-1)?.currentStage ?? null,
@@ -798,7 +812,7 @@ function summarizeTaskForCoordinator(task: TaskRecord, redactor: SecretRedactor)
 function summarizeGateForCoordinator(gate: GateRecord, redactor: SecretRedactor): Record<string, unknown> {
   return {
     id: gate.id,
-    taskId: gate.taskId,
+    blueprintRunId: gate.blueprintRunId,
     runId: gate.runId,
     stageName: gate.stageName,
     gateName: gate.gateName,
@@ -830,7 +844,7 @@ function parseRepoSpecArg(
     } else {
       const names = workspaceRepos.map(formatRepoLabel).join(", ");
       throw new Error(
-        `This workspace has multiple repositories (${names}). Specify 'repo' (e.g. "${formatRepoLabel(workspaceRepos[0]!)}") to choose which repository to work in.`,
+        `This factory has multiple repositories (${names}). Specify 'repo' (e.g. "${formatRepoLabel(workspaceRepos[0]!)}") to choose which repository to work in.`,
       );
     }
   } else if (typeof rawRepo === "string") {
@@ -844,7 +858,7 @@ function parseRepoSpecArg(
       const slash = trimmed.indexOf("/");
       if (slash <= 0 || slash === trimmed.length - 1 || trimmed.indexOf("/", slash + 1) !== -1) {
         throw new Error(
-          `Invalid repo string '${trimmed}'. Expected 'owner/name'${workspaceRepos.length > 0 ? ` (workspace repos: ${workspaceRepos.map(formatRepoLabel).join(", ")})` : ""}.`,
+          `Invalid repo string '${trimmed}'. Expected 'owner/name'${workspaceRepos.length > 0 ? ` (factory repos: ${workspaceRepos.map(formatRepoLabel).join(", ")})` : ""}.`,
         );
       }
       base = {
@@ -922,28 +936,28 @@ async function assertWorkspaceRun(
   if (!run) {
     throw new Error(`Run '${runId}' not found.`);
   }
-  if (run.workspaceId === ctx.workspace.id) {
+  if (run.factoryId === ctx.workspace.id) {
     return run;
   }
-  if (options.allowTaskStageRun && run.taskId) {
-    const task = await ctx.stateStore.getTask(run.taskId);
-    if (task && task.workspaceId === ctx.workspace.id) {
+  if (options.allowTaskStageRun && run.blueprintRunId) {
+    const task = await ctx.stateStore.getBlueprintRun(run.blueprintRunId);
+    if (task && task.factoryId === ctx.workspace.id) {
       return run;
     }
   }
   throw new Error(
-    `Access denied: run '${runId}' does not belong to workspace '${ctx.workspace.id}'.`,
+    `Access denied: run '${runId}' does not belong to factory '${ctx.workspace.id}'.`,
   );
 }
 
-async function assertWorkspaceTask(ctx: CoordinatorToolContext, taskId: string): Promise<TaskRecord> {
-  const task = await ctx.stateStore.getTask(taskId);
+async function assertWorkspaceTask(ctx: CoordinatorToolContext, blueprintRunId: string): Promise<BlueprintRunRecord> {
+  const task = await ctx.stateStore.getBlueprintRun(blueprintRunId);
   if (!task) {
-    throw new Error(`Task '${taskId}' not found.`);
+    throw new Error(`Blueprint Run '${blueprintRunId}' not found.`);
   }
-  if (task.workspaceId !== ctx.workspace.id) {
+  if (task.factoryId !== ctx.workspace.id) {
     throw new Error(
-      `Access denied: task '${taskId}' does not belong to workspace '${ctx.workspace.id}'.`,
+      `Access denied: Blueprint Run '${blueprintRunId}' does not belong to factory '${ctx.workspace.id}'.`,
     );
   }
   return task;
@@ -954,28 +968,28 @@ const ACTIVE_CHILD_RUN_STATUSES = new Set<RunRecord["status"]>([
   "running",
   "paused_on_gate",
 ]);
-const ACTIVE_CHILD_TASK_STATUSES = new Set<TaskRecord["status"]>([
+const ACTIVE_CHILD_TASK_STATUSES = new Set<BlueprintRunRecord["status"]>([
   "queued",
   "running",
   "waiting_on_gate",
 ]);
 
 /**
- * Computes total USD spend recorded today (UTC midnight-to-midnight) for a workspace across
- * coordinator assistant messages, workspace worker runs, and workspace Blueprint stage runs.
+ * Computes total USD spend recorded today (UTC midnight-to-midnight) for a factory across
+ * coordinator assistant messages, factory worker runs, and factory Blueprint Run stage runs.
  */
 export async function computeWorkspaceDailySpendUsd(
   stateStore: StateStore,
-  workspaceId: string,
+  factoryId: string,
   options: { now?: () => number; extraCostUsd?: number } = {},
 ): Promise<number> {
   const nowDate = new Date(options.now ? options.now() : Date.now());
   const today = getSpendingDay(nowDate);
 
   const [directRuns, tasks, messages] = await Promise.all([
-    stateStore.listRuns({ workspaceId, limit: 1000 }),
-    stateStore.listTasksForWorkspace(workspaceId, 200),
-    stateStore.listWorkspaceMessages(workspaceId, { limit: 200 }),
+    stateStore.listRuns({ factoryId, limit: 1000 }),
+    stateStore.listBlueprintRunsForFactory(factoryId, 200),
+    stateStore.listFactoryMessages(factoryId, { limit: 200 }),
   ]);
 
   const seenRuns = new Map<string, RunRecord>();
@@ -984,7 +998,7 @@ export async function computeWorkspaceDailySpendUsd(
   }
   if (tasks.length > 0) {
     const taskRunsLists = await Promise.all(
-      tasks.map((task) => stateStore.listRunsForTask(task.id).catch(() => [] as RunRecord[])),
+      tasks.map((task) => stateStore.listRunsForBlueprintRun(task.id).catch(() => [] as RunRecord[])),
     );
     for (const taskRuns of taskRunsLists) {
       for (const run of taskRuns) {
@@ -1015,21 +1029,21 @@ export async function computeWorkspaceDailySpendUsd(
 }
 
 /**
- * Returns a human-readable limit message when a workspace has reached its configured UTC daily
+ * Returns a human-readable limit message when a factory has reached its configured UTC daily
  * spend cap (`coordinator.maxDailySpendUsd`), or `undefined` when spending may continue.
  */
 export async function findReachedWorkspaceDailySpendLimit(
   stateStore: StateStore,
-  workspaceId: string,
+  factoryId: string,
   maxDailySpendUsd: number | undefined,
   options: { now?: () => number; extraCostUsd?: number } = {},
 ): Promise<string | undefined> {
   if (maxDailySpendUsd === undefined || !Number.isFinite(maxDailySpendUsd) || maxDailySpendUsd <= 0) {
     return undefined;
   }
-  const spentUsd = await computeWorkspaceDailySpendUsd(stateStore, workspaceId, options);
+  const spentUsd = await computeWorkspaceDailySpendUsd(stateStore, factoryId, options);
   if (spentUsd < maxDailySpendUsd) return undefined;
-  return `Workspace '${workspaceId}' reached its daily spend limit of $${maxDailySpendUsd.toFixed(2)} USD (spent $${spentUsd.toFixed(2)} today UTC; resets at midnight UTC).`;
+  return `Factory '${factoryId}' reached its daily spend limit of $${maxDailySpendUsd.toFixed(2)} USD (spent $${spentUsd.toFixed(2)} today UTC; resets at midnight UTC).`;
 }
 
 async function assertUnderActiveChildrenCap(ctx: CoordinatorToolContext): Promise<void> {
@@ -1038,17 +1052,17 @@ async function assertUnderActiveChildrenCap(ctx: CoordinatorToolContext): Promis
   if (!Number.isFinite(cap) || cap <= 0) return;
 
   const [runs, tasks] = await Promise.all([
-    ctx.stateStore.listRuns({ workspaceId: ctx.workspace.id, limit: 200 }),
-    ctx.stateStore.listTasksForWorkspace(ctx.workspace.id, 200),
+    ctx.stateStore.listRuns({ factoryId: ctx.workspace.id, limit: 200 }),
+    ctx.stateStore.listBlueprintRunsForFactory(ctx.workspace.id, 200),
   ]);
   const activeStandaloneRuns = runs.filter(
-    (r) => !r.taskId && ACTIVE_CHILD_RUN_STATUSES.has(r.status),
+    (r) => !r.blueprintRunId && ACTIVE_CHILD_RUN_STATUSES.has(r.status),
   ).length;
   const activeTasks = tasks.filter((t) => ACTIVE_CHILD_TASK_STATUSES.has(t.status)).length;
   const activeTotal = activeStandaloneRuns + activeTasks;
   if (activeTotal >= cap) {
     throw new Error(
-      `Workspace '${ctx.workspace.id}' already has ${activeTotal} active child run(s)/task(s) (limit: ${cap}). Wait for active work to finish or stop an existing run before starting another.`,
+      `Factory '${ctx.workspace.id}' already has ${activeTotal} active child run(s)/Blueprint Run(s) (limit: ${cap}). Wait for active work to finish or stop an existing run before starting another.`,
     );
   }
 }
@@ -1080,18 +1094,18 @@ function parseDeliverablePathsArg(raw: unknown): string[] {
   return normalizeAllowedWritePaths(strings);
 }
 
-function parseProjectTaskStatus(raw: unknown): ProjectTaskStatus {
-  if (typeof raw !== "string" || !VALID_PROJECT_TASK_STATUSES.has(raw as ProjectTaskStatus)) {
+function parseProjectTaskStatus(raw: unknown): TaskStatus {
+  if (typeof raw !== "string" || !VALID_PROJECT_TASK_STATUSES.has(raw as TaskStatus)) {
     throw new Error(
       `Invalid task status '${String(raw)}'. Expected one of: ${[...VALID_PROJECT_TASK_STATUSES].join(", ")}.`,
     );
   }
-  return raw as ProjectTaskStatus;
+  return raw as TaskStatus;
 }
 
 function parseProjectTaskStatusFilter(
   raw: unknown,
-): ProjectTaskStatus | ProjectTaskStatus[] | undefined {
+): TaskStatus | TaskStatus[] | undefined {
   if (raw === undefined || raw === null) return undefined;
   const values = Array.isArray(raw) ? raw : [raw];
   const parsed = values.map((v) => parseProjectTaskStatus(v));
@@ -1099,13 +1113,13 @@ function parseProjectTaskStatusFilter(
   return parsed.length === 1 ? parsed[0]! : parsed;
 }
 
-function parseProjectTaskPriority(raw: unknown): ProjectTaskPriority {
-  if (typeof raw !== "string" || !VALID_PROJECT_TASK_PRIORITIES.has(raw as ProjectTaskPriority)) {
+function parseProjectTaskPriority(raw: unknown): TaskPriority {
+  if (typeof raw !== "string" || !VALID_PROJECT_TASK_PRIORITIES.has(raw as TaskPriority)) {
     throw new Error(
       `Invalid task priority '${String(raw)}'. Expected one of: ${[...VALID_PROJECT_TASK_PRIORITIES].join(", ")}.`,
     );
   }
-  return raw as ProjectTaskPriority;
+  return raw as TaskPriority;
 }
 
 function parseStringArrayArg(raw: unknown, fieldName: string): string[] {
@@ -1126,11 +1140,46 @@ function parseStringArrayArg(raw: unknown, fieldName: string): string[] {
   return out;
 }
 
-function parsePrRefsArg(raw: unknown): ProjectTaskPrRef[] {
+function parseTaskRefArg(args: Record<string, unknown>): string | undefined {
+  for (const key of ["taskId", "taskKey", "projectTaskId"] as const) {
+    const value = args[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function parseLinkedRunIdsArg(
+  args: Record<string, unknown>,
+  existing: string[] = [],
+): string[] | undefined {
+  const provided =
+    args.linkedRunIds !== undefined ||
+    args.linkedBlueprintRunIds !== undefined ||
+    args.linkedTaskIds !== undefined;
+  if (!provided) return undefined;
+  const out: string[] = [];
+  const add = (values: string[]) => {
+    for (const value of values) if (!out.includes(value)) out.push(value);
+  };
+  if (args.linkedRunIds !== undefined) {
+    add(parseStringArrayArg(args.linkedRunIds, "linkedRunIds"));
+  } else {
+    add(existing);
+  }
+  if (args.linkedBlueprintRunIds !== undefined) {
+    add(parseStringArrayArg(args.linkedBlueprintRunIds, "linkedBlueprintRunIds"));
+  }
+  if (args.linkedTaskIds !== undefined) {
+    add(parseStringArrayArg(args.linkedTaskIds, "linkedTaskIds"));
+  }
+  return out;
+}
+
+function parsePrRefsArg(raw: unknown): TaskPrRef[] {
   if (!Array.isArray(raw)) {
     throw new Error("Tool argument 'prRefs' must be an array of PR reference objects.");
   }
-  const out: ProjectTaskPrRef[] = [];
+  const out: TaskPrRef[] = [];
   for (const item of raw) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new Error("Every entry in 'prRefs' must be an object with a 'url' string.");
@@ -1143,7 +1192,7 @@ function parsePrRefsArg(raw: unknown): ProjectTaskPrRef[] {
     if (
       obj.state !== undefined &&
       (typeof obj.state !== "string" ||
-        !VALID_PR_REF_STATES.has(obj.state as NonNullable<ProjectTaskPrRef["state"]>))
+        !VALID_PR_REF_STATES.has(obj.state as NonNullable<TaskPrRef["state"]>))
     ) {
       throw new Error(
         `Invalid PR state '${String(obj.state)}'. Expected one of: ${[...VALID_PR_REF_STATES].join(", ")}.`,
@@ -1154,19 +1203,19 @@ function parsePrRefsArg(raw: unknown): ProjectTaskPrRef[] {
       ...(typeof obj.number === "number" && Number.isInteger(obj.number) ? { number: obj.number } : {}),
       ...(typeof obj.repo === "string" && obj.repo.trim() ? { repo: obj.repo.trim() } : {}),
       ...(typeof obj.title === "string" && obj.title.trim() ? { title: obj.title.trim() } : {}),
-      ...(typeof obj.state === "string" ? { state: obj.state as ProjectTaskPrRef["state"] } : {}),
+      ...(typeof obj.state === "string" ? { state: obj.state as TaskPrRef["state"] } : {}),
     });
   }
   return out;
 }
 
 function summarizeProjectTaskForTool(
-  task: ProjectTaskRecord,
+  task: TaskRecord,
   redactor: SecretRedactor,
 ): Record<string, unknown> {
   return {
     id: task.id,
-    workspaceId: task.workspaceId,
+    factoryId: task.factoryId,
     taskKey: task.taskKey,
     parentTaskId: task.parentTaskId ?? null,
     title: redactor.redactString(task.title),
@@ -1176,7 +1225,6 @@ function summarizeProjectTaskForTool(
     tags: task.tags,
     notes: task.notes !== undefined ? redactor.redactString(task.notes) : null,
     linkedRunIds: task.linkedRunIds,
-    linkedTaskIds: task.linkedTaskIds,
     prRefs: task.prRefs,
     version: task.version,
     createdAt: task.createdAt,
@@ -1184,10 +1232,10 @@ function summarizeProjectTaskForTool(
   };
 }
 
-function summarizeLibraryDocumentForTool(doc: ProjectDocumentRecord): Record<string, unknown> {
+function summarizeLibraryDocumentForTool(doc: LibraryDocumentRecord): Record<string, unknown> {
   return {
     id: doc.id,
-    workspaceId: doc.workspaceId,
+    factoryId: doc.factoryId,
     path: doc.path,
     contentType: doc.contentType,
     sizeBytes: doc.sizeBytes,
@@ -1200,26 +1248,30 @@ function summarizeLibraryDocumentForTool(doc: ProjectDocumentRecord): Record<str
   };
 }
 
-export interface WorkspaceLibraryToolContext {
-  workspaceId: string;
-  role: WorkspaceLibraryAccessRole;
-  workspaceLibrary: WorkspaceLibrary;
+export interface FactoryLibraryToolContext {
+  factoryId: string;
+  role: FactoryLibraryAccessRole;
+  factoryLibrary?: FactoryLibrary;
+  /** Deprecated alias for `factoryLibrary`. */
+  workspaceLibrary?: FactoryLibrary;
   runId?: string;
   allowedWritePaths?: readonly string[];
   secretRedactor?: SecretRedactor;
-  onProjectDocumentUpdated?: ProjectDocumentUpdatedCallback;
+  onProjectDocumentUpdated?: LibraryDocumentUpdatedCallback;
 }
 
 /**
  * Shared ACL-enforcing execution engine for `store_list`, `store_read`, and `store_write`.
  * Used by both `executeCoordinatorTool` (`role: "coordinator"`) and `MultiAgentMcpServer`
- * (`role: "worker"` on workspace-linked worker runs).
+ * (`role: "worker"` on factory-linked worker runs).
  */
-export async function executeWorkspaceLibraryTool(
-  ctx: WorkspaceLibraryToolContext,
+export async function executeFactoryLibraryTool(
+  ctx: FactoryLibraryToolContext,
   toolName: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
+  const library = ctx.factoryLibrary ?? ctx.workspaceLibrary;
+  if (!library) throw new Error("FactoryLibrary is required.");
   const redactor = ctx.secretRedactor ?? new SecretRedactor();
 
   if (toolName === "store_list") {
@@ -1228,7 +1280,7 @@ export async function executeWorkspaceLibraryTool(
       typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.floor(args.limit) : 50;
     const limit = Math.max(1, Math.min(rawLimit, 200));
 
-    const docs = await ctx.workspaceLibrary.listDocuments(ctx.workspaceId, {
+    const docs = await library.listDocuments(ctx.factoryId, {
       ...(prefix !== undefined ? { prefix } : {}),
       limit,
     });
@@ -1240,7 +1292,7 @@ export async function executeWorkspaceLibraryTool(
         : docs;
 
     return {
-      workspaceId: ctx.workspaceId,
+      factoryId: ctx.factoryId,
       documents: visibleDocs.map(summarizeLibraryDocumentForTool),
     };
   }
@@ -1250,7 +1302,7 @@ export async function executeWorkspaceLibraryTool(
     if (!rawPath) throw new Error("Tool argument 'path' is required.");
 
     // Enforce ACLs before existence lookup so workers cannot probe inaccessible paths.
-    const normalizedPath = assertWorkspaceLibraryReadAccess(ctx.role, rawPath, {
+    const normalizedPath = assertFactoryLibraryReadAccess(ctx.role, rawPath, {
       runId: ctx.runId,
       allowedWritePaths: ctx.allowedWritePaths,
     });
@@ -1263,27 +1315,27 @@ export async function executeWorkspaceLibraryTool(
       version = args.version;
     }
 
-    const found = await ctx.workspaceLibrary.readDocument(ctx.workspaceId, {
+    const found = await library.readDocument(ctx.factoryId, {
       path: normalizedPath,
       ...(version !== undefined ? { version } : {}),
     });
     if (!found) {
       throw new Error(
         version !== undefined
-          ? `Library document '${normalizedPath}' version ${version} not found in workspace '${ctx.workspaceId}'.`
-          : `Library document '${normalizedPath}' not found in workspace '${ctx.workspaceId}'.`,
+          ? `Library document '${normalizedPath}' version ${version} not found in factory '${ctx.factoryId}'.`
+          : `Library document '${normalizedPath}' not found in factory '${ctx.factoryId}'.`,
       );
     }
 
     if (!found.isText) {
       return {
-        workspaceId: ctx.workspaceId,
+        factoryId: ctx.factoryId,
         document: summarizeLibraryDocumentForTool(found.document),
         ...(found.revision ? { revision: found.revision } : {}),
         isText: false,
         isBinary: true,
         untrustedData: false,
-        note: "Binary document stored in Workspace Library; raw binary bytes are omitted from inline text responses.",
+        note: "Binary document stored in Factory Library; raw binary bytes are omitted from inline text responses.",
       };
     }
 
@@ -1305,7 +1357,7 @@ export async function executeWorkspaceLibraryTool(
       : bounded;
 
     return {
-      workspaceId: ctx.workspaceId,
+      factoryId: ctx.factoryId,
       document: summarizeLibraryDocumentForTool(found.document),
       ...(found.revision ? { revision: found.revision } : {}),
       isText: true,
@@ -1323,7 +1375,7 @@ export async function executeWorkspaceLibraryTool(
       throw new Error("Tool argument 'content' must be a string.");
     }
 
-    const normalizedPath = assertWorkspaceLibraryWriteAccess(ctx.role, rawPath, {
+    const normalizedPath = assertFactoryLibraryWriteAccess(ctx.role, rawPath, {
       runId: ctx.runId,
       allowedWritePaths: ctx.allowedWritePaths,
     });
@@ -1366,8 +1418,8 @@ export async function executeWorkspaceLibraryTool(
         ? args.summary.trim()
         : undefined;
 
-    const written = await ctx.workspaceLibrary.writeDocument({
-      workspaceId: ctx.workspaceId,
+    const written = await library.writeDocument({
+      factoryId: ctx.factoryId,
       path: normalizedPath,
       content: payload,
       ...(contentType ? { contentType } : {}),
@@ -1382,14 +1434,14 @@ export async function executeWorkspaceLibraryTool(
     ctx.onProjectDocumentUpdated?.(written.document, written.created ? "created" : "updated");
 
     return {
-      workspaceId: ctx.workspaceId,
+      factoryId: ctx.factoryId,
       document: summarizeLibraryDocumentForTool(written.document),
       revision: written.revision,
       created: written.created,
     };
   }
 
-  throw new Error(`Unknown Workspace Library tool '${toolName}'.`);
+  throw new Error(`Unknown Factory Library tool '${toolName}'.`);
 }
 
 export async function executeCoordinatorTool(
@@ -1398,6 +1450,7 @@ export async function executeCoordinatorTool(
   args: Record<string, unknown>,
 ): Promise<unknown> {
   const redactor = ctx.secretRedactor ?? new SecretRedactor();
+  const onTaskUpdated = ctx.onTaskUpdated ?? ctx.onProjectTaskUpdated;
 
   if (toolName === "spawn_worker_run") {
     const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
@@ -1408,19 +1461,12 @@ export async function executeCoordinatorTool(
     await assertUnderActiveChildrenCap(ctx);
     await assertUnderWorkspaceDailySpendCap(ctx);
 
-    const projectTaskRef =
-      typeof args.projectTaskId === "string" && args.projectTaskId.trim()
-        ? args.projectTaskId.trim()
-        : typeof args.taskKey === "string" && args.taskKey.trim()
-          ? args.taskKey.trim()
-          : undefined;
-    let linkedProjectTask: ProjectTaskRecord | null = null;
-    if (projectTaskRef) {
-      linkedProjectTask = await ctx.stateStore.getProjectTask(ctx.workspace.id, projectTaskRef);
-      if (!linkedProjectTask) {
-        throw new Error(
-          `Project task '${projectTaskRef}' not found in workspace '${ctx.workspace.id}'.`,
-        );
+    const taskRef = parseTaskRefArg(args);
+    let linkedTask: TaskRecord | null = null;
+    if (taskRef) {
+      linkedTask = await ctx.stateStore.getTask(ctx.workspace.id, taskRef);
+      if (!linkedTask) {
+        throw new Error(`Task '${taskRef}' not found in factory '${ctx.workspace.id}'.`);
       }
     }
 
@@ -1442,37 +1488,36 @@ export async function executeCoordinatorTool(
       ...(typeof args.harness === "string" && args.harness.trim() ? { harness: args.harness.trim() } : {}),
       ...(typeof args.model === "string" && args.model.trim() ? { model: args.model.trim() } : {}),
       ...(repo ? { repo } : {}),
-      workspaceId: ctx.workspace.id,
-      ...(linkedProjectTask ? { projectTaskId: linkedProjectTask.id } : {}),
+      factoryId: ctx.workspace.id,
+      ...(linkedTask ? { taskId: linkedTask.id } : {}),
       ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
       parentRunId: undefined,
       triggerSource: "coordinator",
       author: "manager",
       ...(ctx.factory ? { factory: ctx.factory } : {}),
-      ...(ctx.workspace.factorySource ? { factorySource: ctx.workspace.factorySource } : {}),
+      ...(ctx.workspace.definitionSource ? { definitionSource: ctx.workspace.definitionSource } : {}),
     });
 
-    if (linkedProjectTask) {
-      linkedProjectTask =
-        (await linkRunToProjectTask(
+    if (linkedTask) {
+      linkedTask =
+        (await linkRunToTask(
           ctx.stateStore,
           ctx.workspace.id,
-          linkedProjectTask.id,
+          linkedTask.id,
           created.run.id,
-          ctx.onProjectTaskUpdated,
-        )) ?? linkedProjectTask;
+          onTaskUpdated,
+        )) ?? linkedTask;
     }
 
+    const boardTask = linkedTask ? summarizeProjectTaskForTool(linkedTask, redactor) : undefined;
     return {
       run: summarizeRunForCoordinator(created.run, redactor),
-      ...(linkedProjectTask
-        ? { projectTask: summarizeProjectTaskForTool(linkedProjectTask, redactor) }
-        : {}),
+      ...(boardTask ? { task: boardTask, projectTask: boardTask } : {}),
       ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
     };
   }
 
-  if (toolName === "start_blueprint_task") {
+  if (toolName === "start_blueprint_run") {
     const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
     if (!prompt) throw new Error("Tool argument 'prompt' is required.");
     if (!ctx.factory?.blueprint) {
@@ -1483,19 +1528,12 @@ export async function executeCoordinatorTool(
     await assertUnderActiveChildrenCap(ctx);
     await assertUnderWorkspaceDailySpendCap(ctx);
 
-    const projectTaskRef =
-      typeof args.projectTaskId === "string" && args.projectTaskId.trim()
-        ? args.projectTaskId.trim()
-        : typeof args.taskKey === "string" && args.taskKey.trim()
-          ? args.taskKey.trim()
-          : undefined;
-    let linkedProjectTask: ProjectTaskRecord | null = null;
-    if (projectTaskRef) {
-      linkedProjectTask = await ctx.stateStore.getProjectTask(ctx.workspace.id, projectTaskRef);
-      if (!linkedProjectTask) {
-        throw new Error(
-          `Project task '${projectTaskRef}' not found in workspace '${ctx.workspace.id}'.`,
-        );
+    const taskRef = parseTaskRefArg(args);
+    let linkedTask: TaskRecord | null = null;
+    if (taskRef) {
+      linkedTask = await ctx.stateStore.getTask(ctx.workspace.id, taskRef);
+      if (!linkedTask) {
+        throw new Error(`Task '${taskRef}' not found in factory '${ctx.workspace.id}'.`);
       }
     }
 
@@ -1510,26 +1548,26 @@ export async function executeCoordinatorTool(
 
     const task = await ctx.orchestrator.startTask(ctx.factory, {
       prompt,
-      workspaceId: ctx.workspace.id,
-      ...(linkedProjectTask ? { projectTaskId: linkedProjectTask.id } : {}),
+      factoryId: ctx.workspace.id,
+      ...(linkedTask ? { taskId: linkedTask.id } : {}),
       ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
       triggerSource: "coordinator",
       ...(typeof args.startStage === "string" && args.startStage.trim()
         ? { startStage: args.startStage.trim() }
         : {}),
       ...(repo ? { repo } : {}),
-      ...(ctx.workspace.factorySource ? { factorySource: ctx.workspace.factorySource } : {}),
+      ...(ctx.workspace.definitionSource ? { definitionSource: ctx.workspace.definitionSource } : {}),
     });
 
-    if (linkedProjectTask) {
-      linkedProjectTask =
-        (await linkBlueprintTaskToProjectTask(
+    if (linkedTask) {
+      linkedTask =
+        (await linkRunToTask(
           ctx.stateStore,
           ctx.workspace.id,
-          linkedProjectTask.id,
+          linkedTask.id,
           task.id,
-          ctx.onProjectTaskUpdated,
-        )) ?? linkedProjectTask;
+          onTaskUpdated,
+        )) ?? linkedTask;
     }
 
     if (ctx.onTaskStarted) {
@@ -1538,11 +1576,12 @@ export async function executeCoordinatorTool(
       void ctx.orchestrator.runUntilBlocked(task.id).catch(() => {});
     }
 
+    const runSummary = summarizeTaskForCoordinator(task, redactor);
+    const boardTask = linkedTask ? summarizeProjectTaskForTool(linkedTask, redactor) : undefined;
     return {
-      task: summarizeTaskForCoordinator(task, redactor),
-      ...(linkedProjectTask
-        ? { projectTask: summarizeProjectTaskForTool(linkedProjectTask, redactor) }
-        : {}),
+      run: runSummary,
+      blueprintRun: runSummary,
+      ...(boardTask ? { task: boardTask, projectTask: boardTask } : { task: runSummary }),
       ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
     };
   }
@@ -1584,54 +1623,64 @@ export async function executeCoordinatorTool(
     };
   }
 
-  if (toolName === "stop_blueprint_task") {
-    const taskId = typeof args.taskId === "string" ? args.taskId.trim() : "";
-    if (!taskId) throw new Error("Tool argument 'taskId' is required.");
+  if (toolName === "stop_blueprint_run") {
+    const blueprintRunId =
+      typeof args.blueprintRunId === "string" && args.blueprintRunId.trim()
+        ? args.blueprintRunId.trim()
+        : typeof args.runId === "string" && args.runId.trim()
+          ? args.runId.trim()
+          : "";
+    if (!blueprintRunId) throw new Error("Tool argument 'blueprintRunId' is required.");
 
-    await assertWorkspaceTask(ctx, taskId);
-    const updated = await ctx.orchestrator.stopTask(taskId);
+    await assertWorkspaceTask(ctx, blueprintRunId);
+    const updated = await ctx.orchestrator.stopBlueprintRun(blueprintRunId);
+    const runSummary = summarizeTaskForCoordinator(updated, redactor);
     return {
-      task: summarizeTaskForCoordinator(updated, redactor),
+      run: runSummary,
+      blueprintRun: runSummary,
+      task: runSummary,
     };
   }
 
-  if (toolName === "list_workspace_runs") {
+  if (toolName === "list_factory_runs") {
     const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit)
       ? Math.floor(args.limit)
       : DEFAULT_LIST_LIMIT;
     const limit = Math.max(1, Math.min(rawLimit, MAX_LIST_LIMIT));
     const status = parseStatusFilter(args.status);
 
-    const [runs, tasks, allOpenGates] = await Promise.all([
+    const [runs, blueprintRuns, allOpenGates] = await Promise.all([
       ctx.stateStore.listRuns({
-        workspaceId: ctx.workspace.id,
+        factoryId: ctx.workspace.id,
         ...(status ? { status } : {}),
         limit,
       }),
-      ctx.stateStore.listTasksForWorkspace(ctx.workspace.id, limit),
+      ctx.stateStore.listBlueprintRunsForFactory(ctx.workspace.id, limit),
       ctx.stateStore.listOpenGates(),
     ]);
 
-    const taskIds = new Set(tasks.map((t) => t.id));
-    const runIds = new Set(runs.map((r) => r.id));
-    const openGates = allOpenGates.filter((g) => taskIds.has(g.taskId) || runIds.has(g.runId));
+    const blueprintIds = new Set(blueprintRuns.map((run) => run.id));
+    const runIds = new Set(runs.map((run) => run.id));
+    const openGates = allOpenGates.filter(
+      (gate) => blueprintIds.has(gate.blueprintRunId) || runIds.has(gate.runId),
+    );
 
     return {
-      workspaceId: ctx.workspace.id,
-      runs: runs.map((r) => summarizeRunForCoordinator(r, redactor)),
-      tasks: tasks.map((t) => summarizeTaskForCoordinator(t, redactor)),
-      openGates: openGates.map((g) => summarizeGateForCoordinator(g, redactor)),
+      factoryId: ctx.workspace.id,
+      runs: runs.map((run) => summarizeRunForCoordinator(run, redactor)),
+      blueprintRuns: blueprintRuns.map((run) => summarizeTaskForCoordinator(run, redactor)),
+      openGates: openGates.map((gate) => summarizeGateForCoordinator(gate, redactor)),
     };
   }
 
   if (toolName === "get_worker_status") {
     const runId = typeof args.runId === "string" ? args.runId.trim() : "";
-    const taskId = typeof args.taskId === "string" ? args.taskId.trim() : "";
-    if (!runId && !taskId) {
-      throw new Error("At least one of tool arguments 'runId' or 'taskId' is required.");
+    const blueprintRunId = typeof args.blueprintRunId === "string" ? args.blueprintRunId.trim() : "";
+    if (!runId && !blueprintRunId) {
+      throw new Error("At least one of tool arguments 'runId' or 'blueprintRunId' is required.");
     }
 
-    const result: Record<string, unknown> = { workspaceId: ctx.workspace.id };
+    const result: Record<string, unknown> = { factoryId: ctx.workspace.id };
 
     if (runId) {
       const run = await assertWorkspaceRun(ctx, runId, { allowTaskStageRun: true });
@@ -1640,21 +1689,23 @@ export async function executeCoordinatorTool(
         ctx.stateStore.listOpenGates(),
       ]);
       const openGates = allOpenGates.filter(
-        (g) => g.runId === run.id || (run.taskId !== undefined && g.taskId === run.taskId),
+        (g) => g.runId === run.id || (run.blueprintRunId !== undefined && g.blueprintRunId === run.blueprintRunId),
       );
       result.run = summarizeRunForCoordinator(run, redactor);
       result.diffStats = diff?.stats ?? null;
       result.openGates = openGates.map((g) => summarizeGateForCoordinator(g, redactor));
     }
 
-    if (taskId) {
-      const task = await assertWorkspaceTask(ctx, taskId);
+    if (blueprintRunId) {
+      const task = await assertWorkspaceTask(ctx, blueprintRunId);
       const [taskRuns, gates] = await Promise.all([
-        ctx.stateStore.listRunsForTask(task.id),
-        ctx.stateStore.listGatesForTask(task.id),
+        ctx.stateStore.listRunsForBlueprintRun(task.id),
+        ctx.stateStore.listGatesForBlueprintRun(task.id),
       ]);
       const openGates = gates.filter((g) => g.status === "open");
-      result.task = summarizeTaskForCoordinator(task, redactor);
+      const blueprintSummary = summarizeTaskForCoordinator(task, redactor);
+      result.task = blueprintSummary;
+      result.blueprintRun = blueprintSummary;
       result.taskRuns = taskRuns.map((r) => summarizeRunForCoordinator(r, redactor));
       result.openGates = openGates.map((g) => summarizeGateForCoordinator(g, redactor));
     }
@@ -1668,14 +1719,14 @@ export async function executeCoordinatorTool(
       : DEFAULT_LIST_LIMIT;
     const limit = Math.max(1, Math.min(rawLimit, MAX_LIST_LIMIT));
     const [runs, tasks, allOpenGates] = await Promise.all([
-      ctx.stateStore.listRuns({ workspaceId: ctx.workspace.id, limit: Math.max(limit, 50) }),
-      ctx.stateStore.listTasksForWorkspace(ctx.workspace.id, 200),
+      ctx.stateStore.listRuns({ factoryId: ctx.workspace.id, limit: Math.max(limit, 50) }),
+      ctx.stateStore.listBlueprintRunsForFactory(ctx.workspace.id, 200),
       ctx.stateStore.listOpenGates(),
     ]);
     const taskIds = new Set(tasks.map((task) => task.id));
     const runIds = new Set(runs.map((run) => run.id));
     const workspaceOpenGates = allOpenGates.filter(
-      (gate) => taskIds.has(gate.taskId) || runIds.has(gate.runId),
+      (gate) => taskIds.has(gate.blueprintRunId) || runIds.has(gate.runId),
     );
     const countByStatus = (items: Array<{ status: string }>) => {
       const counts: Record<string, number> = {};
@@ -1693,8 +1744,8 @@ export async function executeCoordinatorTool(
         id: ctx.workspace.id,
         name: redactor.redactString(ctx.workspace.name),
         status: ctx.workspace.status,
-        factoryChoice: ctx.workspace.factoryChoice,
-        factoryName: ctx.workspace.factoryName ?? null,
+        definitionMode: ctx.workspace.definitionMode,
+        definitionName: ctx.workspace.definitionName ?? null,
         repos: ctx.workspace.repos.map((repo) => redactor.redactString(`${repo.owner ?? ""}/${repo.name ?? ""}`)),
       },
       factory: factory
@@ -1749,26 +1800,23 @@ export async function executeCoordinatorTool(
         ? redactor.redactString(args.notes.trim())
         : undefined;
     const tags = args.tags !== undefined ? parseStringArrayArg(args.tags, "tags") : undefined;
-    const linkedRunIds =
-      args.linkedRunIds !== undefined ? parseStringArrayArg(args.linkedRunIds, "linkedRunIds") : undefined;
-    const linkedTaskIds =
-      args.linkedTaskIds !== undefined ? parseStringArrayArg(args.linkedTaskIds, "linkedTaskIds") : undefined;
+    const linkedRunIds = parseLinkedRunIdsArg(args);
     const prRefs = args.prRefs !== undefined ? parsePrRefsArg(args.prRefs) : undefined;
 
     let parentTaskId: string | undefined;
     if (typeof args.parentTaskId === "string" && args.parentTaskId.trim()) {
-      const parent = await ctx.stateStore.getProjectTask(ctx.workspace.id, args.parentTaskId.trim());
+      const parent = await ctx.stateStore.getTask(ctx.workspace.id, args.parentTaskId.trim());
       if (!parent) {
         throw new Error(
-          `Parent task '${args.parentTaskId.trim()}' not found in workspace '${ctx.workspace.id}'.`,
+          `Parent task '${args.parentTaskId.trim()}' not found in factory '${ctx.workspace.id}'.`,
         );
       }
       parentTaskId = parent.id;
     }
 
     const now = new Date().toISOString();
-    const created = await ctx.stateStore.createProjectTask({
-      workspaceId: ctx.workspace.id,
+    const created = await ctx.stateStore.createTask({
+      factoryId: ctx.workspace.id,
       ...(parentTaskId ? { parentTaskId } : {}),
       title,
       ...(description !== undefined ? { description } : {}),
@@ -1777,12 +1825,11 @@ export async function executeCoordinatorTool(
       ...(tags ? { tags } : {}),
       ...(notes !== undefined ? { notes } : {}),
       ...(linkedRunIds ? { linkedRunIds } : {}),
-      ...(linkedTaskIds ? { linkedTaskIds } : {}),
       ...(prRefs ? { prRefs } : {}),
       createdAt: now,
       updatedAt: now,
     });
-    ctx.onProjectTaskUpdated?.(created, "created");
+    onTaskUpdated?.(created, "created");
 
     return {
       task: summarizeProjectTaskForTool(created, redactor),
@@ -1791,21 +1838,19 @@ export async function executeCoordinatorTool(
 
   if (toolName === "update_task") {
     const taskIdOrKey =
-      typeof args.taskId === "string" && args.taskId.trim()
-        ? args.taskId.trim()
-        : typeof args.taskKey === "string" && args.taskKey.trim()
-          ? args.taskKey.trim()
-          : "";
+      [args.taskId, args.taskKey, args.projectTaskId, args.blueprintRunId].find(
+        (value): value is string => typeof value === "string" && value.trim().length > 0,
+      )?.trim() ?? "";
     if (!taskIdOrKey) {
       throw new Error("Tool argument 'taskId' (or 'taskKey') is required.");
     }
 
-    const existing = await ctx.stateStore.getProjectTask(ctx.workspace.id, taskIdOrKey);
+    const existing = await ctx.stateStore.getTask(ctx.workspace.id, taskIdOrKey);
     if (!existing) {
-      throw new Error(`Project task '${taskIdOrKey}' not found in workspace '${ctx.workspace.id}'.`);
+      throw new Error(`Task '${taskIdOrKey}' not found in factory '${ctx.workspace.id}'.`);
     }
 
-    const patch: Parameters<StateStore["updateProjectTask"]>[2] = {
+    const patch: Parameters<StateStore["updateTask"]>[2] = {
       updatedAt: new Date().toISOString(),
     };
     if (args.title !== undefined) {
@@ -1833,14 +1878,14 @@ export async function executeCoordinatorTool(
       if (args.parentTaskId === null || args.parentTaskId === "") {
         patch.parentTaskId = null;
       } else if (typeof args.parentTaskId === "string") {
-        const parent = await ctx.stateStore.getProjectTask(ctx.workspace.id, args.parentTaskId.trim());
+        const parent = await ctx.stateStore.getTask(ctx.workspace.id, args.parentTaskId.trim());
         if (!parent) {
           throw new Error(
-            `Parent task '${args.parentTaskId.trim()}' not found in workspace '${ctx.workspace.id}'.`,
+            `Parent task '${args.parentTaskId.trim()}' not found in factory '${ctx.workspace.id}'.`,
           );
         }
         if (parent.id === existing.id) {
-          throw new Error("A project task cannot be its own parent.");
+          throw new Error("A Task cannot be its own parent.");
         }
         patch.parentTaskId = parent.id;
       } else {
@@ -1859,11 +1904,9 @@ export async function executeCoordinatorTool(
         throw new Error("Tool argument 'notes' must be a string or null.");
       }
     }
-    if (args.linkedRunIds !== undefined) {
-      patch.linkedRunIds = parseStringArrayArg(args.linkedRunIds, "linkedRunIds");
-    }
-    if (args.linkedTaskIds !== undefined) {
-      patch.linkedTaskIds = parseStringArrayArg(args.linkedTaskIds, "linkedTaskIds");
+    const linkedRunIds = parseLinkedRunIdsArg(args, existing.linkedRunIds);
+    if (linkedRunIds !== undefined) {
+      patch.linkedRunIds = linkedRunIds;
     }
     if (args.prRefs !== undefined) {
       patch.prRefs = parsePrRefsArg(args.prRefs);
@@ -1881,16 +1924,16 @@ export async function executeCoordinatorTool(
       expectedVersion = args.expectedVersion;
     }
 
-    const updated = await ctx.stateStore.updateProjectTask(
+    const updated = await ctx.stateStore.updateTask(
       ctx.workspace.id,
       existing.id,
       patch,
       expectedVersion,
     );
     if (!updated) {
-      throw new Error(`Project task '${taskIdOrKey}' not found in workspace '${ctx.workspace.id}'.`);
+      throw new Error(`Task '${taskIdOrKey}' not found in factory '${ctx.workspace.id}'.`);
     }
-    ctx.onProjectTaskUpdated?.(updated, "updated");
+    onTaskUpdated?.(updated, "updated");
 
     return {
       task: summarizeProjectTaskForTool(updated, redactor),
@@ -1903,7 +1946,7 @@ export async function executeCoordinatorTool(
     if (args.parentTaskId === null || args.parentTaskId === "root") {
       parentTaskId = null;
     } else if (typeof args.parentTaskId === "string" && args.parentTaskId.trim()) {
-      const parent = await ctx.stateStore.getProjectTask(ctx.workspace.id, args.parentTaskId.trim());
+      const parent = await ctx.stateStore.getTask(ctx.workspace.id, args.parentTaskId.trim());
       parentTaskId = parent ? parent.id : args.parentTaskId.trim();
     }
     const tag = typeof args.tag === "string" && args.tag.trim() ? args.tag.trim() : undefined;
@@ -1911,7 +1954,7 @@ export async function executeCoordinatorTool(
       typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.floor(args.limit) : 50;
     const limit = Math.max(1, Math.min(rawLimit, 200));
 
-    const tasks = await ctx.stateStore.listProjectTasks(ctx.workspace.id, {
+    const tasks = await ctx.stateStore.listTasks(ctx.workspace.id, {
       ...(status !== undefined ? { status } : {}),
       ...(parentTaskId !== undefined ? { parentTaskId } : {}),
       ...(tag !== undefined ? { tag } : {}),
@@ -1919,7 +1962,7 @@ export async function executeCoordinatorTool(
     });
 
     return {
-      workspaceId: ctx.workspace.id,
+      factoryId: ctx.workspace.id,
       tasks: tasks.map((t) => summarizeProjectTaskForTool(t, redactor)),
     };
   }
@@ -1928,7 +1971,7 @@ export async function executeCoordinatorTool(
     const questions = normalizeUserQuestions(args);
     const record: UserQuestionRecord = {
       id: `uq-${randomUUID()}`,
-      workspaceId: ctx.workspace.id,
+      factoryId: ctx.workspace.id,
       questions,
       status: "open",
       createdAt: new Date().toISOString(),
@@ -1943,12 +1986,12 @@ export async function executeCoordinatorTool(
   }
 
   if (WORKSPACE_LIBRARY_TOOL_NAMES.has(toolName)) {
-    const workspaceLibrary = ctx.workspaceLibrary ?? ctx.runEngine.getWorkspaceLibrary();
-    return executeWorkspaceLibraryTool(
+    const factoryLibrary = ctx.factoryLibrary ?? ctx.workspaceLibrary ?? ctx.runEngine.getFactoryLibrary();
+    return executeFactoryLibraryTool(
       {
-        workspaceId: ctx.workspace.id,
+        factoryId: ctx.workspace.id,
         role: "coordinator",
-        workspaceLibrary,
+        factoryLibrary,
         runId: ctx.authorRunId,
         secretRedactor: redactor,
         onProjectDocumentUpdated: ctx.onProjectDocumentUpdated,
@@ -1982,7 +2025,7 @@ async function waitForCoordinatorUserQuestion(
         questionId: current.id,
         status: "pending",
         timedOut: true,
-        note: "The user has not answered yet. They can answer from the question card in this workspace; mention the open question in your reply.",
+        note: "The user has not answered yet. They can answer from the question card in this factory; mention the open question in your reply.",
       };
     }
     await Bun.sleep(interval);

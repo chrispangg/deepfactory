@@ -21,6 +21,9 @@ import migration0018 from "../drizzle/0018_workspace_tasks_and_library_pg.sql" w
 import migration0019 from "../drizzle/0019_task_sessions_foreman_pg.sql" with { type: "text" };
 import migration0020 from "../drizzle/0020_user_questions_pg.sql" with { type: "text" };
 import migration0021 from "../drizzle/0021_better_auth_pg.sql" with { type: "text" };
+import migration0022 from "../drizzle/0022_factory_vocabulary_pg.sql" with { type: "text" };
+import migration0023 from "../drizzle/0023_unify_task_linked_runs_pg.sql" with { type: "text" };
+import migration0024 from "../drizzle/0024_idempotency_keys_pg.sql" with { type: "text" };
 import { PgStateStore, type PgQueryExecutor, type PgQueryResult, type PgStateStoreOptions } from "./pg-store.ts";
 
 // Imported, not read from disk, so they are also there when the CLI is built as one file.
@@ -46,6 +49,9 @@ const MIGRATIONS = [
   migration0019,
   migration0020,
   migration0021,
+  migration0022,
+  migration0023,
+  migration0024,
 ];
 
 export function splitSqlStatements(sqlText: string): string[] {
@@ -57,10 +63,58 @@ export function splitSqlStatements(sqlText: string): string[] {
     })
     .join("\n");
 
-  return withoutComments
-    .split(";")
-    .map((stmt) => stmt.trim())
-    .filter((stmt) => stmt.length > 0);
+  const statements: string[] = [];
+  let current = "";
+  let singleQuoted = false;
+  let dollarTag: string | null = null;
+  for (let i = 0; i < withoutComments.length; i++) {
+    const ch = withoutComments[i]!;
+    if (dollarTag !== null) {
+      current += ch;
+      if (withoutComments.startsWith(dollarTag, i)) {
+        current += dollarTag.slice(1);
+        i += dollarTag.length - 1;
+        dollarTag = null;
+      }
+      continue;
+    }
+    if (singleQuoted) {
+      current += ch;
+      if (ch === "'") {
+        if (withoutComments[i + 1] === "'") {
+          current += "'";
+          i++;
+        } else {
+          singleQuoted = false;
+        }
+      }
+      continue;
+    }
+    if (ch === "'") {
+      singleQuoted = true;
+      current += ch;
+      continue;
+    }
+    if (ch === "$") {
+      const match = /^\$[A-Za-z_0-9]*\$/.exec(withoutComments.slice(i));
+      if (match) {
+        dollarTag = match[0];
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        continue;
+      }
+    }
+    if (ch === ";") {
+      const stmt = current.trim();
+      if (stmt.length > 0) statements.push(stmt);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  const tail = current.trim();
+  if (tail.length > 0) statements.push(tail);
+  return statements;
 }
 
 export function loadPgMigrationStatements(): string[] {

@@ -425,7 +425,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     const labels = [
       "--label",
       "specfoundry.managed=true",
-      ...(req.taskId ? ["--label", `specfoundry.task=${req.taskId}`] : []),
+      ...(req.blueprintRunId ? ["--label", `specfoundry.task=${req.blueprintRunId}`] : []),
       "--label",
       `specfoundry.run=${req.runId}`,
     ];
@@ -521,7 +521,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     return {
       sandboxId: state.containerId,
       providerId: this.id,
-      taskId: req.taskId,
+      blueprintRunId: req.blueprintRunId,
       runId: req.runId,
       workspaceDir: this.workspaceDir,
       ...(size.warning ? { warnings: [size.warning] } : {}),

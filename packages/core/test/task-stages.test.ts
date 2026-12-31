@@ -8,7 +8,7 @@ function runs(...visits: Array<string | [stage: string, status: RunRecord["statu
     const [stageName, status] = typeof visit === "string" ? [visit, "succeeded" as const] : visit;
     return {
       id: `r${index}`,
-      taskId: "t1",
+      blueprintRunId: "t1",
       scopePath: stageName === "plan" ? [] : ["build"],
       stageName,
       workerName: "implementer",

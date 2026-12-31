@@ -139,7 +139,7 @@ export class ScorerEngine {
     for (const scorer of scorers) {
       await this.evaluateAndPersist(result, scorer, prompt, events, {
         requestedFor: { run },
-        ...(run.taskId ? { taskId: run.taskId } : {}),
+        ...(run.blueprintRunId ? { blueprintRunId: run.blueprintRunId } : {}),
         runId: run.id,
         ...(run.stageName ? { stageName: run.stageName } : {}),
         scopeLabel: `run ${run.id} (${run.workerName})`,
@@ -148,12 +148,12 @@ export class ScorerEngine {
     return result;
   }
 
-  async scoreCompletedTask(factory: CompiledFactory, taskId: string): Promise<ScoringResult> {
-    const task = await this.stateStore.getTask(taskId);
+  async scoreCompletedTask(factory: CompiledFactory, blueprintRunId: string): Promise<ScoringResult> {
+    const task = await this.stateStore.getBlueprintRun(blueprintRunId);
     const result: ScoringResult = { scores: [], missingScores: [] };
     if (!task) return result;
 
-    const runs = await this.stateStore.listRunsForTask(taskId);
+    const runs = await this.stateStore.listRunsForBlueprintRun(blueprintRunId);
 
     for (const scorer of Object.values(factory.scorers)) {
       if (scorer.samplingRate <= 0) continue;
@@ -162,21 +162,21 @@ export class ScorerEngine {
       }
 
       if (scorer.target.kind === "task") {
-        const events = await this.stateStore.listEvents({ taskId });
+        const events = await this.stateStore.listEvents({ blueprintRunId });
         await this.evaluateAndPersist(result, scorer, task.prompt, events, {
           requestedFor: { task },
-          taskId,
-          scopeLabel: `task ${taskId}`,
+          blueprintRunId,
+          scopeLabel: `task ${blueprintRunId}`,
         });
       } else if (scorer.target.kind === "stages") {
         const matchingRuns = runs.filter(
           (r) => r.stageName && scorer.target.kind === "stages" && scorer.target.stages.includes(r.stageName),
         );
         for (const run of matchingRuns) {
-          const events = await this.stateStore.listEvents({ taskId, runId: run.id });
+          const events = await this.stateStore.listEvents({ blueprintRunId, runId: run.id });
           await this.evaluateAndPersist(result, scorer, task.prompt, events, {
             requestedFor: { task },
-            taskId,
+            blueprintRunId,
             runId: run.id,
             stageName: run.stageName,
             scopeLabel: `stage '${run.stageName}' (run ${run.id})`,
@@ -187,10 +187,10 @@ export class ScorerEngine {
           (r) => scorer.target.kind === "workers" && scorer.target.workers.includes(r.workerName),
         );
         for (const run of matchingRuns) {
-          const events = await this.stateStore.listEvents({ taskId, runId: run.id });
+          const events = await this.stateStore.listEvents({ blueprintRunId, runId: run.id });
           await this.evaluateAndPersist(result, scorer, task.prompt, events, {
             requestedFor: { task },
-            taskId,
+            blueprintRunId,
             runId: run.id,
             stageName: run.stageName,
             scopeLabel: `worker '${run.workerName}' (run ${run.id})`,
@@ -207,7 +207,7 @@ export class ScorerEngine {
     scorer: ResolvedScorer,
     taskPrompt: string,
     events: EventRecord[],
-    meta: { requestedFor: RequestedFor; taskId?: string; runId?: string; stageName?: string; scopeLabel: string },
+    meta: { requestedFor: RequestedFor; blueprintRunId?: string; runId?: string; stageName?: string; scopeLabel: string },
   ): Promise<void> {
     const transcript = renderTranscript(events);
     const verdict = await this.judge.grade({
@@ -219,7 +219,7 @@ export class ScorerEngine {
     });
 
     const target = {
-      ...(meta.taskId ? { taskId: meta.taskId } : {}),
+      ...(meta.blueprintRunId ? { blueprintRunId: meta.blueprintRunId } : {}),
       ...(meta.runId ? { runId: meta.runId } : {}),
       ...(meta.stageName ? { stageName: meta.stageName } : {}),
       scorerName: scorer.name,

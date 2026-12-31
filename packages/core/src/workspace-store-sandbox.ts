@@ -2,22 +2,22 @@ import { posix } from "node:path";
 import { createHash } from "node:crypto";
 import {
   resolveInSandbox,
-  type ProjectDocumentRecord,
+  type LibraryDocumentRecord,
   type SandboxHandle,
   type SandboxProvider,
-  type WorkspaceRecord,
+  type FactoryRecord,
 } from "@deepagentsdk/factory-protocol";
 import { SecretRedactor } from "./auth-guardrails.ts";
 import {
   DEFAULT_MAX_DOCUMENT_BYTES,
   isTextContentType,
-  normalizeWorkspaceLibraryPath,
-  type WorkspaceLibrary,
+  normalizeFactoryLibraryPath,
+  type FactoryLibrary,
 } from "./workspace-library.ts";
 import { execInSandbox } from "./workspace-snapshot.ts";
 
-/** Portable sandbox path outside the git checkout where Workspace Library docs are materialized. */
-export const SANDBOX_WORKSPACE_STORE_DIR = "/deepfactory/store";
+/** Portable sandbox path outside the git checkout where Factory Library docs are materialized. */
+export const SANDBOX_FACTORY_STORE_DIR = "/deepfactory/store";
 
 /** Hidden anchor file created via putFiles so the writable media drop dir exists in every sandbox provider. */
 export const SANDBOX_MEDIA_DIR_MARKER = ".deepfactory-media-dir";
@@ -33,16 +33,16 @@ export const DEFAULT_MEDIA_HARVEST_MAX_TOTAL_BYTES = 25 * 1024 * 1024; // 25 MiB
 
 /** Returns the portable sandbox directory where a worker run writes binary/media outputs for harvest. */
 export function buildSandboxMediaDir(runId: string, rootDir?: string): string {
-  const logical = posix.join(SANDBOX_WORKSPACE_STORE_DIR, "media", runId);
+  const logical = posix.join(SANDBOX_FACTORY_STORE_DIR, "media", runId);
   return resolveInSandbox(rootDir, logical);
 }
 
 /** Returns the resolved sandbox store root (`/deepfactory/store` in containers, `${rootDir}/deepfactory/store` locally). */
 export function resolveSandboxStoreDir(rootDir?: string): string {
-  return resolveInSandbox(rootDir, SANDBOX_WORKSPACE_STORE_DIR);
+  return resolveInSandbox(rootDir, SANDBOX_FACTORY_STORE_DIR);
 }
 
-function isMaterializableReadOnlyDoc(doc: ProjectDocumentRecord): boolean {
+function isMaterializableReadOnlyDoc(doc: LibraryDocumentRecord): boolean {
   if (!isTextContentType(doc.contentType)) return false;
   return (
     doc.path === "MEMORY.md" ||
@@ -60,11 +60,13 @@ function materializationPriority(path: string): number {
   return 4;
 }
 
-export interface MaterializeWorkspaceStoreOptions {
+export interface MaterializeFactoryStoreOptions {
   sandbox: SandboxProvider;
   handle: SandboxHandle;
-  workspaceLibrary: WorkspaceLibrary;
-  workspaceId: string;
+  factoryLibrary?: FactoryLibrary;
+  /** Deprecated alias for `factoryLibrary`. */
+  workspaceLibrary?: FactoryLibrary;
+  factoryId: string;
   runId: string;
   redactor?: SecretRedactor;
   maxFiles?: number;
@@ -73,7 +75,7 @@ export interface MaterializeWorkspaceStoreOptions {
   signal?: AbortSignal;
 }
 
-export interface MaterializeWorkspaceStoreResult {
+export interface MaterializeFactoryStoreResult {
   storeDir: string;
   mediaDir: string;
   materializedPaths: string[];
@@ -83,16 +85,18 @@ export interface MaterializeWorkspaceStoreResult {
 
 /**
  * Materializes small text documents (`MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`) from
- * `WorkspaceLibrary` into `/deepfactory/store/` (outside the git checkout so `git status` stays
+ * `FactoryLibrary` into `/deepfactory/store/` (outside the git checkout so `git status` stays
  * clean) using strictly `SandboxProvider.putFiles()` with zero host bind mounts.
  *
  * Also creates a writable `/deepfactory/store/media/<runId>/` drop folder and marks materialized
  * read-only files `a-w` (best-effort) while keeping directories writable for clean sandbox release.
  */
-export async function materializeWorkspaceStoreInSandbox(
-  options: MaterializeWorkspaceStoreOptions,
-): Promise<MaterializeWorkspaceStoreResult> {
-  const { sandbox, handle, workspaceLibrary, workspaceId, runId, signal } = options;
+export async function materializeFactoryStoreInSandbox(
+  options: MaterializeFactoryStoreOptions,
+): Promise<MaterializeFactoryStoreResult> {
+  const factoryLibrary = options.factoryLibrary ?? options.workspaceLibrary;
+  if (!factoryLibrary) throw new Error("FactoryLibrary is required.");
+  const { sandbox, handle, factoryId, runId, signal } = options;
   const redactor = options.redactor ?? new SecretRedactor();
   const maxFiles = Math.max(1, options.maxFiles ?? DEFAULT_STORE_MATERIALIZE_MAX_FILES);
   const maxFileBytes = Math.max(1024, options.maxFileBytes ?? DEFAULT_STORE_MATERIALIZE_MAX_FILE_BYTES);
@@ -101,7 +105,7 @@ export async function materializeWorkspaceStoreInSandbox(
   const storeDir = resolveSandboxStoreDir(handle.rootDir);
   const mediaDir = buildSandboxMediaDir(runId, handle.rootDir);
 
-  const allDocs = await workspaceLibrary.listDocuments(workspaceId, { limit: 200 });
+  const allDocs = await factoryLibrary.listDocuments(factoryId, { limit: 200 });
   const candidates = allDocs
     .filter(isMaterializableReadOnlyDoc)
     .sort((a, b) => {
@@ -124,7 +128,7 @@ export async function materializeWorkspaceStoreInSandbox(
       continue;
     }
     try {
-      const read = await workspaceLibrary.readDocument(workspaceId, { id: doc.id });
+      const read = await factoryLibrary.readDocument(factoryId, { id: doc.id });
       if (!read || !read.isText) {
         skippedPaths.push(doc.path);
         continue;
@@ -166,7 +170,7 @@ export async function materializeWorkspaceStoreInSandbox(
   // If MEMORY.md existed but was skipped by size cap, still load a bounded preview for prompt auto-injection.
   if (memoryContent === undefined) {
     try {
-      const memDoc = await workspaceLibrary.readDocument(workspaceId, { path: "MEMORY.md" });
+      const memDoc = await factoryLibrary.readDocument(factoryId, { path: "MEMORY.md" });
       if (memDoc?.isText && memDoc.text) {
         memoryContent = redactor.redactString(memDoc.text);
       }
@@ -184,40 +188,44 @@ export async function materializeWorkspaceStoreInSandbox(
   };
 }
 
-export interface HarvestWorkspaceMediaOptions {
+export interface HarvestFactoryMediaOptions {
   sandbox: SandboxProvider;
   handle: SandboxHandle;
-  workspaceLibrary: WorkspaceLibrary;
-  workspaceId: string;
+  factoryLibrary?: FactoryLibrary;
+  /** Deprecated alias for `factoryLibrary`. */
+  workspaceLibrary?: FactoryLibrary;
+  factoryId: string;
   runId: string;
   redactor?: SecretRedactor | SecretRedactor[];
   maxFiles?: number;
   maxFileBytes?: number;
   maxTotalBytes?: number;
   onDocumentUpdated?: (
-    document: ProjectDocumentRecord,
+    document: LibraryDocumentRecord,
     action: "created" | "updated",
   ) => void;
 }
 
-export interface HarvestWorkspaceMediaResult {
-  harvested: ProjectDocumentRecord[];
+export interface HarvestFactoryMediaResult {
+  harvested: LibraryDocumentRecord[];
   skipped: Array<{ path: string; reason: string }>;
 }
 
 /**
  * Harvests binary/media files written by a workspace worker under `/deepfactory/store/media/<runId>/`
- * via `SandboxProvider.getFiles()` into `WorkspaceLibrary` (`ArtifactStore`) with `authorKind: "worker"`
+ * via `SandboxProvider.getFiles()` into `FactoryLibrary` (`ArtifactStore`) with `authorKind: "worker"`
  * and `authorRunId: runId`.
  *
  * Enforces file count, per-file size, total byte, taxonomy path, and secret/private-key safety limits
  * without ever failing the run on missing/empty media directories or invalid files.
  */
-export async function harvestWorkspaceMediaFromSandbox(
-  options: HarvestWorkspaceMediaOptions,
-): Promise<HarvestWorkspaceMediaResult> {
-  const { sandbox, handle, workspaceLibrary, workspaceId, runId } = options;
-  const libraryQuotas = workspaceLibrary.getQuotas();
+export async function harvestFactoryMediaFromSandbox(
+  options: HarvestFactoryMediaOptions,
+): Promise<HarvestFactoryMediaResult> {
+  const factoryLibrary = options.factoryLibrary ?? options.workspaceLibrary;
+  if (!factoryLibrary) throw new Error("FactoryLibrary is required.");
+  const { sandbox, handle, factoryId, runId } = options;
+  const libraryQuotas = factoryLibrary.getQuotas();
   const maxFiles = Math.max(1, options.maxFiles ?? DEFAULT_MEDIA_HARVEST_MAX_FILES);
   const maxFileBytes = Math.max(
     1,
@@ -273,7 +281,7 @@ export async function harvestWorkspaceMediaFromSandbox(
   }
 
   const normalizedPrefix = mediaDir.replace(/\/+$/, "") + "/";
-  const harvested: ProjectDocumentRecord[] = [];
+  const harvested: LibraryDocumentRecord[] = [];
   const skipped: Array<{ path: string; reason: string }> = [];
   let totalBytes = 0;
 
@@ -294,7 +302,7 @@ export async function harvestWorkspaceMediaFromSandbox(
     const candidateLibraryPath = `media/${runId}/${relPath}`;
     let normalizedPath: string;
     try {
-      normalizedPath = normalizeWorkspaceLibraryPath(candidateLibraryPath);
+      normalizedPath = normalizeFactoryLibraryPath(candidateLibraryPath);
     } catch (err) {
       skipped.push({
         path: candidateLibraryPath,
@@ -324,15 +332,15 @@ export async function harvestWorkspaceMediaFromSandbox(
 
     try {
       // Skip no-op re-uploads across multi-turn runs when the exact SHA-256 content is already saved.
-      const existing = await workspaceLibrary.getDocumentByPath(workspaceId, normalizedPath);
+      const existing = await factoryLibrary.getDocumentByPath(factoryId, normalizedPath);
       const sha256 = createHash("sha256").update(bytes).digest("hex");
       if (existing && existing.etag === sha256) {
         totalBytes += bytes.byteLength;
         continue;
       }
 
-      const res = await workspaceLibrary.writeDocument({
-        workspaceId,
+      const res = await factoryLibrary.writeDocument({
+        factoryId,
         path: normalizedPath,
         content: bytes,
         authorKind: "worker",
@@ -354,8 +362,8 @@ export async function harvestWorkspaceMediaFromSandbox(
   return { harvested, skipped };
 }
 
-export interface WorkspaceWorkerContextPromptOptions {
-  workspace: WorkspaceRecord;
+export interface FactoryWorkerContextPromptOptions {
+  workspace: FactoryRecord;
   runId: string;
   storeDir: string;
   mediaDir: string;
@@ -368,12 +376,12 @@ export interface WorkspaceWorkerContextPromptOptions {
 }
 
 /**
- * Builds the auto-injected Workspace Library context section appended to every workspace-spawned
+ * Builds the auto-injected Factory Library context section appended to every factory-spawned
  * worker's system prompt (`instructions`, `MEMORY.md`, `/deepfactory/store/` materialized path,
  * writable media drop directory, and ACL-gated MCP Library tools / deliverable paths).
  */
-export function buildWorkspaceWorkerContextSection(
-  options: WorkspaceWorkerContextPromptOptions,
+export function buildFactoryWorkerContextSection(
+  options: FactoryWorkerContextPromptOptions,
 ): string {
   const redactor = options.redactor ?? new SecretRedactor();
   const maxMemoryChars = options.maxMemoryChars ?? DEFAULT_AUTO_CONTEXT_MEMORY_MAX_CHARS;
@@ -381,8 +389,8 @@ export function buildWorkspaceWorkerContextSection(
 
   const lines: string[] = [
     "",
-    "# Workspace Context (DeepFactory Library)",
-    `You are working inside workspace \`${workspace.name}\` (id: \`${workspace.id}\`).`,
+    "# Factory Context (DeepFactory Library)",
+    `You are working inside factory \`${workspace.name}\` (id: \`${workspace.id}\`).`,
   ];
 
   if (workspace.goal?.trim()) {
@@ -392,7 +400,7 @@ export function buildWorkspaceWorkerContextSection(
   if (workspace.instructions?.trim()) {
     lines.push(
       "",
-      "## Workspace Standing Instructions",
+      "## Factory Standing Instructions",
       redactor.redactString(workspace.instructions.trim()),
     );
   }
@@ -403,12 +411,12 @@ export function buildWorkspaceWorkerContextSection(
       cleanMem.length <= maxMemoryChars
         ? cleanMem
         : `${cleanMem.slice(0, maxMemoryChars - 24)}\n... [truncated MEMORY.md]`;
-    lines.push("", "## Workspace Memory (MEMORY.md)", boundedMem);
+    lines.push("", "## Factory Memory (MEMORY.md)", boundedMem);
   }
 
   lines.push(
     "",
-    "## Workspace Library Files & Outputs",
+    "## Factory Library Files & Outputs",
     `- Read-only Library documents are materialized outside the git repository at \`${storeDir}/\` (so \`git status\` stays clean). Do not edit read-only files there.`,
   );
   if (materializedPaths.length > 0) {
@@ -420,7 +428,7 @@ export function buildWorkspaceWorkerContextSection(
     );
   }
   lines.push(
-    `- Binary/media drop directory: write screenshots, recordings, or generated binary artifacts to \`${mediaDir}/\` — files placed there are automatically harvested into \`media/${runId}/*\` in the Workspace Library when your turn completes.`,
+    `- Binary/media drop directory: write screenshots, recordings, or generated binary artifacts to \`${mediaDir}/\` — files placed there are automatically harvested into \`media/${runId}/*\` in the Factory Library when your turn completes.`,
   );
 
   if (allowedWritePaths && allowedWritePaths.length > 0) {

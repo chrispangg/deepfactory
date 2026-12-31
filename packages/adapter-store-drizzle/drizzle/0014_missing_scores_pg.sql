@@ -11,6 +11,14 @@ CREATE TABLE IF NOT EXISTS missing_scores (
   created_at TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (target_id, scorer_name)
 );
-CREATE INDEX IF NOT EXISTS pg_idx_missing_scores_task ON missing_scores (task_id);
+DO $migration$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'missing_scores' AND column_name = 'task_id'
+  ) THEN
+    EXECUTE $ddl$CREATE INDEX IF NOT EXISTS pg_idx_missing_scores_task ON missing_scores (task_id)$ddl$;
+  END IF;
+END $migration$;
 
 ALTER TABLE benchmark_trials ADD COLUMN IF NOT EXISTS is_scored BOOLEAN NOT NULL DEFAULT TRUE;

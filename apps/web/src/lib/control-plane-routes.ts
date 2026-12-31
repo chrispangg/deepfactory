@@ -78,7 +78,8 @@ export function resolveLegacyRoute(pathname: string, search: string): string | n
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   const params = new URLSearchParams(search);
   const runId = params.get("run") || params.get("runId");
-  const taskId = params.get("task") || params.get("taskId");
+  const blueprintRunId =
+    params.get("task") || params.get("blueprintRunId") || params.get("taskId");
 
   let target = Object.hasOwn(LEGACY_PATHS, path) ? LEGACY_PATHS[path] : undefined;
   if (!target && (path === "/" || path === "/runs")) {
@@ -95,7 +96,7 @@ export function resolveLegacyRoute(pathname: string, search: string): string | n
     params.delete("view");
   }
   if (!target) return null;
-  if (target.redirectTaskToChat && taskId) return chatRoute(taskId);
+  if (target.redirectTaskToChat && blueprintRunId) return chatRoute(blueprintRunId);
   if (target.view && !params.has("view")) params.set("view", target.view);
 
   const query = params.toString();

@@ -2,7 +2,7 @@ import type { ArtifactStore, SandboxHandle, SandboxProvider } from "@deepagentsd
 
 export interface CheckpointBundle {
   version: 1;
-  taskId: string;
+  blueprintRunId: string;
   runId: string;
   workerName: string;
   stageName?: string;
@@ -18,7 +18,7 @@ export async function saveRunCheckpoint(
   handle: SandboxHandle,
   paths: string[],
   meta: {
-    taskId: string;
+    blueprintRunId: string;
     runId: string;
     workerName: string;
     stageName?: string;
@@ -33,7 +33,7 @@ export async function saveRunCheckpoint(
 
   const bundle: CheckpointBundle = {
     version: 1,
-    taskId: meta.taskId,
+    blueprintRunId: meta.blueprintRunId,
     runId: meta.runId,
     workerName: meta.workerName,
     ...(meta.stageName ? { stageName: meta.stageName } : {}),
@@ -42,7 +42,7 @@ export async function saveRunCheckpoint(
     createdAt: new Date().toISOString(),
   };
 
-  const key = `checkpoints/${meta.taskId}/${meta.runId}.json`;
+  const key = `checkpoints/${meta.blueprintRunId}/${meta.runId}.json`;
   const encoded = new TextEncoder().encode(JSON.stringify(bundle));
   await artifacts.put(key, encoded, { contentType: "application/json" });
   return key;

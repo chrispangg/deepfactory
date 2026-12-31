@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { RunRecord, TaskSessionRecord } from "@deepagentsdk/factory-protocol";
+import type { RunRecord, BlueprintRunSessionRecord } from "@deepagentsdk/factory-protocol";
 
 /** Runs in these states hold their session while they work. */
 const BUSY_RUN_STATUSES: ReadonlySet<RunRecord["status"]> = new Set([
@@ -14,17 +14,17 @@ export function newSessionId(): string {
 
 /** A new session record for a task's worker. */
 export function makeTaskSession(input: {
-  taskId: string;
+  blueprintRunId: string;
   workerName: string;
   scopePath?: string[];
   isRoot?: boolean;
   parentSessionId?: string;
   now?: string;
-}): TaskSessionRecord {
+}): BlueprintRunSessionRecord {
   const now = input.now ?? new Date().toISOString();
   return {
     id: newSessionId(),
-    taskId: input.taskId,
+    blueprintRunId: input.blueprintRunId,
     workerName: input.workerName,
     ...(input.isRoot ? { isRoot: true } : {}),
     ...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
@@ -34,7 +34,7 @@ export function makeTaskSession(input: {
   };
 }
 
-export function findRootSession(sessions: TaskSessionRecord[]): TaskSessionRecord | undefined {
+export function findRootSession(sessions: BlueprintRunSessionRecord[]): BlueprintRunSessionRecord | undefined {
   return sessions.find((session) => session.isRoot);
 }
 
@@ -50,35 +50,35 @@ export function isSessionBusy(sessionId: string, runs: RunRecord[]): boolean {
  */
 export function deriveTaskSessions(
   runs: RunRecord[],
-  options: { taskId: string; rootWorker?: string },
-): { sessions: TaskSessionRecord[]; sessionByRunId: Record<string, string> } {
+  options: { blueprintRunId: string; rootWorker?: string },
+): { sessions: BlueprintRunSessionRecord[]; sessionByRunId: Record<string, string> } {
   const ordered = [...runs].sort(
     (a, b) =>
       String(a.createdAt ?? a.startedAt ?? "").localeCompare(String(b.createdAt ?? b.startedAt ?? "")) ||
       a.id.localeCompare(b.id),
   );
-  const taskId = options.taskId;
+  const blueprintRunId = options.blueprintRunId;
   const rootWorker =
     options.rootWorker ??
     ordered.find((run) => run.scopePath.length === 0)?.workerName ??
     ordered[0]?.workerName ??
     "foreman";
   const firstAt = ordered[0]?.createdAt ?? ordered[0]?.startedAt ?? new Date(0).toISOString();
-  const root: TaskSessionRecord = {
-    id: `sess-derived-${taskId}-root`,
-    taskId,
+  const root: BlueprintRunSessionRecord = {
+    id: `sess-derived-${blueprintRunId}-root`,
+    blueprintRunId,
     workerName: rootWorker,
     isRoot: true,
     scopePath: [],
     createdAt: firstAt,
     updatedAt: firstAt,
   };
-  const sessions: TaskSessionRecord[] = [root];
-  const byId = new Map<string, TaskSessionRecord>([[root.id, root]]);
-  const byWorker = new Map<string, TaskSessionRecord>();
+  const sessions: BlueprintRunSessionRecord[] = [root];
+  const byId = new Map<string, BlueprintRunSessionRecord>([[root.id, root]]);
+  const byWorker = new Map<string, BlueprintRunSessionRecord>();
   const sessionByRunId: Record<string, string> = {};
 
-  const touch = (session: TaskSessionRecord, run: RunRecord) => {
+  const touch = (session: BlueprintRunSessionRecord, run: RunRecord) => {
     if (run.harnessSessionId) session.harnessSessionId = run.harnessSessionId;
     if (run.workspaceSnapshotKey) session.latestSnapshotKey = run.workspaceSnapshotKey;
     session.latestRunId = run.id;
@@ -92,7 +92,7 @@ export function deriveTaskSessions(
       if (!session) {
         session = {
           id: run.sessionId,
-          taskId,
+          blueprintRunId,
           workerName: run.workerName,
           ...(run.workerName === rootWorker ? { isRoot: true } : {}),
           scopePath: run.scopePath,
@@ -113,8 +113,8 @@ export function deriveTaskSessions(
     let session = byWorker.get(run.workerName);
     if (!session) {
       session = {
-        id: `sess-derived-${taskId}-${run.workerName}`,
-        taskId,
+        id: `sess-derived-${blueprintRunId}-${run.workerName}`,
+        blueprintRunId,
         workerName: run.workerName,
         parentSessionId: root.id,
         scopePath: run.scopePath,
@@ -133,16 +133,16 @@ export function deriveTaskSessions(
 
 /** Result of matching stored sessions with sessions rebuilt from older runs. */
 export interface ReconciledSessions {
-  sessions: TaskSessionRecord[];
+  sessions: BlueprintRunSessionRecord[];
   /** Session for each run that didn't have one saved yet. */
   sessionByRunId: Record<string, string>;
   /** Sessions rebuilt for older runs that aren't in the store yet. */
-  added: TaskSessionRecord[];
+  added: BlueprintRunSessionRecord[];
   /** Resumable state found on older runs, for sessions that already exist. */
   updates: Array<{
     id: string;
     patch: Partial<
-      Pick<TaskSessionRecord, "harnessSessionId" | "latestSnapshotKey" | "latestRunId" | "updatedAt">
+      Pick<BlueprintRunSessionRecord, "harnessSessionId" | "latestSnapshotKey" | "latestRunId" | "updatedAt">
     >;
   }>;
 }
@@ -153,9 +153,9 @@ export interface ReconciledSessions {
  * snapshot carry over so the next run resumes the same conversation.
  */
 export function reconcileTaskSessions(
-  stored: TaskSessionRecord[],
+  stored: BlueprintRunSessionRecord[],
   runs: RunRecord[],
-  options: { taskId: string; rootWorker?: string },
+  options: { blueprintRunId: string; rootWorker?: string },
 ): ReconciledSessions {
   if (runs.length === 0) {
     return { sessions: sortSessions(stored), sessionByRunId: {}, added: [], updates: [] };
@@ -164,10 +164,10 @@ export function reconcileTaskSessions(
   const sessions = [...stored];
   const byId = new Map(stored.map((session) => [session.id, session]));
   const root = findRootSession(stored);
-  const replacement = new Map<string, TaskSessionRecord>();
-  const added: TaskSessionRecord[] = [];
+  const replacement = new Map<string, BlueprintRunSessionRecord>();
+  const added: BlueprintRunSessionRecord[] = [];
   const updates: ReconciledSessions["updates"] = [];
-  const adopt = (session: TaskSessionRecord, existing: TaskSessionRecord) => {
+  const adopt = (session: BlueprintRunSessionRecord, existing: BlueprintRunSessionRecord) => {
     replacement.set(session.id, existing);
     const patch: ReconciledSessions["updates"][number]["patch"] = {};
     if (session.isRoot) {
@@ -238,7 +238,7 @@ function updateSessionPatch(
 }
 
 /** One row of a task's session list. */
-export interface TaskSessionSummary {
+export interface BlueprintRunSessionSummary {
   id: string;
   workerName: string;
   isRoot?: boolean;
@@ -258,11 +258,11 @@ export interface TaskSessionSummary {
 
 /** Summarizes sessions for the task-detail API, in the order they were first used. */
 export function summarizeTaskSessions(
-  sessions: TaskSessionRecord[],
+  sessions: BlueprintRunSessionRecord[],
   runs: RunRecord[],
   gates: Array<{ runId: string; status: string; kind?: string }> = [],
   sessionByRunId: Record<string, string> = {},
-): TaskSessionSummary[] {
+): BlueprintRunSessionSummary[] {
   const sessionOf = (run: RunRecord): string | undefined => run.sessionId ?? sessionByRunId[run.id];
   return sessions.map((session) => {
     const own = runs.filter((run) => sessionOf(run) === session.id);
@@ -306,7 +306,7 @@ export function summarizeTaskSessions(
 }
 
 /** Where a session's runs sit in time, for ordering a task's sessions. */
-export function sortSessions(sessions: TaskSessionRecord[]): TaskSessionRecord[] {
+export function sortSessions(sessions: BlueprintRunSessionRecord[]): BlueprintRunSessionRecord[] {
   return [...sessions].sort(
     (a, b) => Number(Boolean(b.isRoot)) - Number(Boolean(a.isRoot)) || a.createdAt.localeCompare(b.createdAt),
   );

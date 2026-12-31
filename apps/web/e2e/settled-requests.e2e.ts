@@ -151,10 +151,10 @@ test("a settled request resurfaces in Needs you when its timestamp changes", asy
     if (!shiftTimestamp) return route.continue();
     const response = await route.fetch();
     const json = (await response.json()) as {
-      gates?: Array<{ gate?: { taskId: string; createdAt: string } }>;
+      gates?: Array<{ gate?: { blueprintRunId: string; createdAt: string } }>;
     };
     json.gates = (json.gates ?? []).map((item) =>
-      item.gate?.taskId === task.id
+      item.gate?.blueprintRunId === task.id
         ? {
             ...item,
             gate: {

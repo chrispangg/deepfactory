@@ -45,7 +45,8 @@ Repos can't [bring their own factory](/docs/foundry-config/repo-factories#what-t
 | `AZURE_CLIENT_SECRET` | Service Principal client secret |
 | `AZURE_ACR_REGISTRY` | Optional Azure Container Registry hostname (e.g. `acme.azurecr.io`) |
 | `DEEPFACTORY_AUTH_ENABLED` | Defaults to on. The first visitor creates the instance admin, then invites teammates |
-| `DEEPFACTORY_SESSION_SECRET` | Shared secret for signing Better Auth session cookies |
+| `DEEPFACTORY_API_KEYS` / `DEEPFACTORY_FACTORY_KEYS` | Optional static compatibility/factory-scoped keys (`<user>:<owner\|manager\|approver\|viewer>@<factoryId>:<key>`) |
+| `DEEPFACTORY_SESSION_SECRET` | Shared secret for signing Better Auth sessions and static-key cookies |
 | `DEEPFACTORY_PUBLIC_URL` | Public HTTPS URL of the Control Plane (used for OAuth callbacks) |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | Optional OAuth sign-in providers |
 | `GITHUB_TOKEN` | Optional GitHub token for private repositories and pull requests (`GH_TOKEN` also works). Can be added in **Settings → Providers** instead of here |
@@ -109,7 +110,7 @@ az deployment group create \
     pgAdminPassword='<strong-password>'
 ```
 
-The Control Plane gets a public address. Sign in at the public URL to create the first instance admin, then invite teammates from **Settings → Users** and create personal API keys under **Settings → Account** for CLI/CI use. Set `DEEPFACTORY_SESSION_SECRET` and optional OAuth credentials; `DEEPFACTORY_API_KEYS` is no longer used.
+The Control Plane gets a public address. Sign in at the public URL to create the first instance admin, then invite teammates from **Settings → Users** and create personal API keys under **Settings → Account** for CLI/CI use. Set `DEEPFACTORY_SESSION_SECRET` and optional OAuth credentials; optional static/factory-scoped keys remain supported when explicitly configured.
 
 The template is a starting point, and the server doesn't start with it as it is. Before you use it:
 

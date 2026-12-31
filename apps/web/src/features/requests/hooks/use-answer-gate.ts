@@ -11,7 +11,7 @@ async function isAnswered(gate: GateRecord): Promise<boolean | undefined> {
   const giveUpAt = Date.now() + GIVE_UP_MS;
   for (;;) {
     try {
-      const { gates } = await api.getTaskDetail(gate.taskId);
+      const { gates } = await api.getTaskDetail(gate.blueprintRunId);
       return gates.some((g) => g.id === gate.id && g.status !== "open");
     } catch (err) {
       const isRefused = err instanceof ApiError && err.status !== undefined && err.status < 500;

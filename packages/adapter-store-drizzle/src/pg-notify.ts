@@ -192,7 +192,7 @@ export class BunPgNotifyTransport {
               kind: "stream",
               message: {
                 type: "event",
-                ...(row.task_id ? { taskId: String(row.task_id) } : {}),
+                ...(row.blueprint_run_id ? { blueprintRunId: String(row.blueprint_run_id) } : {}),
                 ...(row.run_id ? { runId: String(row.run_id) } : {}),
                 seq: Number(row.seq ?? 0),
                 payload: parsedEvent,
@@ -222,7 +222,7 @@ export class BunPgNotifyTransport {
   }
 
   private async pollEventsTable(sinceIso: string): Promise<Array<Record<string, unknown>>> {
-    const sqlText = `SELECT id, task_id, run_id, stage_name, seq, payload, ts
+    const sqlText = `SELECT id, blueprint_run_id, run_id, stage_name, seq, payload, ts
        FROM events
        WHERE ts >= $1::timestamptz
        ORDER BY ts ASC, seq ASC

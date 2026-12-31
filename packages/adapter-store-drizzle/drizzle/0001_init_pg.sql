@@ -21,7 +21,15 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE INDEX IF NOT EXISTS pg_idx_tasks_status_updated ON tasks (status, updated_at);
+DO $migration$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'tasks' AND column_name = 'snapshot_id'
+  ) THEN
+    EXECUTE $ddl$CREATE INDEX IF NOT EXISTS pg_idx_tasks_status_updated ON tasks (status, updated_at)$ddl$;
+  END IF;
+END $migration$;
 
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
@@ -40,7 +48,15 @@ CREATE TABLE IF NOT EXISTS runs (
   started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   finished_at TIMESTAMPTZ
 );
-CREATE INDEX IF NOT EXISTS pg_idx_runs_task ON runs (task_id);
+DO $migration$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'runs' AND column_name = 'task_id'
+  ) THEN
+    EXECUTE $ddl$CREATE INDEX IF NOT EXISTS pg_idx_runs_task ON runs (task_id)$ddl$;
+  END IF;
+END $migration$;
 
 CREATE TABLE IF NOT EXISTS gates (
   id TEXT PRIMARY KEY,
@@ -59,7 +75,15 @@ CREATE TABLE IF NOT EXISTS gates (
   answered_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS pg_idx_gates_status ON gates (status);
-CREATE INDEX IF NOT EXISTS pg_idx_gates_task ON gates (task_id);
+DO $migration$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'gates' AND column_name = 'task_id'
+  ) THEN
+    EXECUTE $ddl$CREATE INDEX IF NOT EXISTS pg_idx_gates_task ON gates (task_id)$ddl$;
+  END IF;
+END $migration$;
 
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
@@ -71,7 +95,15 @@ CREATE TABLE IF NOT EXISTS events (
   payload JSONB NOT NULL,
   ts TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE INDEX IF NOT EXISTS pg_idx_events_task_seq ON events (task_id, seq);
+DO $migration$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'events' AND column_name = 'task_id'
+  ) THEN
+    EXECUTE $ddl$CREATE INDEX IF NOT EXISTS pg_idx_events_task_seq ON events (task_id, seq)$ddl$;
+  END IF;
+END $migration$;
 
 CREATE TABLE IF NOT EXISTS scores (
   id TEXT PRIMARY KEY,
@@ -86,4 +118,12 @@ CREATE TABLE IF NOT EXISTS scores (
   model_used TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE INDEX IF NOT EXISTS pg_idx_scores_task ON scores (task_id);
+DO $migration$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'scores' AND column_name = 'task_id'
+  ) THEN
+    EXECUTE $ddl$CREATE INDEX IF NOT EXISTS pg_idx_scores_task ON scores (task_id)$ddl$;
+  END IF;
+END $migration$;

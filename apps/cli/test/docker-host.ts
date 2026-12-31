@@ -70,11 +70,11 @@ function removeAfterTest(runId: string): void {
 }
 
 /** Waits until the agent of a task's newest run is at the "wait" stage, and returns that run. */
-export async function waitForAgent(server: Server, taskId: string, attempt = 1) {
+export async function waitForAgent(server: Server, blueprintRunId: string, attempt = 1) {
   const run = await waitFor(
     "the run",
     async () => {
-      const waiting = (await server.listRuns(taskId)).filter((run) => run.stageName === "wait");
+      const waiting = (await server.listRuns(blueprintRunId)).filter((run) => run.stageName === "wait");
       return waiting.length === attempt && waiting.at(-1);
     },
     60_000,

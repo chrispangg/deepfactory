@@ -94,7 +94,7 @@ describe("task sessions (rules mode)", () => {
       prompt: "Add a database schema migration for user preferences",
       triggerSource: "cli",
     });
-    const sessions0 = await store.listSessionsForTask(task.id);
+    const sessions0 = await store.listSessionsForBlueprintRun(task.id);
     expect(sessions0).toHaveLength(1);
     expect(sessions0[0]!.isRoot).toBe(true);
     expect(sessions0[0]!.workerName).toBe("foreman");
@@ -102,9 +102,9 @@ describe("task sessions (rules mode)", () => {
     const first = await orchestrator.runUntilBlocked(task.id);
     expect(first.openGate?.gateName).toBe("schema_signoff");
 
-    const runs1 = await store.listRunsForTask(task.id);
+    const runs1 = await store.listRunsForBlueprintRun(task.id);
     expect(runs1.map((r) => r.stageName)).toEqual(["triage", "spec"]);
-    const sessions = await store.listSessionsForTask(task.id);
+    const sessions = await store.listSessionsForBlueprintRun(task.id);
     const root = sessions.find((s) => s.isRoot)!;
     const taskWorker = sessions.find((s) => s.workerName === "task-worker")!;
     expect(taskWorker).toBeDefined();
@@ -118,14 +118,14 @@ describe("task sessions (rules mode)", () => {
     const done = await orchestrator.runUntilBlocked(task.id);
     expect(done.task.status).toBe("completed");
 
-    const runs2 = await store.listRunsForTask(task.id);
+    const runs2 = await store.listRunsForBlueprintRun(task.id);
     expect(runs2.map((r) => `${r.stageName}:${r.workerName}`)).toEqual([
       "triage:task-worker",
       "spec:task-worker",
       "implement:implementer",
       "handoff:foreman",
     ]);
-    const implementer = (await store.listSessionsForTask(task.id)).find((s) => s.workerName === "implementer")!;
+    const implementer = (await store.listSessionsForBlueprintRun(task.id)).find((s) => s.workerName === "implementer")!;
     expect(implementer).toBeDefined();
     expect(implementer.parentSessionId).toBe(root.id);
     expect(runs2[2]!.sessionId).toBe(implementer.id);
@@ -148,16 +148,16 @@ describe("task sessions (rules mode)", () => {
     // build -> review -> gate (rules evaluator opens the gate because it matches 'approved'/'revise')
     expect(first.openGate?.gateName).toBe("signoff");
 
-    const runs1 = await store.listRunsForTask(task.id);
+    const runs1 = await store.listRunsForBlueprintRun(task.id);
     expect(runs1.map((r) => r.stageName)).toEqual(["build", "review"]);
-    const builder = (await store.listSessionsForTask(task.id)).find((s) => s.workerName === "builder")!;
+    const builder = (await store.listSessionsForBlueprintRun(task.id)).find((s) => s.workerName === "builder")!;
     expect(runs1[0]!.sessionId).toBe(builder.id);
 
     await orchestrator.respondToGate(first.openGate!.id, { answer: "revise", note: "fix tests" });
     const second = await orchestrator.runUntilBlocked(task.id);
     expect(second.openGate?.gateName).toBe("signoff");
 
-    const runs2 = await store.listRunsForTask(task.id);
+    const runs2 = await store.listRunsForBlueprintRun(task.id);
     expect(runs2.map((r) => r.stageName)).toEqual(["build", "review", "build", "review"]);
     // The new build run joins the builder's existing session and resumes its harness session.
     expect(runs2[2]!.sessionId).toBe(builder.id);
@@ -234,9 +234,9 @@ describe("agent foreman", () => {
     const done = await orchestrator.runUntilBlocked(task.id);
     expect(done.task.status).toBe("completed");
 
-    const runs = await store.listRunsForTask(task.id);
+    const runs = await store.listRunsForBlueprintRun(task.id);
     expect(runs.map((r) => r.stageName)).toEqual(["build", "review", "build", "review"]);
-    const events = await store.listEvents({ taskId: task.id });
+    const events = await store.listEvents({ blueprintRunId: task.id });
     const transitions = events.filter((e) => e.event.kind === "stage_transition");
     expect(
       transitions.map((e) =>
@@ -258,10 +258,10 @@ describe("agent foreman", () => {
     const first = await orchestrator.runUntilBlocked(task.id);
     // The mock foreman never returns an action, so after 3 invalid replies the evaluator decides.
     expect(first.openGate?.gateName).toBe("schema_signoff");
-    const runs = await store.listRunsForTask(task.id);
+    const runs = await store.listRunsForBlueprintRun(task.id);
     const foremanRun = runs.find((r) => r.workerName === "foreman");
     expect(foremanRun).toBeDefined();
-    const sessions = await store.listSessionsForTask(task.id);
+    const sessions = await store.listSessionsForBlueprintRun(task.id);
     const root = sessions.find((s) => s.isRoot)!;
     expect(foremanRun!.sessionId).toBe(root.id);
     expect(root.primaryRunId).toBe(foremanRun!.id);
@@ -304,9 +304,9 @@ describe("agent foreman", () => {
     await orchestrator.respondToGate(first.openGate!.id, { answer: "approved", note: "ok" });
     const done = await orchestrator.runUntilBlocked(task.id);
     expect(done.task.status).toBe("completed");
-    const gates = await store.listGatesForTask(task.id);
+    const gates = await store.listGatesForBlueprintRun(task.id);
     expect(gates.filter((g) => g.gateName === "schema_signoff")).toHaveLength(1);
-    const runs = await store.listRunsForTask(task.id);
+    const runs = await store.listRunsForBlueprintRun(task.id);
     expect(runs.filter((r) => r.stageName === "spec")).toHaveLength(1);
     expect(runs.filter((r) => r.stageName === "implement")).toHaveLength(1);
     expect(runs.filter((r) => r.workerName === "foreman" && !r.stageName)).toHaveLength(1);
@@ -354,7 +354,7 @@ blueprint:
     expect(done.task.status).toBe("completed");
     // The second consultation saw the worker's reply in its history.
     expect(histories[1]!.some((line) => line.startsWith("Sent to builder"))).toBe(true);
-    const runs = await store.listRunsForTask(task.id);
+    const runs = await store.listRunsForBlueprintRun(task.id);
     const buildRun = runs.find((r) => r.stageName === "build")!;
     const messages = await store.listRunMessages(buildRun.id);
     expect(messages.some((m) => m.content.includes("Add a test for the edge case."))).toBe(true);
@@ -397,9 +397,9 @@ blueprint:
     const done = await orchestrator.runUntilBlocked(task.id);
     expect(done.task.status).toBe("completed");
 
-    const sessions = await store.listSessionsForTask(task.id);
+    const sessions = await store.listSessionsForBlueprintRun(task.id);
     const root = sessions.find((session) => session.isRoot)!;
-    const runs = await store.listRunsForTask(task.id);
+    const runs = await store.listRunsForBlueprintRun(task.id);
     const buildRun = runs.find((run) => run.stageName === "build")!;
     const docsRun = runs.find((run) => run.stageName === "docs")!;
     expect(buildRun.sessionId).toBeTruthy();
@@ -418,7 +418,7 @@ blueprint:
     const stored = [
       {
         id: "sess-root-new",
-        taskId: "task-legacy",
+        blueprintRunId: "task-legacy",
         workerName: "foreman",
         isRoot: true,
         scopePath: [],
@@ -429,7 +429,7 @@ blueprint:
     const runs = [
       {
         id: "r1",
-        taskId: "task-legacy",
+        blueprintRunId: "task-legacy",
         scopePath: [],
         stageName: "triage",
         workerName: "task-worker",
@@ -442,7 +442,7 @@ blueprint:
       },
       {
         id: "r2",
-        taskId: "task-legacy",
+        blueprintRunId: "task-legacy",
         scopePath: [],
         stageName: "spec",
         workerName: "task-worker",
@@ -454,7 +454,7 @@ blueprint:
         updatedAt: "2026-01-01T00:00:02.000Z",
       },
     ];
-    const reconciled = reconcileTaskSessions(stored, runs, { taskId: "task-legacy", rootWorker: "foreman" });
+    const reconciled = reconcileTaskSessions(stored, runs, { blueprintRunId: "task-legacy", rootWorker: "foreman" });
     expect(reconciled.sessions).toHaveLength(2);
     const worker = reconciled.sessions.find((session) => session.workerName === "task-worker")!;
     expect(worker.parentSessionId).toBe("sess-root-new");
@@ -469,7 +469,7 @@ blueprint:
     };
     const modernRuns = runs.map((run) => ({ ...run, sessionId: "sess-root-new" }));
     const kept = reconcileTaskSessions([modernRoot], modernRuns, {
-      taskId: "task-legacy",
+      blueprintRunId: "task-legacy",
       rootWorker: "foreman",
     });
     expect(kept.sessions).toEqual([modernRoot]);
@@ -553,12 +553,12 @@ blueprint:
     const done = await orchestrator.runUntilBlocked(task.id);
     expect(done.task.status).toBe("completed");
 
-    const sessions = await store.listSessionsForTask(task.id);
+    const sessions = await store.listSessionsForBlueprintRun(task.id);
     const root = sessions.find((session) => session.isRoot)!;
     const builder = sessions.filter((session) => session.workerName === "builder");
     expect(builder).toHaveLength(1);
     expect(builder[0]!.parentSessionId).toBe(root.id);
-    const runs = await store.listRunsForTask(task.id);
+    const runs = await store.listRunsForBlueprintRun(task.id);
     for (const stage of ["plan", "a", "b"]) {
       expect(runs.find((run) => run.stageName === stage)?.sessionId).toBe(builder[0]!.id);
     }
@@ -583,7 +583,7 @@ test("maxForemanTurns counts the task's foreman turns across a gate pause", asyn
   const done = await orchestrator.runUntilBlocked(task.id);
   expect(done.task.status).toBe("completed");
 
-  const sessions = await store.listSessionsForTask(task.id);
+  const sessions = await store.listSessionsForBlueprintRun(task.id);
   const root = sessions.find((session) => session.isRoot)!;
   const messages = await store.listRunMessages(root.primaryRunId!);
   expect(messages).toHaveLength(2);

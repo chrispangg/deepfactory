@@ -24,17 +24,17 @@ import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { workspaceDocumentRawUrl } from "@/lib/api-client";
+import { factoryDocumentRawUrl } from "@/lib/api-client";
 import { formatAge } from "@/lib/requests";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
 import type {
-  ProjectDocumentAuthorKind,
-  ProjectDocumentContentResponse,
-  ProjectDocumentRecord,
-  ProjectDocumentRevisionRecord,
-  RollbackProjectDocumentRequest,
-  UpsertProjectDocumentRequest,
+  LibraryDocumentAuthorKind,
+  LibraryDocumentContentResponse,
+  LibraryDocumentRecord,
+  LibraryDocumentRevisionRecord,
+  RollbackLibraryDocumentRequest,
+  UpsertLibraryDocumentRequest,
 } from "@/types/api";
 import type { DocumentMutationResult } from "../hooks/use-factory-manager-workspace";
 import { computeLineDiff } from "../utils/text-diff";
@@ -58,14 +58,14 @@ const CREATE_TARGETS = [
 const SELECT_CLASS =
   "h-8 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:border-signal focus-visible:outline-none disabled:opacity-50 [&>option]:bg-popover [&>option]:text-popover-foreground";
 
-const PROVENANCE_CLASS: Record<ProjectDocumentAuthorKind, string> = {
+const PROVENANCE_CLASS: Record<LibraryDocumentAuthorKind, string> = {
   human: "border-foreground/40 bg-secondary text-foreground",
   manager: "border-signal/50 bg-signal-surface text-signal-text",
   foreman: "border-signal/50 bg-signal-surface text-signal-text", // legacy rows from before the rename
   worker: "border-status-warn/45 bg-status-warn-surface text-status-warn",
 };
 
-const PROVENANCE_LABEL: Record<ProjectDocumentAuthorKind, string> = {
+const PROVENANCE_LABEL: Record<LibraryDocumentAuthorKind, string> = {
   human: "human",
   manager: "manager",
   foreman: "manager",
@@ -78,7 +78,7 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function getMediaKind(doc: Pick<ProjectDocumentRecord, "contentType" | "path">): "image" | "video" | "markdown" | "text" | "binary" {
+function getMediaKind(doc: Pick<LibraryDocumentRecord, "contentType" | "path">): "image" | "video" | "markdown" | "text" | "binary" {
   const mime = doc.contentType.split(";")[0]?.trim().toLowerCase() ?? "";
   if (mime.startsWith("image/")) return "image";
   if (mime.startsWith("video/")) return "video";
@@ -97,11 +97,11 @@ function getMediaKind(doc: Pick<ProjectDocumentRecord, "contentType" | "path">):
   return "binary";
 }
 
-function isUntrustedWorkerDoc(doc: Pick<ProjectDocumentRecord, "path" | "authorKind">): boolean {
+function isUntrustedWorkerDoc(doc: Pick<LibraryDocumentRecord, "path" | "authorKind">): boolean {
   return doc.authorKind === "worker" && doc.path.startsWith("internal/");
 }
 
-function DocIcon({ doc }: { doc: Pick<ProjectDocumentRecord, "contentType" | "path"> }) {
+function DocIcon({ doc }: { doc: Pick<LibraryDocumentRecord, "contentType" | "path"> }) {
   const kind = getMediaKind(doc);
   if (kind === "image") return <FileImage className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />;
   if (kind === "video") return <FileVideo className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />;
@@ -109,7 +109,7 @@ function DocIcon({ doc }: { doc: Pick<ProjectDocumentRecord, "contentType" | "pa
   return <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />;
 }
 
-function ProvenanceBadge({ authorKind }: { authorKind: ProjectDocumentAuthorKind }) {
+function ProvenanceBadge({ authorKind }: { authorKind: LibraryDocumentAuthorKind }) {
   return (
     <span
       className={cn(
@@ -123,7 +123,7 @@ function ProvenanceBadge({ authorKind }: { authorKind: ProjectDocumentAuthorKind
 }
 
 export function WorkspaceLibraryPanel({
-  workspaceId,
+  factoryId,
   documents,
   documentsRevision,
   isSampleMode,
@@ -134,8 +134,8 @@ export function WorkspaceLibraryPanel({
   onDeleteDocument,
   onRollbackDocument,
 }: {
-  workspaceId: string;
-  documents: ProjectDocumentRecord[];
+  factoryId: string;
+  documents: LibraryDocumentRecord[];
   documentsRevision: number;
   isSampleMode: boolean;
   canWrite: boolean;
@@ -143,9 +143,9 @@ export function WorkspaceLibraryPanel({
     path?: string;
     id?: string;
     version?: number;
-  }) => Promise<ProjectDocumentContentResponse | null>;
-  onListRevisions: (documentId: string) => Promise<ProjectDocumentRevisionRecord[]>;
-  onUpsertDocument: (body: UpsertProjectDocumentRequest) => Promise<DocumentMutationResult>;
+  }) => Promise<LibraryDocumentContentResponse | null>;
+  onListRevisions: (documentId: string) => Promise<LibraryDocumentRevisionRecord[]>;
+  onUpsertDocument: (body: UpsertLibraryDocumentRequest) => Promise<DocumentMutationResult>;
   onDeleteDocument: (target: {
     id?: string;
     path?: string;
@@ -154,7 +154,7 @@ export function WorkspaceLibraryPanel({
   }) => Promise<DocumentMutationResult>;
   onRollbackDocument: (
     documentId: string,
-    body: RollbackProjectDocumentRequest,
+    body: RollbackLibraryDocumentRequest,
   ) => Promise<DocumentMutationResult>;
 }) {
   const nowMs = useLiveClock(!isSampleMode, 30_000);
@@ -168,7 +168,7 @@ export function WorkspaceLibraryPanel({
   const [mode, setMode] = useState<"browse" | "view" | "edit" | "history" | "create">("browse");
 
   // Loaded document content
-  const [loadedContent, setLoadedContent] = useState<ProjectDocumentContentResponse | null>(null);
+  const [loadedContent, setLoadedContent] = useState<LibraryDocumentContentResponse | null>(null);
   const [loadingContent, setLoadingContent] = useState(false);
 
   // Create form state
@@ -189,7 +189,7 @@ export function WorkspaceLibraryPanel({
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; message: string } | null>(null);
 
   // Revision history + diff state
-  const [revisions, setRevisions] = useState<ProjectDocumentRevisionRecord[]>([]);
+  const [revisions, setRevisions] = useState<LibraryDocumentRevisionRecord[]>([]);
   const [loadingRevisions, setLoadingRevisions] = useState(false);
   const [diffFromVersion, setDiffFromVersion] = useState<number | null>(null);
   const [diffToVersion, setDiffToVersion] = useState<number | null>(null);
@@ -211,7 +211,7 @@ export function WorkspaceLibraryPanel({
   const selectedDoc = selectedPath ? docsByPath.get(selectedPath) ?? null : null;
 
   const loadSelectedContent = useCallback(
-    async (doc: ProjectDocumentRecord) => {
+    async (doc: LibraryDocumentRecord) => {
       const kind = getMediaKind(doc);
       if (kind === "image" || kind === "video" || kind === "binary") {
         setLoadedContent(null);
@@ -250,7 +250,7 @@ export function WorkspaceLibraryPanel({
   }, [selectedPath, selectedDoc, mode]);
 
   const loadHistory = useCallback(
-    async (doc: ProjectDocumentRecord) => {
+    async (doc: LibraryDocumentRecord) => {
       setLoadingRevisions(true);
       try {
         const list = await onListRevisions(doc.id);
@@ -333,7 +333,7 @@ export function WorkspaceLibraryPanel({
     [diffPair],
   );
 
-  const openDocument = (doc: ProjectDocumentRecord) => {
+  const openDocument = (doc: LibraryDocumentRecord) => {
     setSelectedPath(doc.path);
     setConflictState(null);
     setNotice(null);
@@ -617,7 +617,7 @@ export function WorkspaceLibraryPanel({
   if (selectedDoc && (mode === "view" || mode === "edit" || mode === "history")) {
     const mediaKind = getMediaKind(selectedDoc);
     const isEditable = canWrite && (mediaKind === "markdown" || mediaKind === "text");
-    const rawUrl = workspaceDocumentRawUrl(workspaceId, selectedDoc.path, selectedDoc.version);
+    const rawUrl = factoryDocumentRawUrl(factoryId, selectedDoc.path, selectedDoc.version);
     const untrusted = isUntrustedWorkerDoc(selectedDoc);
 
     return (
@@ -635,7 +635,7 @@ export function WorkspaceLibraryPanel({
             className="font-mono text-xs text-muted-foreground"
           >
             <ArrowLeft className="size-3" aria-hidden />
-            Library
+            Factory Library
           </Button>
           <span
             className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-foreground"
@@ -1076,9 +1076,13 @@ export function WorkspaceLibraryPanel({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-2 font-mono text-xs">
-        <span className="text-[11px] text-muted-foreground tabular-nums">
-          {documents.length} {documents.length === 1 ? "file" : "files"}
-        </span>
+        <div className="min-w-0">
+          <h2 className="font-mono text-xs font-semibold text-foreground">Factory Library</h2>
+          <p className="text-[10px] text-muted-foreground">
+            Memory, docs, plans, and media · {documents.length}{" "}
+            {documents.length === 1 ? "file" : "files"}
+          </p>
+        </div>
         {canWrite && (
           <Button
             type="button"
@@ -1117,7 +1121,7 @@ export function WorkspaceLibraryPanel({
         )}
 
         {/* Root files: MEMORY.md and preferences.md */}
-        <section aria-label="Workspace root files" className="space-y-1.5">
+        <section aria-label="Factory root files" className="space-y-1.5">
           <h3 className="font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
             Pinned Context
           </h3>

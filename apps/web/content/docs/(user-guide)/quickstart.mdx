@@ -58,7 +58,7 @@ curl -s http://localhost:4310/api/health
 
 Open `http://localhost:4310`. On a fresh database, the setup screen creates the **first instance admin** with email + password (or Google/GitHub OAuth if you configured those credentials). After that, sign-up is invitation-only: open **Settings → Users** to generate a copyable `/invite/<token>` link for each teammate.
 
-Create a **personal API key** under **Settings → Account** (`df_pat_...`) for the CLI or REST API, and use it as `DEEPFACTORY_API_TOKEN` or `--token`. Old `DEEPFACTORY_API_KEYS` shared keys are no longer accepted. `http://localhost:4310/docs` has the documentation, without signing in. See [Authentication](/docs/self-hosting/security-and-networking#control-plane-authentication-rbac) for OAuth env vars and the invitation flow.
+Create a **personal API key** under **Settings → Account** (`df_pat_...`) for the CLI or REST API, and use it as `DEEPFACTORY_API_TOKEN` or `--token`. Optional static compatibility keys (`DEEPFACTORY_API_KEYS` / `DEEPFACTORY_FACTORY_KEYS`) still work when explicitly configured. `http://localhost:4310/docs` has the documentation, without signing in. See [Authentication](/docs/self-hosting/security-and-networking#control-plane-authentication-rbac) for OAuth env vars and the invitation flow.
 
 If no provider key is configured yet, the [setup wizard](/docs/foundry-config/providers#first-run-setup-wizard) opens first. Add a key, test it, and pick the default agent and model — or select **Configure later** to skip it and land on the dashboard, where runs use the practice agent until you add a key.
 
@@ -105,7 +105,7 @@ bun run validate:factory
 Valid Open Factory Spec v0.2.0: deepfactory (4 workers, 1 runners, 4 blueprint stages, 1 scorers)
 ```
 
-Commands without an explicit factory path automatically detect `./factory.yaml` or `./factory/factory.yaml`. Pass `--factory <path>`, `--dir <path>`, a positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` to target another factory (such as `examples/sample-factory`).
+Commands without an explicit factory path automatically detect `./factory.yaml` or `./factory/factory.yaml`. Pass `--factory-dir <path>` (or its alias `--dir <path>`), a positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` to target another factory (such as `examples/sample-factory`). Legacy `--factory <path>` still works on local/runtime commands with a deprecation warning; `--factory <id|name>` is reserved for Factory commands. Scripts can add `--format json` and `--exit-codes=agent` for the [machine interface and typed exit codes](/docs/reference/cli#agent-script-interface).
 </Step>
 
 <Step>
@@ -151,6 +151,57 @@ deepfactory send "Fix the login page"
 To save your teammates the first command, [suggest the server in the repo](/docs/reference/cli#suggesting-a-server-to-your-team).
 
 The work shows in your terminal and in the web chat, and ends with a draft pull request. If it stops for an approval, run `deepfactory approve`, or `deepfactory revise "<what to change>"`. The pull request needs a GitHub token on the server — add one in **Settings → Providers** or set `GITHUB_TOKEN`. Without one, add `--no-pr`. See [Sending Work](/docs/reference/cli#sending-work-deepfactory-send) for the `deepfactory` command and its flags.
+
+## Factory Manager from the CLI
+
+The remote-first Factory command groups drive the Factory Manager without the UI. They use the same server resolution as `send` (`--remote`, `--server` + `--token`, or `DEEPFACTORY_SERVER_URL`/`DEEPFACTORY_API_TOKEN`) and support `--format json`, `--jq`, `--exit-codes=agent`, and `--idempotency-key`:
+
+```bash
+deepfactory factory create --name docs --repo acme/docs --if-not-exists
+deepfactory factory status docs --format json
+
+deepfactory task create "Add retry handling" --factory docs
+# No Run starts until you ask for one:
+deepfactory task start DF-1 --factory docs --worker implementer --prompt "Implement retries"
+
+deepfactory task create "Build the retry stage" --factory docs --start --kind blueprint
+
+deepfactory inbox --factory docs --format json
+deepfactory runs list --factory docs --format json
+deepfactory runs follow <run-id>
+deepfactory library put MEMORY.md --factory docs --content "# Notes\nPrefer small PRs."
+```
+
+Use `deepfactory gate list --factory docs --status open` and `deepfactory gate respond <gate-id> --factory docs --answer approved` to review human gates with an owner/approver key. A factory-scoped `manager` key can manage Tasks, Runs, and the Library but cannot answer gates or change Factory settings. See the [CLI Reference](/docs/reference/cli#factory-manager-cli-factory-task-runs-blueprint-library-gate-inbox) for every command and flag.
+
+## Use the CLI with a Coding Agent
+
+Coding agents (Claude Code, Codex, Cursor, Pi, and DeepFactory project agents) can drive a Factory through the `deepfactory` CLI. Install or update the bundled coordinator skill and print the version-matched agent reference:
+
+```bash
+deepfactory remote add local http://localhost:4310
+deepfactory setup --agent claude-code --project --dry-run
+deepfactory setup --agent claude-code --project
+# Detect agents instead of naming one: deepfactory setup --project
+# Other targets: --agent cursor | codex | pi ; use --global for user-level installs
+deepfactory docs agents
+deepfactory factory list --format json
+```
+
+Use a factory-scoped **manager** key for coding agents (the CLI redacts keys and never prints them). For scripts and agents, set `DEEPFACTORY_EXIT_CODES=agent` or pass `--exit-codes=agent` so failures use the typed exit-code table (`1` bad input, `2` auth, `3` not found, `4` conflict, `5` timeout, `6` unavailable, `7` rate limited, `8` needs human approval, `9` work failed/cancelled). The coordinator skill guides an agent through the workflow:
+
+```bash
+deepfactory factory status --factory docs --format json
+deepfactory task create "Fix retries" --factory docs --description-file - <<'EOF'
+Reproduce the retry failure, add regression tests, and update mapped docs.
+EOF
+# Creation does not start work; start explicitly when the brief is ready:
+deepfactory task start DF-1 --factory docs --kind blueprint
+deepfactory runs follow <run-id> --exit-codes=agent
+deepfactory inbox --factory docs --format json
+```
+
+**Gates are human-only.** When a run pauses for approval, the agent reads the gate prompt/expectedOutputs with `deepfactory gate list --factory docs --status open --format json`, summarizes the decision to you, and waits. Answer in the Control Plane UI or with an owner/approver key: `deepfactory gate respond <gate-id> --factory docs --answer approved --note "Looks good"`. A manager key cannot answer gates (`403 GATE_APPROVAL_REQUIRES_HUMAN`) and agents must never self-approve. See [Agent Setup & Reference](/docs/reference/cli#agent-setup-and-reference) and [Factory Manager](/docs/cloud-runs/factory-manager) for the full workflow.
 
 ## Next Steps
 

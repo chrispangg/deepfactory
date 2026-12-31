@@ -94,13 +94,13 @@ async function createInvite(ctx: ReturnType<typeof buildServer>, cookie: string,
 }
 
 describe("Better Auth accounts, invitations and personal API keys", () => {
-  test("locks bootstrap to the first user, ignores old env API keys, and reports providers", async () => {
+  test("locks bootstrap to the first user, supports configured static keys alongside accounts, and reports providers", async () => {
     const previous = {
       keys: process.env.DEEPFACTORY_API_KEYS,
       googleId: process.env.GOOGLE_CLIENT_ID,
       googleSecret: process.env.GOOGLE_CLIENT_SECRET,
     };
-    process.env.DEEPFACTORY_API_KEYS = "legacy-key-should-not-work";
+    process.env.DEEPFACTORY_API_KEYS = "static-env-compat-key";
     process.env.GOOGLE_CLIENT_ID = "gid";
     process.env.GOOGLE_CLIENT_SECRET = "gsecret";
     const ctx = buildServer();
@@ -112,7 +112,13 @@ describe("Better Auth accounts, invitations and personal API keys", () => {
         bootstrapRequired: true,
         providers: { emailPassword: true, google: true, github: false },
       });
-      expect((await ctx.request("/api/factory", { headers: { authorization: "Bearer legacy-key-should-not-work" } })).status).toBe(401);
+      // Explicitly configured static keys still work alongside Better Auth accounts.
+      expect((await ctx.request("/api/factory", { headers: { authorization: "Bearer static-env-compat-key" } })).status).toBe(200);
+      expect((await ctx.request("/api/auth/me", { headers: { authorization: "Bearer static-env-compat-key" } })).body).toMatchObject({
+        authenticated: true,
+        role: "admin",
+        method: "bearer",
+      });
 
       const cookie = await bootstrapAdmin(ctx);
       const after = await ctx.request("/api/auth/me", { headers: { cookie } });

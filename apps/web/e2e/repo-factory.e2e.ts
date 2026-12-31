@@ -86,7 +86,8 @@ test("a repo's own factory fills the choices, shows its Blueprint and runs", asy
   await expect(dialog.getByRole("group", { name: "Blueprint graph" })).toBeVisible();
   await page.keyboard.press("Escape");
 
-  expect(await readStart(page, "/api/tasks")).toMatchObject({
+  expect(await readStart(page, "/api/v1/runs")).toMatchObject({
+    kind: "blueprint",
     repo: { owner: "acme", name: "shop" },
     factory: "repo",
   });

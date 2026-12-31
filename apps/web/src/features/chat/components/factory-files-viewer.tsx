@@ -85,12 +85,12 @@ function groupFiles(
 function formatPinnedFooter(
   sourceKind: "repo" | "server",
   factoryName: string,
-  factorySource: FactorySource | undefined,
+  definitionSource: FactorySource | undefined,
   gitSha: string | undefined,
   readOnlyReason?: string,
 ): string {
-  if (sourceKind === "repo" && factorySource) {
-    const base = `Pinned to ${factorySource.owner}/${factorySource.name} (${factorySource.branch} at ${factorySource.commit.slice(0, 7)}). Later commits don't change this run.`;
+  if (sourceKind === "repo" && definitionSource) {
+    const base = `Pinned to ${definitionSource.owner}/${definitionSource.name} (${definitionSource.branch} at ${definitionSource.commit.slice(0, 7)}). Later commits don't change this run.`;
     return readOnlyReason ? `${base} ${readOnlyReason}` : base;
   }
   const commitPart = gitSha ? ` at ${gitSha.slice(0, 7)}` : "";
@@ -102,7 +102,7 @@ interface FactoryFilesViewerProps {
   filesAvailable: boolean;
   sourceKind: "repo" | "server";
   factoryName: string;
-  factorySource?: FactorySource;
+  definitionSource?: FactorySource;
   gitSha?: string;
   selectedPath?: string;
   onSelectPath: (path: string) => void;
@@ -119,7 +119,7 @@ export function FactoryFilesViewer({
   filesAvailable,
   sourceKind,
   factoryName,
-  factorySource,
+  definitionSource,
   gitSha,
   selectedPath,
   onSelectPath,
@@ -156,7 +156,7 @@ export function FactoryFilesViewer({
   }, [editRevision]);
 
   const baseFiles = reloadedBase?.files ?? files;
-  const baseCommit = reloadedBase?.commit ?? factorySource?.commit;
+  const baseCommit = reloadedBase?.commit ?? definitionSource?.commit;
 
   const baseByPath = useMemo(
     () => new Map(baseFiles.map((file) => [file.path, file])),
@@ -397,8 +397,8 @@ export function FactoryFilesViewer({
     );
   }
 
-  const repoShortName = factorySource?.name ?? factoryName;
-  const defaultBranch = factorySource?.branch ?? "main";
+  const repoShortName = definitionSource?.name ?? factoryName;
+  const defaultBranch = definitionSource?.branch ?? "main";
   const showEditFooter =
     canEdit &&
     (mode !== "view" ||
@@ -724,7 +724,7 @@ export function FactoryFilesViewer({
                   <div className="min-w-0 space-y-0.5">
                     <p className="flex items-center gap-1.5 font-medium text-status-ok">
                       <GitPullRequest className="size-3.5 shrink-0" aria-hidden />
-                      Opened PR #{prResponse.pr.number} in {factorySource?.owner}/{repoShortName}
+                      Opened PR #{prResponse.pr.number} in {definitionSource?.owner}/{repoShortName}
                     </p>
                     <p className="text-muted-foreground">
                       Branch <span className="text-foreground">{prResponse.branch}</span> →{" "}
@@ -953,7 +953,7 @@ export function FactoryFilesViewer({
             <div className="flex shrink-0 items-center gap-2 border-t border-border bg-card px-3 py-2 font-mono text-xs text-muted-foreground sm:px-4">
               <Lock className="size-3.5 shrink-0" aria-hidden />
               <p className="min-w-0 break-words">
-                {formatPinnedFooter(sourceKind, factoryName, factorySource, gitSha, readOnlyReason)}
+                {formatPinnedFooter(sourceKind, factoryName, definitionSource, gitSha, readOnlyReason)}
               </p>
             </div>
           )}

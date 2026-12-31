@@ -13,7 +13,7 @@ import { describeHowToAnswer, getOpenGates } from "./approvals.ts";
 import { canAsk } from "./ask.ts";
 import { createChatPrinter, toChatLines } from "./chat-lines.ts";
 import type { CliIo } from "./cli.ts";
-import { CliError } from "./cli-error.ts";
+import { CliError, exitCodeFor, type ExitMode, type FailureKind } from "./cli-error.ts";
 import { COMMAND } from "./names.ts";
 import { type ServerApi, UnavailableError } from "./server-api.ts";
 import { cleanText } from "./servers.ts";
@@ -28,17 +28,22 @@ const GIVE_UP_MS = 10 * 60_000;
 interface FollowOptions {
   /** The flag that makes another command use the same server. */
   sameServer: string;
+  /** Include the run kind in the JSON outcome (runs follow). */
+  includeKind?: boolean;
   isJson: boolean;
   /** Keep watching while someone else has to approve, also without a terminal. */
   waits: boolean;
   /** The first message was only just typed. */
   skipsPrompt?: boolean;
+  /** Exit code mapping mode. */
+  exitMode?: ExitMode;
 }
 
 /** What scripts get. */
 export interface Outcome {
   id: string;
   url: string;
+  kind?: "agent" | "blueprint";
   state: RequestItem["state"];
   title?: string;
   pr?: string;
@@ -132,12 +137,16 @@ export async function follow(io: CliIo, api: ServerApi, id: string, options: Fol
     noted.add(key);
   };
 
-  const finish = (chat: Chat, exitCode: number, text: string) => {
+  const finish = (chat: Chat, kind: FailureKind | "success", legacyCode: number, text: string) => {
     const approvals = getOpenGates(chat).map(({ stageName, prompt }) => ({ stage: stageName, question: prompt }));
-    const outcome: Outcome = { ...toOutcome(api, chat.request), ...(approvals.length > 0 ? { approvals } : {}) };
+    const outcome: Outcome = {
+      ...toOutcome(api, chat.request),
+      ...(options.includeKind && source ? { kind: source.kind === "task" ? "blueprint" : "agent" } : {}),
+      ...(approvals.length > 0 ? { approvals } : {}),
+    };
     if (options.isJson) io.stdout(`${JSON.stringify(outcome, null, 2)}\n`);
     else io.stdout(`\n${text}\n`);
-    return exitCode;
+    return kind === "success" ? 0 : exitCodeFor(kind, legacyCode, options.exitMode ?? "legacy");
   };
 
   /** Prints what's new. Gives an exit code when there's nothing more to wait for. */
@@ -152,7 +161,7 @@ export async function follow(io: CliIo, api: ServerApi, id: string, options: Fol
       const describe = (gates: GateRecord[]) => `${describeHowToAnswer(chat, gates, options.sameServer)}\n${open.length > 1 ? "\n" : "  "}${url}`;
       if (!canAsk() && !options.waits) {
         const what = open.length > 1 ? `${open.length} approvals. Answer each with one of its commands` : "an approval. Answer with one of these";
-        return finish(chat, 3, `Waiting for ${what}:\n${describe(open)}`);
+        return finish(chat, "approval_required", 3, `Waiting for ${what}:\n${describe(open)}`);
       }
       const unseen = open.filter((gate) => !noted.has(gate.id));
       for (const gate of unseen) noted.add(gate.id);
@@ -160,9 +169,9 @@ export async function follow(io: CliIo, api: ServerApi, id: string, options: Fol
     } else if (state === "stalled") {
       noteOnce(`stalled:${lastSeenAt}`, "\nThe agent has stopped responding. Still watching, in case the server picks it up again.");
     } else if (state === "failed" || state === "stopped") {
-      return finish(chat, 1, describeEnd(chat, url, printer.hasShownError));
+      return finish(chat, "work_failed", 1, describeEnd(chat, url, printer.hasShownError));
     } else if (state === "done" || state === "pr") {
-      return finish(chat, 0, describeEnd(chat, url, printer.hasShownError));
+      return finish(chat, "success", 0, describeEnd(chat, url, printer.hasShownError));
     }
     return undefined;
   }
@@ -240,7 +249,11 @@ export async function follow(io: CliIo, api: ServerApi, id: string, options: Fol
         if (lostAt === undefined) note("\nLost the connection. Trying again…");
         lostAt ??= Date.now();
         if (Date.now() - lostAt > GIVE_UP_MS) {
-          throw new CliError(`${err.message} The work may still be going on. Watch again: ${again}`);
+          throw new CliError(
+            `${err.message} The work may still be going on. Watch again: ${again}`,
+            2,
+            err.kind,
+          );
         }
         await Bun.sleep(retryMs);
         retryMs = Math.min(retryMs * 2, LONGEST_RETRY_MS);

@@ -17,16 +17,16 @@ import { sql } from "drizzle-orm";
  * PostgreSQL Drizzle schema matching schema-sqlite.ts for cloud deployments
  * (e.g. Azure Database for PostgreSQL + multi-replica Azure Container Apps).
  */
-export const pgWorkspaces = pgTable(
-  "workspaces",
+export const pgFactories = pgTable(
+  "factories",
   {
     id: text("id").primaryKey(),
     name: text("name").notNull(),
     goal: text("goal"),
     instructions: text("instructions"),
-    factoryChoice: text("factory_choice").notNull().default("auto"),
-    factoryName: text("factory_name"),
-    factorySourceJson: text("factory_source_json"),
+    definitionMode: text("definition_mode").notNull().default("auto"),
+    definitionName: text("definition_name"),
+    definitionSourceJson: text("definition_source_json"),
     reposJson: text("repos_json").notNull().default("[]"),
     status: text("status").notNull().default("active"),
     version: integer("version").notNull().default(0),
@@ -40,18 +40,18 @@ export const pgWorkspaces = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("idx_workspaces_status_updated").on(t.status, t.updatedAt)],
+  (t) => [index("idx_factories_status_updated").on(t.status, t.updatedAt)],
 );
 
-export const pgProjectTasks = pgTable(
-  "project_tasks",
+export const pgTasks = pgTable(
+  "tasks",
   {
     id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
+    factoryId: text("factory_id")
       .notNull()
-      .references(() => pgWorkspaces.id, { onDelete: "cascade" }),
+      .references(() => pgFactories.id, { onDelete: "cascade" }),
     taskKey: text("task_key").notNull(),
-    parentTaskId: text("parent_task_id").references((): AnyPgColumn => pgProjectTasks.id, {
+    parentTaskId: text("parent_task_id").references((): AnyPgColumn => pgTasks.id, {
       onDelete: "set null",
     }),
     title: text("title").notNull(),
@@ -61,26 +61,25 @@ export const pgProjectTasks = pgTable(
     tagsJson: text("tags_json").notNull().default("[]"),
     notes: text("notes"),
     linkedRunIdsJson: text("linked_run_ids_json").notNull().default("[]"),
-    linkedTaskIdsJson: text("linked_task_ids_json").notNull().default("[]"),
     prRefsJson: text("pr_refs_json").notNull().default("[]"),
     version: integer("version").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("idx_project_tasks_ws_key_uniq").on(t.workspaceId, t.taskKey),
-    index("idx_project_tasks_ws_status_updated").on(t.workspaceId, t.status, t.updatedAt),
-    index("idx_project_tasks_ws_parent").on(t.workspaceId, t.parentTaskId),
+    uniqueIndex("idx_tasks_factory_key_uniq").on(t.factoryId, t.taskKey),
+    index("idx_tasks_factory_status_updated").on(t.factoryId, t.status, t.updatedAt),
+    index("idx_tasks_factory_parent").on(t.factoryId, t.parentTaskId),
   ],
 );
 
-export const pgProjectDocuments = pgTable(
-  "project_documents",
+export const pgLibraryDocuments = pgTable(
+  "library_documents",
   {
     id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
+    factoryId: text("factory_id")
       .notNull()
-      .references(() => pgWorkspaces.id, { onDelete: "cascade" }),
+      .references(() => pgFactories.id, { onDelete: "cascade" }),
     path: text("path").notNull(),
     contentType: text("content_type").notNull(),
     blobKey: text("blob_key").notNull(),
@@ -93,18 +92,18 @@ export const pgProjectDocuments = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("idx_project_documents_ws_path_uniq").on(t.workspaceId, t.path),
-    index("idx_project_documents_ws_path").on(t.workspaceId, t.path),
+    uniqueIndex("idx_library_documents_factory_path_uniq").on(t.factoryId, t.path),
+    index("idx_library_documents_factory_path").on(t.factoryId, t.path),
   ],
 );
 
-export const pgProjectDocumentRevisions = pgTable(
-  "project_document_revisions",
+export const pgLibraryDocumentRevisions = pgTable(
+  "library_document_revisions",
   {
     id: text("id").primaryKey(),
     documentId: text("document_id")
       .notNull()
-      .references(() => pgProjectDocuments.id, { onDelete: "cascade" }),
+      .references(() => pgLibraryDocuments.id, { onDelete: "cascade" }),
     version: integer("version").notNull(),
     blobKey: text("blob_key").notNull(),
     sizeBytes: integer("size_bytes").notNull(),
@@ -114,18 +113,18 @@ export const pgProjectDocumentRevisions = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("idx_project_doc_revisions_doc_ver_uniq").on(t.documentId, t.version),
-    index("idx_project_doc_revisions_doc_ver").on(t.documentId, t.version),
+    uniqueIndex("idx_library_doc_revisions_doc_ver_uniq").on(t.documentId, t.version),
+    index("idx_library_doc_revisions_doc_ver").on(t.documentId, t.version),
   ],
 );
 
-export const pgWorkspaceMessages = pgTable(
-  "workspace_messages",
+export const pgFactoryMessages = pgTable(
+  "factory_messages",
   {
     id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
+    factoryId: text("factory_id")
       .notNull()
-      .references(() => pgWorkspaces.id, { onDelete: "cascade" }),
+      .references(() => pgFactories.id, { onDelete: "cascade" }),
     seq: integer("seq").notNull(),
     role: text("role").notNull(),
     content: text("content").notNull(),
@@ -135,8 +134,8 @@ export const pgWorkspaceMessages = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("idx_workspace_messages_ws_seq_uniq").on(t.workspaceId, t.seq),
-    index("idx_workspace_messages_ws_seq").on(t.workspaceId, t.seq),
+    uniqueIndex("idx_factory_messages_factory_seq_uniq").on(t.factoryId, t.seq),
+    index("idx_factory_messages_factory_seq").on(t.factoryId, t.seq),
   ],
 );
 
@@ -144,9 +143,9 @@ export const pgCoordinatorEvents = pgTable(
   "coordinator_events",
   {
     id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
+    factoryId: text("factory_id")
       .notNull()
-      .references(() => pgWorkspaces.id, { onDelete: "cascade" }),
+      .references(() => pgFactories.id, { onDelete: "cascade" }),
     kind: text("kind").notNull(),
     dedupeKey: text("dedupe_key"),
     payloadJson: text("payload_json").notNull(),
@@ -158,9 +157,9 @@ export const pgCoordinatorEvents = pgTable(
     processedAt: timestamp("processed_at", { withTimezone: true }),
   },
   (t) => [
-    index("idx_coord_events_ws_status_avail").on(t.workspaceId, t.status, t.availableAt),
+    index("idx_coord_events_factory_status_avail").on(t.factoryId, t.status, t.availableAt),
     uniqueIndex("idx_coord_events_dedupe")
-      .on(t.workspaceId, t.dedupeKey)
+      .on(t.factoryId, t.dedupeKey)
       .where(sql`${t.dedupeKey} IS NOT NULL`),
   ],
 );
@@ -174,14 +173,14 @@ export const pgFactorySnapshots = pgTable("factory_snapshots", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const pgTasks = pgTable(
-  "tasks",
+export const pgBlueprintRuns = pgTable(
+  "blueprint_runs",
   {
     id: text("id").primaryKey(),
     snapshotId: text("snapshot_id")
       .notNull()
       .references(() => pgFactorySnapshots.id),
-    workspaceId: text("workspace_id").references(() => pgWorkspaces.id, { onDelete: "set null" }),
+    factoryId: text("factory_id").references(() => pgFactories.id, { onDelete: "set null" }),
     triggerSource: text("trigger_source").notNull(),
     triggerPayload: jsonb("trigger_payload"),
     prompt: text("prompt").notNull(),
@@ -190,7 +189,7 @@ export const pgTasks = pgTable(
     errorMessage: text("error_message"),
     version: integer("version").notNull().default(0),
     budget: jsonb("budget"),
-    factorySource: jsonb("factory_source"),
+    definitionSource: jsonb("definition_source"),
     retriedAt: timestamp("retried_at", { withTimezone: true }),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
@@ -198,18 +197,18 @@ export const pgTasks = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    index("pg_idx_tasks_status_updated").on(t.status, t.updatedAt),
-    index("idx_tasks_workspace").on(t.workspaceId, t.updatedAt),
+    index("pg_idx_blueprint_runs_status_updated").on(t.status, t.updatedAt),
+    index("idx_blueprint_runs_factory").on(t.factoryId, t.updatedAt),
   ],
 );
 
-export const pgTaskSessions = pgTable(
-  "task_sessions",
+export const pgBlueprintRunSessions = pgTable(
+  "blueprint_run_sessions",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id")
+    blueprintRunId: text("blueprint_run_id")
       .notNull()
-      .references(() => pgTasks.id),
+      .references(() => pgBlueprintRuns.id),
     workerName: text("worker_name").notNull(),
     isRoot: boolean("is_root").notNull().default(false),
     parentSessionId: text("parent_session_id"),
@@ -222,8 +221,8 @@ export const pgTaskSessions = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    index("idx_task_sessions_task").on(t.taskId),
-    index("idx_task_sessions_worker").on(t.taskId, t.workerName),
+    index("idx_blueprint_run_sessions_run").on(t.blueprintRunId),
+    index("idx_blueprint_run_sessions_worker").on(t.blueprintRunId, t.workerName),
   ],
 );
 
@@ -231,8 +230,8 @@ export const pgRuns = pgTable(
   "runs",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id").references(() => pgTasks.id),
-    workspaceId: text("workspace_id").references(() => pgWorkspaces.id, { onDelete: "set null" }),
+    blueprintRunId: text("blueprint_run_id").references(() => pgBlueprintRuns.id),
+    factoryId: text("factory_id").references(() => pgFactories.id, { onDelete: "set null" }),
     parentRunId: text("parent_run_id"),
     sessionId: text("session_id"),
     scopePath: jsonb("scope_path").notNull(),
@@ -240,9 +239,9 @@ export const pgRuns = pgTable(
     title: text("title"),
     triggerSource: text("trigger_source").notNull().default("blueprint"),
     externalRef: text("external_ref"),
-    factoryName: text("factory_name"),
+    definitionName: text("definition_name"),
     factorySnapshotId: text("factory_snapshot_id"),
-    factorySource: jsonb("factory_source"),
+    definitionSource: jsonb("definition_source"),
     workerName: text("worker_name").notNull(),
     harnessType: text("harness_type").notNull(),
     model: text("model"),
@@ -270,11 +269,11 @@ export const pgRuns = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    index("pg_idx_runs_task").on(t.taskId),
+    index("pg_idx_runs_blueprint_run").on(t.blueprintRunId),
     index("pg_idx_runs_status_updated").on(t.status, t.updatedAt),
     index("pg_idx_runs_parent").on(t.parentRunId),
     index("idx_runs_session").on(t.sessionId),
-    index("idx_runs_workspace").on(t.workspaceId, t.updatedAt),
+    index("idx_runs_factory").on(t.factoryId, t.updatedAt),
   ],
 );
 
@@ -302,9 +301,9 @@ export const pgGates = pgTable(
   "gates",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id")
+    blueprintRunId: text("blueprint_run_id")
       .notNull()
-      .references(() => pgTasks.id),
+      .references(() => pgBlueprintRuns.id),
     runId: text("run_id")
       .notNull()
       .references(() => pgRuns.id),
@@ -321,7 +320,10 @@ export const pgGates = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     answeredAt: timestamp("answered_at", { withTimezone: true }),
   },
-  (t) => [index("pg_idx_gates_status").on(t.status), index("pg_idx_gates_task").on(t.taskId)],
+  (t) => [
+    index("pg_idx_gates_status").on(t.status),
+    index("pg_idx_gates_blueprint_run").on(t.blueprintRunId),
+  ],
 );
 
 export const pgUserQuestions = pgTable(
@@ -329,8 +331,8 @@ export const pgUserQuestions = pgTable(
   {
     id: text("id").primaryKey(),
     runId: text("run_id"),
-    taskId: text("task_id"),
-    workspaceId: text("workspace_id"),
+    blueprintRunId: text("blueprint_run_id"),
+    factoryId: text("factory_id"),
     questionsJson: jsonb("questions_json").notNull(),
     status: text("status").notNull().default("open"),
     answersJson: jsonb("answers_json"),
@@ -341,8 +343,8 @@ export const pgUserQuestions = pgTable(
   (t) => [
     index("pg_idx_user_questions_status").on(t.status),
     index("pg_idx_user_questions_run").on(t.runId),
-    index("pg_idx_user_questions_task").on(t.taskId),
-    index("pg_idx_user_questions_workspace").on(t.workspaceId),
+    index("pg_idx_user_questions_blueprint_run").on(t.blueprintRunId),
+    index("pg_idx_user_questions_factory").on(t.factoryId),
   ],
 );
 
@@ -350,7 +352,7 @@ export const pgEvents = pgTable(
   "events",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id").references(() => pgTasks.id),
+    blueprintRunId: text("blueprint_run_id").references(() => pgBlueprintRuns.id),
     runId: text("run_id"),
     stageName: text("stage_name"),
     seq: integer("seq").notNull(),
@@ -359,7 +361,7 @@ export const pgEvents = pgTable(
     ts: timestamp("ts", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    index("pg_idx_events_task_seq").on(t.taskId, t.seq),
+    index("pg_idx_events_blueprint_run_seq").on(t.blueprintRunId, t.seq),
     index("pg_idx_events_run_seq").on(t.runId, t.seq),
   ],
 );
@@ -368,7 +370,7 @@ export const pgScores = pgTable(
   "scores",
   {
     id: text("id").primaryKey(),
-    taskId: text("task_id").references(() => pgTasks.id),
+    blueprintRunId: text("blueprint_run_id").references(() => pgBlueprintRuns.id),
     runId: text("run_id"),
     stageName: text("stage_name"),
     scorerName: text("scorer_name").notNull(),
@@ -379,23 +381,29 @@ export const pgScores = pgTable(
     modelUsed: text("model_used"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("pg_idx_scores_task").on(t.taskId), index("pg_idx_scores_run").on(t.runId)],
+  (t) => [
+    index("pg_idx_scores_blueprint_run").on(t.blueprintRunId),
+    index("pg_idx_scores_run").on(t.runId),
+  ],
 );
 
 export const pgMissingScores = pgTable(
   "missing_scores",
   {
-    /** The run, or the task if the scorer looks at the whole task. */
+    /** The run, or the Blueprint Run if the scorer looks at the whole Blueprint Run. */
     targetId: text("target_id").notNull(),
     scorerName: text("scorer_name").notNull(),
-    taskId: text("task_id").references(() => pgTasks.id),
+    blueprintRunId: text("blueprint_run_id").references(() => pgBlueprintRuns.id),
     runId: text("run_id"),
     stageName: text("stage_name"),
     model: text("model"),
     reason: text("reason").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
-  (t) => [primaryKey({ columns: [t.targetId, t.scorerName] }), index("pg_idx_missing_scores_task").on(t.taskId)],
+  (t) => [
+    primaryKey({ columns: [t.targetId, t.scorerName] }),
+    index("pg_idx_missing_scores_blueprint_run").on(t.blueprintRunId),
+  ],
 );
 
 export const pgRunMailbox = pgTable(
@@ -463,6 +471,25 @@ export const pgWebhookDeliveries = pgTable(
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.webhookName, t.deliveryId] })],
+);
+
+export const pgIdempotencyKeys = pgTable(
+  "idempotency_keys",
+  {
+    principal: text("principal").notNull(),
+    keyHash: text("key_hash").notNull(),
+    method: text("method").notNull(),
+    path: text("path").notNull(),
+    requestHash: text("request_hash").notNull(),
+    responseStatus: integer("response_status").notNull(),
+    responseBody: text("response_body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.principal, t.keyHash] }),
+    index("idx_idempotency_keys_expires").on(t.expiresAt),
+  ],
 );
 
 // ---------------------------------------------------------------------------

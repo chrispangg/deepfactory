@@ -17,7 +17,7 @@ deepfactory validate examples/sample-factory
 Valid Open Factory Spec v0.2.0: acme-engineering (3 workers, 1 runners, 4 blueprint stages, 1 scorers)
 ```
 
-Pass `--json` in CI pipelines to receive machine-readable counts and diagnostics (exits `1` on any error):
+Pass `--format json` (or the `--json` alias) in CI pipelines to receive machine-readable counts and diagnostics (exits `1` on any error, in both legacy and agent exit-code modes). `--jq <expr>` can filter the JSON without a system `jq` binary: `deepfactory validate examples/sample-factory --format json --jq '{ok, factoryName}'`.
 
 ```bash
 deepfactory validate examples/sample-factory --json
@@ -65,6 +65,8 @@ For a private repo, set the same git token the server uses, such as `GITHUB_TOKE
 
 Prints the fully flattened `CompiledFactory` IR after applying `workerDefaults`, `scorerDefaults`, skill inheritance, and `runnerHash` calculation:
 
+Use `--factory-dir <path>` to point at another definition directory (the legacy path-style `--factory <path>` warns and still works on local/runtime commands; `--dir <path>` is an alias). On remote-first Factory commands (`factory`, `task`, `runs`, `library`, `gate` remote, `inbox`, `blueprint`), `--factory <id|name>` selects the Factory instead. See the [CLI Reference](/docs/reference/cli#factory-manager-cli-factory-task-runs-blueprint-library-gate-inbox) for those commands and the shared machine contract (`--format json`, `--jq`, `--exit-codes=agent`, `--yes`).
+
 ```bash
 # Full factory summary
 deepfactory inspect examples/sample-factory
@@ -106,6 +108,18 @@ DeepFactory Doctor:
   [MISSING] secret:SENTRY_WEBHOOK_SECRET: missing from env and .env.secrets
   [OK] runtime-profile: state=sqlite, artifacts=local-fs, secrets=env, sandbox=docker
 ```
+
+## Agent Setup & Reference
+
+Coding agents driving a Factory can install the bundled coordinator skill and print the version-matched agent reference without a server or network:
+
+```bash
+deepfactory setup --agent pi --project --dry-run
+deepfactory setup --agent pi --project
+deepfactory docs agents --format json
+```
+
+Supported targets are Claude Code (`.claude/skills/` or `~/.claude/skills/`), Cursor (`.cursor/skills/` or `~/.cursor/skills/`), Codex (`.codex/skills/` or `$CODEX_HOME/skills/`) and Pi/DeepFactory project agents (`.agents/skills/` or `~/.pi/agent/skills/`). Existing differing skills require `--force`; `--dry-run` plans without writing, and `setup` never writes keys/config or `AGENTS.md`. See [Agent Setup & Reference](/docs/reference/cli#agent-setup-and-reference) for flags, detection, and JSON output, and [Factory Manager](/docs/cloud-runs/factory-manager) for the coordinator workflow and gate handoff.
 
 ## Recommended CI Gate
 

@@ -31,12 +31,25 @@ import {
 } from "@/lib/api-client";
 import type { FactoryResponse } from "@/types/api";
 
-const ROLE_SUMMARIES = {
+const ROLE_SUMMARIES: Record<string, string> = {
   admin: "Admin. You can run agents, approve gates, run benchmarks, manage users and invitations, providers, repo secrets and the server factory.",
   member: "Member. You can run agents, approve gates, use benchmarks and manage your own personal API keys.",
   operator: "Member. You can run agents, approve gates, use benchmarks and manage your own personal API keys.",
   viewer: "Viewer. You can see runs and reports, but not start work or change settings.",
-} as const;
+  owner:
+    "Factory owner. You can manage factory settings, message the Factory Manager, manage Tasks, Runs, and the Factory Library, and answer gates.",
+  manager:
+    "Factory manager. You can message the Factory Manager and manage Tasks, Runs, and the Factory Library, but not change factory settings or answer gates.",
+  approver:
+    "Factory approver. You can read this factory and answer human approval gates, but not start work or change settings.",
+};
+
+function roleSummary(role: string, scoped: boolean): string {
+  if (scoped && role === "viewer") {
+    return "Factory viewer. You can read this factory, but not start work or change settings.";
+  }
+  return ROLE_SUMMARIES[role] ?? `Role: ${role}.`;
+}
 
 function DetailRow({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -78,6 +91,7 @@ export function AccountView({
   const authenticated = Boolean(authState?.authenticated && !isSampleMode);
   const user = authState?.authenticated ? authState : null;
   const displayName = user?.name || user?.email || user?.user || null;
+  const scopedFactories = authState?.factories ?? [];
 
   const [apiKeys, setApiKeys] = useState<AccountApiKey[]>([]);
   const [loadingKeys, setLoadingKeys] = useState(false);
@@ -228,9 +242,16 @@ export function AccountView({
                   <p className="font-mono text-xs text-muted-foreground">{user.email}</p>
                 )}
                 {authState?.role && (
-                  <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
-                    {ROLE_SUMMARIES[authState.role]}
-                  </p>
+                  <div className="space-y-1">
+                    <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
+                      {roleSummary(authState.role, scopedFactories.length > 0)}
+                    </p>
+                    {scopedFactories.length > 0 && (
+                      <p className="font-mono text-xs text-muted-foreground">
+                        Factory scope: {scopedFactories.join(", ")}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
               <Button variant="outline" disabled={loggingOut} onClick={() => void handleLogout()}>

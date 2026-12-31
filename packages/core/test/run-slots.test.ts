@@ -88,7 +88,7 @@ describe("RunSlots", () => {
       const fullRepos: string[][] = [];
       await slots.fill(child, async (full) => {
         fullRepos.push(full);
-        return { id: "child", factorySource: { codeForge: "github", owner: "A", name: "a" } } as unknown as RunRecord;
+        return { id: "child", definitionSource: { codeForge: "github", owner: "A", name: "a" } } as unknown as RunRecord;
       });
       expect(fullRepos).toEqual([[]]);
       expect(child.repo).toBe("github/a/a");

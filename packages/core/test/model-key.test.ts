@@ -316,7 +316,7 @@ describe("a run whose model the server calls", () => {
       compiledIr: factory,
       createdAt: now,
     });
-    await stateStore.createTask({
+    await stateStore.createBlueprintRun({
       id: "task-1",
       snapshotId: "snapshot-1",
       triggerSource: "test",
@@ -326,7 +326,7 @@ describe("a run whose model the server calls", () => {
       createdAt: now,
       updatedAt: now,
     });
-    const { run } = await engine.enqueueRun({ prompt: "ask one", worker: "coder", taskId: "task-1" }, { deferWake: true });
+    const { run } = await engine.enqueueRun({ prompt: "ask one", worker: "coder", blueprintRunId: "task-1" }, { deferWake: true });
     expect((await engine.executeRun(run.id)).status).toBe("succeeded");
     const { errors } = await read(run.id);
     expect(errors).toHaveLength(warnings);
@@ -423,8 +423,8 @@ describe.skipIf(!DOCKER_IMAGE)("in a real Docker sandbox", () => {
     const { createEngine, read } = createSetup(create(provider.url));
     const engine = createEngine();
     // A repo's own factory has the strictest rules, so an agent that works there works everywhere.
-    const factorySource: FactorySource = { codeForge: "github", owner: "acme", name: "shop", branch: "main", commit: "abc" };
-    const { run } = await engine.enqueueRun({ prompt: "Say hello.", worker: "coder", factorySource }, { deferWake: true });
+    const definitionSource: FactorySource = { codeForge: "github", owner: "acme", name: "shop", branch: "main", commit: "abc" };
+    const { run } = await engine.enqueueRun({ prompt: "Say hello.", worker: "coder", definitionSource }, { deferWake: true });
 
     const first = await engine.executeRun(run.id);
     const { said, errors } = await read(run.id);

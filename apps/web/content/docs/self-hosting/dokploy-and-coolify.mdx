@@ -35,6 +35,9 @@ CONTROL_PLANE_URL=https://foundry.example.com
 
 # Accounts: the first visitor creates the instance admin, then invites teammates
 DEEPFACTORY_AUTH_ENABLED=true
+# Optional static compatibility / factory-scoped keys:
+# DEEPFACTORY_API_KEYS=admin:admin:<32-char-secret>,ops:operator:<32-char-secret>,ro:viewer:<32-char-secret>
+# DEEPFACTORY_FACTORY_KEYS=agent:manager@ws-1234:sf_key_agent_...
 DEEPFACTORY_SESSION_SECRET=<64-hex-random-secret>
 DEEPFACTORY_PUBLIC_URL=https://foundry.example.com
 # Optional Google / GitHub OAuth sign-in
@@ -142,7 +145,7 @@ When using `docker-compose.yml` on Linux VPS hosts, verify `DEEPFACTORY_CONTROL_
 ## Upgrades & Rollbacks
 
 - **Schema safety** — `PgStateStore` runs idempotent DDL migrations automatically on startup (`autoMigrate: true`), so upgrading the container image upgrades PostgreSQL cleanly without manual migration commands.
-- **Sign-in** — Sign-in now uses Better Auth accounts (Google/GitHub OAuth + email/password) with invitation-only onboarding and personal API keys. Shared `DEEPFACTORY_API_KEYS` are no longer accepted. On an upgraded database, create an account through the setup/invite flow and replace old keys with personal API keys. See [When No Keys Are Set](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
+- **Sign-in** — Sign-in now uses Better Auth accounts (Google/GitHub OAuth + email/password) with invitation-only onboarding and personal API keys. Explicitly configured static/factory-scoped keys (`DEEPFACTORY_API_KEYS` / `DEEPFACTORY_FACTORY_KEYS` or runtime.yaml `apiKeys`) remain supported for automation; on an upgraded database, create an account through the setup/invite flow and prefer personal API keys. See [When No Keys Are Set](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
 - **Running tasks** — You can redeploy while a Blueprint is running. The stage in progress [starts again once](/docs/concepts/blueprints-and-gates#server-restarts), so a second redeploy during the same stage fails the task. Tasks an older version left on "running" also continue, about a minute after the upgrade. Stop the ones you no longer want before you upgrade.
 - **Worker names** — A run or child run that names a worker your factory doesn't have is now refused. It used to start without that worker's settings. A child run without a name now gets [its parent's worker](/docs/cloud-runs/multi-agent-orchestration#permission-boundaries-spawnableby), not the foreman.
 - **Approvals and conditions** — Blueprints with several gates on a stage, gates on a group, or conditions on a start or a group [now follow all of them](/docs/concepts/blueprints-and-gates#blueprints-written-for-earlier-versions), so tasks may ask for approvals they didn't before.

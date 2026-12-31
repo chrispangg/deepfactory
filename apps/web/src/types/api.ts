@@ -188,7 +188,7 @@ export type FactoryEditPrResponse =
 export interface RunFactoryResponse {
   snapshotId: string;
   sourceKind: "repo" | "server";
-  factorySource?: FactorySource;
+  definitionSource?: FactorySource;
   gitSha?: string;
   factory: FactoryInfo;
   blueprintGraph: BlueprintGraphPayload;
@@ -249,12 +249,13 @@ export type RepoFactoryCheck =
       notices: string[];
     };
 
-export interface TaskRecord {
+export interface BlueprintRunRecord {
   id: string;
-  workspaceId?: string;
+  kind?: "blueprint";
+  factoryId?: string;
   snapshotId: string;
   /** Missing when it uses the server's own factory. */
-  factorySource?: FactorySource;
+  definitionSource?: FactorySource;
   triggerSource: string;
   prompt: string;
   status: "queued" | "running" | "waiting_on_gate" | "completed" | "failed" | "cancelled";
@@ -265,6 +266,9 @@ export interface TaskRecord {
   retriedAt?: string;
   /** Why the task failed, when none of its runs can say. */
   errorMessage?: string;
+  triggerPayload?: Record<string, unknown>;
+  prUrl?: string;
+  prRefs?: TaskPrRef[];
   createdAt: string;
   updatedAt: string;
 }
@@ -303,6 +307,8 @@ export type RunStatus =
   | "cancelling"
   | "cancelled";
 
+export type RunKind = "agent" | "blueprint";
+
 /** The agent of one run, as the server recorded it when the run started. */
 export interface RunAgent {
   harnessType: string;
@@ -316,8 +322,11 @@ export interface RunAgent {
 
 export interface RunRecord extends RunAgent {
   id: string;
+  kind?: RunKind;
+  /** Board Task linked to this Run, when any. */
   taskId?: string;
-  workspaceId?: string;
+  blueprintRunId?: string;
+  factoryId?: string;
   parentRunId?: string;
   /** The task session (worker conversation) this run belongs to. */
   sessionId?: string;
@@ -326,9 +335,9 @@ export interface RunRecord extends RunAgent {
   title?: string;
   triggerSource?: string;
   externalRef?: string;
-  factoryName?: string;
+  definitionName?: string;
   /** Missing when it uses the server's own factory. */
-  factorySource?: FactorySource;
+  definitionSource?: FactorySource;
   workerName: string;
   harnessSessionId?: string;
   reasoningLevel?: string;
@@ -431,8 +440,8 @@ export interface UserQuestionAnswer {
 export interface UserQuestionRecord {
   id: string;
   runId?: string;
-  taskId?: string;
-  workspaceId?: string;
+  blueprintRunId?: string;
+  factoryId?: string;
   questions: UserQuestionItem[];
   status: "open" | "answered";
   answers?: UserQuestionAnswer[];
@@ -442,6 +451,7 @@ export interface UserQuestionRecord {
 }
 
 export interface RunDetailResponse {
+  kind?: RunKind;
   run: RunRecord;
   messages: RunMessageRecord[];
   eventsCount: number;
@@ -528,7 +538,7 @@ export interface RunDiffResponse {
 
 export interface GateRecord {
   id: string;
-  taskId: string;
+  blueprintRunId: string;
   runId: string;
   stageName: string;
   gateName: string;
@@ -547,7 +557,7 @@ export interface GateRecord {
 
 export interface EventRecord {
   seq: number;
-  taskId?: string;
+  blueprintRunId?: string;
   runId?: string;
   stageName?: string;
   event: Record<string, unknown> & { kind: string };
@@ -556,7 +566,7 @@ export interface EventRecord {
 
 export interface ScoreRecord {
   id: string;
-  taskId?: string;
+  blueprintRunId?: string;
   runId?: string;
   stageName?: string;
   scorerName: string;
@@ -570,7 +580,7 @@ export interface ScoreRecord {
 
 /** A scorer whose model gave no answer that can be used. */
 export interface MissingScoreRecord {
-  taskId?: string;
+  blueprintRunId?: string;
   runId?: string;
   stageName?: string;
   scorerName: string;
@@ -594,8 +604,10 @@ export interface StageRun {
   sentBackBy?: string;
 }
 
-export interface TaskListItem {
-  task: TaskRecord;
+export interface BlueprintRunListItem {
+  task: BlueprintRunRecord;
+  prUrl?: string;
+  prRefs?: TaskPrRef[];
   runsCount: number;
   activeStage?: string;
   /** One entry per stage the task has run, in the order it first reached them. */
@@ -610,7 +622,7 @@ export interface TaskListItem {
   missingScores?: MissingScoreRecord[];
 }
 
-export interface TaskSessionSummary {
+export interface BlueprintRunSessionSummary {
   id: string;
   workerName: string;
   isRoot?: boolean;
@@ -628,12 +640,13 @@ export interface TaskSessionSummary {
   updatedAt: string;
 }
 
-export interface TaskDetailResponse {
-  task: TaskRecord;
+export interface BlueprintRunDetailResponse {
+  kind?: "blueprint";
+  task: BlueprintRunRecord;
   runs: RunRecord[];
   stages?: StageRun[];
   /** Each worker conversation of the task, the Factory Foreman's root session first. */
-  sessions?: TaskSessionSummary[];
+  sessions?: BlueprintRunSessionSummary[];
   foremanRunId?: string;
   gates: GateRecord[];
   /** AskUserQuestion records asked by the task's agents. */
@@ -648,6 +661,8 @@ export interface TaskDetailResponse {
   reachedLimit?: string;
   /** The Blueprint it follows. Missing when that's the server's. */
   blueprintGraph?: BlueprintGraphPayload;
+  prUrl?: string;
+  prRefs?: TaskPrRef[];
 }
 
 export interface EnrichedGate {
@@ -927,21 +942,21 @@ export interface OnboardingUpdateRequest {
 }
 
 // Factory Manager Workspaces (/api/v1/workspaces)
-export type WorkspaceStatus = "active" | "paused" | "archived";
-export type WorkspaceFactoryChoice = "auto" | "repo" | "server";
-export type WorkspaceMessageRole = "user" | "assistant" | "system";
+export type FactoryStatus = "active" | "paused" | "archived";
+export type FactoryDefinitionMode = "auto" | "repo" | "server";
+export type FactoryMessageRole = "user" | "assistant" | "system";
 
-export interface WorkspaceRecord {
+export interface FactoryRecord {
   id: string;
   name: string;
   goal?: string;
   instructions?: string;
-  factoryChoice: WorkspaceFactoryChoice;
-  factoryName?: string;
-  factorySource?: FactorySource;
+  definitionMode: FactoryDefinitionMode;
+  definitionName?: string;
+  definitionSource?: FactorySource;
   /** 0..N attached repositories (`[]` for docs/research workspaces). */
   repos: RunRepoSpec[];
-  status: WorkspaceStatus;
+  status: FactoryStatus;
   version: number;
   leaseOwner?: string;
   leaseExpiresAt?: string;
@@ -953,14 +968,14 @@ export interface WorkspaceRecord {
   updatedAt: string;
 }
 
-export interface WorkspaceSummaryItem {
-  workspace: WorkspaceRecord;
+export interface FactorySummaryItem {
+  factory: FactoryRecord;
   activeRunsCount: number;
-  activeTasksCount: number;
+  activeBlueprintRunsCount: number;
   openGatesCount: number;
 }
 
-export interface WorkspaceToolCallSummary {
+export interface FactoryToolCallSummary {
   id?: string;
   name: string;
   arguments?: Record<string, unknown>;
@@ -969,13 +984,13 @@ export interface WorkspaceToolCallSummary {
   error?: string;
 }
 
-export interface WorkspaceMessageRecord {
+export interface FactoryMessageRecord {
   id: string;
-  workspaceId: string;
+  factoryId: string;
   seq: number;
-  role: WorkspaceMessageRole;
+  role: FactoryMessageRole;
   content: string;
-  toolCalls?: WorkspaceToolCallSummary[];
+  toolCalls?: FactoryToolCallSummary[];
   triggerEventIds?: string[];
   usage?: {
     inputTokens: number;
@@ -986,37 +1001,38 @@ export interface WorkspaceMessageRecord {
   createdAt: string;
 }
 
-export interface WorkspaceDetailResponse {
-  workspace: WorkspaceRecord;
-  messages: WorkspaceMessageRecord[];
+export interface FactoryDetailResponse {
+  factory: FactoryRecord;
+  messages: FactoryMessageRecord[];
   runs: RunRecord[];
-  tasks: TaskRecord[];
+  blueprintRuns: BlueprintRunRecord[];
   gates: GateRecord[];
   /** Open AskUserQuestion records from the workspace's runs and tasks. */
   questions?: UserQuestionRecord[];
 }
 
-export interface CreateWorkspaceRequest {
+export interface CreateFactoryRequest {
   name: string;
   goal?: string;
   instructions?: string;
   repos?: RunRepoSpec[];
-  factoryChoice?: WorkspaceFactoryChoice;
-  factoryName?: string;
+  definitionMode?: FactoryDefinitionMode;
+  definitionName?: string;
 }
 
-export interface UpdateWorkspaceRequest {
+export interface UpdateFactoryRequest {
   name?: string;
   goal?: string | null;
   instructions?: string | null;
   repos?: RunRepoSpec[];
-  factoryChoice?: WorkspaceFactoryChoice;
-  status?: WorkspaceStatus;
+  definitionMode?: FactoryDefinitionMode;
+  definitionName?: string | null;
+  status?: FactoryStatus;
   expectedVersion?: number;
 }
 
 // Workspace Project Task Board (/api/v1/workspaces/:id/tasks)
-export type ProjectTaskStatus =
+export type TaskStatus =
   | "queued"
   | "in_progress"
   | "needs_you"
@@ -1024,110 +1040,161 @@ export type ProjectTaskStatus =
   | "done"
   | "cancelled";
 
-export type ProjectTaskPriority = "low" | "medium" | "high" | "urgent";
+export type TaskPriority = "low" | "medium" | "high" | "urgent";
 
-export interface ProjectTaskPrRef {
+export interface TaskPrRef {
   url: string;
   number?: number;
   repo?: string;
+  title?: string;
   status?: string;
+  state?: "open" | "draft" | "merged" | "closed";
 }
 
-export interface ProjectTaskRecord {
+export interface TaskRecord {
   id: string;
-  workspaceId: string;
+  factoryId: string;
   taskKey: string;
   parentTaskId?: string;
   title: string;
   description?: string;
-  status: ProjectTaskStatus;
-  priority: ProjectTaskPriority;
+  status: TaskStatus;
+  priority: TaskPriority;
   tags: string[];
   notes?: string;
   linkedRunIds: string[];
-  linkedTaskIds: string[];
-  prRefs: ProjectTaskPrRef[];
+  prRefs: TaskPrRef[];
   version: number;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface CreateProjectTaskRequest {
+export interface CreateTaskRequest {
   title: string;
   description?: string;
-  status?: ProjectTaskStatus;
-  priority?: ProjectTaskPriority;
+  status?: TaskStatus;
+  priority?: TaskPriority;
   parentTaskId?: string;
   tags?: string[];
   notes?: string;
   linkedRunIds?: string[];
+  linkedBlueprintRunIds?: string[];
   linkedTaskIds?: string[];
-  prRefs?: ProjectTaskPrRef[];
+  prRefs?: TaskPrRef[];
+  start?: TaskStartRequest;
 }
 
-export interface UpdateProjectTaskRequest {
+export interface UpdateTaskRequest {
   title?: string;
   description?: string | null;
-  status?: ProjectTaskStatus;
-  priority?: ProjectTaskPriority;
+  status?: TaskStatus;
+  priority?: TaskPriority;
   parentTaskId?: string | null;
   tags?: string[];
   notes?: string | null;
   linkedRunIds?: string[];
+  linkedBlueprintRunIds?: string[];
   linkedTaskIds?: string[];
-  prRefs?: ProjectTaskPrRef[];
+  prRefs?: TaskPrRef[];
   expectedVersion?: number;
 }
 
-// Workspace Library (/api/v1/workspaces/:id/documents)
-export type ProjectDocumentAuthorKind = "human" | "manager" | "foreman" | "worker";
+export interface TaskStartBlueprintRequest {
+  kind: "blueprint";
+  prompt?: string;
+  repo?: RunRepoSpec;
+  startStage?: string;
+  budget?: TaskBudget;
+}
 
-export interface ProjectDocumentRecord {
+export interface TaskStartAgentRequest {
+  kind: "agent";
+  prompt?: string;
+  worker?: string;
+  harness?: string;
+  model?: string;
+  reasoningLevel?: string;
+  runner?: string;
+  repo?: RunRepoSpec;
+  budget?: { maxRunTokens?: number; maxRunCostUsd?: number };
+}
+
+export type TaskStartRequest = TaskStartBlueprintRequest | TaskStartAgentRequest;
+
+export interface RunSummary {
+  kind: RunKind;
   id: string;
-  workspaceId: string;
+  status: string;
+  title?: string;
+  prompt?: string;
+  factoryId?: string;
+  taskId?: string;
+  workerName?: string;
+  prUrl?: string;
+  prRefs?: TaskPrRef[];
+  createdAt?: string;
+  updatedAt?: string;
+  [key: string]: unknown;
+}
+
+export interface CreateTaskResponse {
+  task: TaskRecord;
+  run?: (RunRecord | BlueprintRunRecord) & { kind?: RunKind };
+}
+
+export interface TaskRunsResponse {
+  runs: RunSummary[];
+}
+
+// Workspace Library (/api/v1/workspaces/:id/documents)
+export type LibraryDocumentAuthorKind = "human" | "manager" | "foreman" | "worker";
+
+export interface LibraryDocumentRecord {
+  id: string;
+  factoryId: string;
   path: string;
   contentType: string;
   blobKey: string;
   sizeBytes: number;
   version: number;
   etag: string;
-  authorKind: ProjectDocumentAuthorKind;
+  authorKind: LibraryDocumentAuthorKind;
   authorRunId?: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface ProjectDocumentRevisionRecord {
+export interface LibraryDocumentRevisionRecord {
   id: string;
   documentId: string;
   version: number;
   blobKey: string;
   sizeBytes: number;
-  authorKind: ProjectDocumentAuthorKind;
+  authorKind: LibraryDocumentAuthorKind;
   authorRunId?: string;
   summary?: string;
   createdAt: string;
 }
 
-export interface ProjectDocumentContentResponse {
-  document: ProjectDocumentRecord;
-  revision?: ProjectDocumentRevisionRecord;
+export interface LibraryDocumentContentResponse {
+  document: LibraryDocumentRecord;
+  revision?: LibraryDocumentRevisionRecord;
   content: string;
   encoding: "utf-8" | "base64";
 }
 
-export interface UpsertProjectDocumentRequest {
+export interface UpsertLibraryDocumentRequest {
   path: string;
   content: string;
   encoding?: "utf-8" | "base64";
   contentType?: string;
-  authorKind?: ProjectDocumentAuthorKind;
+  authorKind?: LibraryDocumentAuthorKind;
   summary?: string;
   expectedVersion?: number;
   expectedEtag?: string;
 }
 
-export interface RollbackProjectDocumentRequest {
+export interface RollbackLibraryDocumentRequest {
   targetVersion: number;
   summary?: string;
   expectedVersion?: number;
@@ -1135,13 +1202,13 @@ export interface RollbackProjectDocumentRequest {
 }
 
 // Promote Workspace to factory/ PR (/api/v1/workspaces/:id/promote-factory-pr)
-export interface GeneratedWorkspaceFactoryFile {
+export interface GeneratedFactoryFile {
   path: string;
   language: "yaml" | "markdown";
   content: string;
 }
 
-export interface PromoteWorkspaceFactoryPrRequest {
+export interface PromoteFactoryPrRequest {
   repo?: RunRepoSpec;
   dryRun?: boolean;
   title?: string;
@@ -1149,13 +1216,13 @@ export interface PromoteWorkspaceFactoryPrRequest {
   allowConcurrentPr?: boolean;
 }
 
-export type PromoteWorkspaceFactoryPrResponse =
+export type PromoteFactoryPrResponse =
   | {
       ok: true;
       dryRun: true;
       mode: "create" | "update";
       repo: RepoIdentity;
-      files: GeneratedWorkspaceFactoryFile[];
+      files: GeneratedFactoryFile[];
       validation: FactoryEditValidationResponse;
       prTitle: string;
       prBody: string;
@@ -1168,7 +1235,7 @@ export type PromoteWorkspaceFactoryPrResponse =
       dryRun: false;
       mode: "create" | "update";
       repo: RepoIdentity;
-      files: GeneratedWorkspaceFactoryFile[];
+      files: GeneratedFactoryFile[];
       pr: {
         number: number;
         url: string;
@@ -1187,7 +1254,7 @@ export type PromoteWorkspaceFactoryPrResponse =
       code: string;
       error: string;
       repo?: RepoIdentity;
-      files?: GeneratedWorkspaceFactoryFile[];
+      files?: GeneratedFactoryFile[];
       validation?: FactoryEditValidationResponse;
       problems?: string[];
       prTitle?: string;

@@ -90,13 +90,13 @@ async function openRequest(
 ): Promise<CountReply | undefined> {
   if (!requestedFor) return undefined;
   if (!usageLimits) {
-    const { factorySource } =
+    const { definitionSource } =
       "task" in requestedFor
         ? requestedFor.task
         : "workspace" in requestedFor
           ? requestedFor.workspace
           : requestedFor.run;
-    if (!factorySource) return undefined;
+    if (!definitionSource) return undefined;
     throw new ModelAnswerError("The model wasn't asked: the server can't count what a repo's own factory uses.");
   }
   const opened = await usageLimits.openRequest(requestedFor, {

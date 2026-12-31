@@ -93,22 +93,22 @@ describe.each(DATABASES)("a factory that changes (%s)", (database) => {
     const server = await host.serve();
     await saveVersion(server, "one");
     host.fail("build");
-    const taskId = await server.start({ opensPr: false });
-    const gate = await server.waitForGate(taskId);
+    const blueprintRunId = await server.start({ opensPr: false });
+    const gate = await server.waitForGate(blueprintRunId);
     await saveVersion(server, "two");
     await server.stop();
 
     const restarted = await host.serve();
     await restarted.answer(gate, "yes");
-    expect((await restarted.waitForEnd(taskId)).status).toBe("failed");
+    expect((await restarted.waitForEnd(blueprintRunId)).status).toBe("failed");
     expect(host.instructionsFor("build")).toContain("Version one.");
     host.allow("build");
-    await restarted.retryTask(taskId);
+    await restarted.retryBlueprintRun(blueprintRunId);
     await host.waitForStage("build", 2);
-    expect((await restarted.waitForEnd(taskId)).status).toBe("completed");
+    expect((await restarted.waitForEnd(blueprintRunId)).status).toBe("completed");
     expect(host.instructionsFor("build")).toContain("Version one.");
 
-    const { id: stageRunId } = (await restarted.listRuns(taskId)).at(-1)!;
+    const { id: stageRunId } = (await restarted.listRuns(blueprintRunId)).at(-1)!;
     await restarted.reply(stageRunId, "Blueprint Stage: reply");
     expect(host.instructionsFor("reply")).toContain("Version one.");
     const childId = await restarted.startRun("child", { worker: "foreman", parentId: stageRunId });

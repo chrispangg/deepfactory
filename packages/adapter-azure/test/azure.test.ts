@@ -279,7 +279,7 @@ describe("packages/adapter-azure", () => {
 
     const gate = {
       id: "gate-1",
-      taskId: "task-1",
+      blueprintRunId: "task-1",
       runId: "run-1",
       stageName: "spec",
       gateName: "schema_signoff",

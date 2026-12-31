@@ -45,7 +45,7 @@ What you have opened is remembered in your browser, not shared with your team. A
 
 Settled requests are remembered in your browser too, separately for live and sample data, and never sent to the server. Settling is only a view preference: it does not answer a gate, stop a run, or change a request record. A settled request comes back automatically if its state or `since` timestamp changes, such as when a new approval opens. Search still finds settled matches and the **Show settled** count at the bottom of the sidebar reflects them.
 
-The home page covers the latest 100 runs and 50 Blueprint tasks, and search looks through the same set. Sub-agent runs are listed under **Details** in their parent's chat, and benchmark runs stay on the [Benchmarks](/docs/foundry-config/scorers-and-benchmarks) page. For older runs, use `deepfactory agent list` or the [REST API](/docs/reference/rest-api).
+The home page covers the latest 100 Agent Runs and 50 Blueprint Runs, and search looks through the same set. Sub-agent runs are listed under **Details** in their parent's chat, and benchmark runs stay on the [Benchmarks](/docs/foundry-config/scorers-and-benchmarks) page. For older runs, use `deepfactory agent list` or the [REST API](/docs/reference/rest-api).
 
 ## CLI (`deepfactory agent run`)
 
@@ -93,7 +93,16 @@ Omit `--detach` to run synchronously (`?sync=true`) and wait for completion.
 
 ## REST API (`POST /api/v1/runs`)
 
-Enqueue asynchronously (`202 Accepted`, executed by `RunWorkerPool`) or append `?sync=true` to execute inline (`201 Created`):
+The canonical Run endpoint accepts `kind: "agent"` (default) or `kind: "blueprint"`, shared `prompt`, optional `factoryId`, `taskId` (legacy `projectTaskId`/`taskKey`), `repo`, `factory`, `budget`, `triggerSource`, and `externalRef`. Creating an Agent Run enqueues asynchronously (`202 { run, kind }`, executed by `RunWorkerPool`); creating a Blueprint Run creates it and schedules its background execution asynchronously (`202 { run, kind }`). Append `?sync=true` to wait (`201`, existing style). Linking a Task (`taskId`) appends the created top-level Run to the Task's single `linkedRunIds` list; an invalid worker/start stage/repo/factory fails before anything is created:
+
+```bash
+curl -X POST http://localhost:4310/api/v1/runs \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $DEEPFACTORY_API_TOKEN" \
+  -d '{ "kind": "blueprint", "prompt": "Add multi-currency checkout", "factoryId": "ws-...", "taskId": "DF-1" }'
+```
+
+Agent Run example:
 
 ```bash
 curl -X POST http://localhost:4310/api/v1/runs \

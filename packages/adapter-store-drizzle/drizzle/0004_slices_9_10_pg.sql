@@ -1,6 +1,14 @@
 -- Slice 9 & 10: Standalone Run Scoring, Multi-Agent Mailbox, and Benchmark Suite Persistence
 
-ALTER TABLE scores ALTER COLUMN task_id DROP NOT NULL;
+DO $migration$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'scores' AND column_name = 'task_id'
+  ) THEN
+    EXECUTE $ddl$ALTER TABLE scores ALTER COLUMN task_id DROP NOT NULL$ddl$;
+  END IF;
+END $migration$;
 CREATE INDEX IF NOT EXISTS pg_idx_scores_run ON scores (run_id);
 
 CREATE TABLE IF NOT EXISTS run_mailbox (

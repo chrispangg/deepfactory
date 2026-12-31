@@ -30,10 +30,11 @@ import { ApprovalList } from "@/components/approval-list";
 import { Composer, type ComposerTarget } from "@/components/composer";
 import { Markdown } from "@/components/markdown";
 import { type QuestionAnswerInput, QuestionList } from "@/components/question-list";
-import { formatWorkspaceRepoLabel } from "@/components/new-workspace-dialog";
+import { formatFactoryRepoLabel } from "@/components/new-factory-dialog";
 import { ResizeHandle } from "@/components/resize-handle";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
+import type { AuthCapabilities } from "@/lib/auth-roles";
 import { browserStorage } from "@/lib/browser-storage";
 import { HOME_ROUTE } from "@/lib/control-plane-routes";
 import type { RequestItem } from "@/lib/requests";
@@ -42,21 +43,22 @@ import { useFollowOutput } from "@/lib/use-follow-output";
 import { useMediaQuery, WIDE_SCREEN } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 import type {
-  CreateProjectTaskRequest,
+  CreateTaskRequest,
   FactoryInfo,
   GateRecord,
-  ProjectDocumentContentResponse,
-  ProjectDocumentRecord,
-  ProjectDocumentRevisionRecord,
-  ProjectTaskRecord,
-  PromoteWorkspaceFactoryPrRequest,
-  PromoteWorkspaceFactoryPrResponse,
-  RollbackProjectDocumentRequest,
-  UpdateProjectTaskRequest,
-  UpdateWorkspaceRequest,
-  UpsertProjectDocumentRequest,
+  LibraryDocumentContentResponse,
+  LibraryDocumentRecord,
+  LibraryDocumentRevisionRecord,
+  TaskRecord,
+  PromoteFactoryPrRequest,
+  PromoteFactoryPrResponse,
+  RollbackLibraryDocumentRequest,
+  RunSummary,
+  UpdateTaskRequest,
+  UpdateFactoryRequest,
+  UpsertLibraryDocumentRequest,
   UserQuestionRecord,
-  WorkspaceDetailResponse,
+  FactoryDetailResponse,
 } from "@/types/api";
 import type {
   DocumentMutationResult,
@@ -147,8 +149,8 @@ const DROP_ZONE_LABELS: Record<DropZone, string> = {
   center: "Move here",
 };
 
-function multiplexerStorageKey(workspaceId: string): string {
-  return `deepfactory:manager-multiplexer:${workspaceId}`;
+function multiplexerStorageKey(factoryId: string): string {
+  return `deepfactory:manager-multiplexer:${factoryId}`;
 }
 
 function tileFromId(id: string): MultiplexerTile | null {
@@ -249,9 +251,9 @@ function serializePersistedNode(node: MultiplexerNode): unknown {
   };
 }
 
-function loadMultiplexerLayout(workspaceId: string): MultiplexerLayoutState {
+function loadMultiplexerLayout(factoryId: string): MultiplexerLayoutState {
   const fallback = defaultMultiplexerLayout();
-  const raw = browserStorage.get(multiplexerStorageKey(workspaceId));
+  const raw = browserStorage.get(multiplexerStorageKey(factoryId));
   if (!raw) return fallback;
   try {
     const parsed = JSON.parse(raw) as {
@@ -315,10 +317,10 @@ function loadMultiplexerLayout(workspaceId: string): MultiplexerLayoutState {
 }
 
 const PANEL_ARIA_LABELS: Record<MultiplexerTileKind, string> = {
-  runs: "Workspace runs panel",
-  tasks: "Workspace tasks panel",
-  library: "Workspace library panel",
-  settings: "Workspace settings panel",
+  runs: "Factory runs panel",
+  tasks: "Factory tasks panel",
+  library: "Factory library panel",
+  settings: "Factory settings panel",
   inspector: "Worker inspector panel",
 };
 
@@ -334,7 +336,7 @@ export function FactoryManagerView({
   documentsRevision,
   factory,
   isSampleMode,
-  canWrite,
+  permissions,
   streamConnected,
   pendingMessages,
   isCoordinatorWorking,
@@ -353,23 +355,24 @@ export function FactoryManagerView({
   onCreateProjectTask,
   onUpdateProjectTask,
   onDeleteProjectTask,
+  onLoadTaskRuns,
   onReadDocumentContent,
   onListDocumentRevisions,
   onUpsertDocument,
   onDeleteDocument,
   onRollbackDocument,
   onPromoteFactoryPr,
-  onNewWorkspace,
+  onNewFactory,
   renderWorkerInspector,
 }: {
-  detail: WorkspaceDetailResponse;
+  detail: FactoryDetailResponse;
   workspaceRequests: RequestItem[];
-  projectTasks: ProjectTaskRecord[];
-  documents: ProjectDocumentRecord[];
+  projectTasks: TaskRecord[];
+  documents: LibraryDocumentRecord[];
   documentsRevision: number;
   factory: FactoryInfo | undefined;
   isSampleMode: boolean;
-  canWrite: boolean;
+  permissions: AuthCapabilities;
   streamConnected: boolean;
   pendingMessages: PendingWorkspaceMessage[];
   isCoordinatorWorking: boolean;
@@ -380,27 +383,28 @@ export function FactoryManagerView({
   isStale: boolean;
   onDismissError: () => void;
   onSendMessage: (content: string) => Promise<boolean>;
-  onUpdateWorkspace: (patch: UpdateWorkspaceRequest) => Promise<boolean>;
+  onUpdateWorkspace: (patch: UpdateFactoryRequest) => Promise<boolean>;
   onStopRun: (runId: string) => Promise<boolean>;
-  onStopTask: (taskId: string) => Promise<boolean>;
+  onStopTask: (blueprintRunId: string) => Promise<boolean>;
   onAnswerGate: (gate: GateRecord, answer: FactoryManagerGateAnswer) => Promise<boolean>;
   onAnswerQuestion?: (
     question: UserQuestionRecord,
     answers: QuestionAnswerInput[],
   ) => Promise<boolean>;
-  onCreateProjectTask: (body: CreateProjectTaskRequest) => Promise<TaskMutationResult>;
+  onCreateProjectTask: (body: CreateTaskRequest) => Promise<TaskMutationResult>;
   onUpdateProjectTask: (
-    taskId: string,
-    patch: UpdateProjectTaskRequest,
+    blueprintRunId: string,
+    patch: UpdateTaskRequest,
   ) => Promise<TaskMutationResult>;
-  onDeleteProjectTask: (taskId: string, expectedVersion?: number) => Promise<TaskMutationResult>;
+  onDeleteProjectTask: (blueprintRunId: string, expectedVersion?: number) => Promise<TaskMutationResult>;
+  onLoadTaskRuns: (taskId: string) => Promise<RunSummary[]>;
   onReadDocumentContent: (target: {
     path?: string;
     id?: string;
     version?: number;
-  }) => Promise<ProjectDocumentContentResponse | null>;
-  onListDocumentRevisions: (documentId: string) => Promise<ProjectDocumentRevisionRecord[]>;
-  onUpsertDocument: (body: UpsertProjectDocumentRequest) => Promise<DocumentMutationResult>;
+  }) => Promise<LibraryDocumentContentResponse | null>;
+  onListDocumentRevisions: (documentId: string) => Promise<LibraryDocumentRevisionRecord[]>;
+  onUpsertDocument: (body: UpsertLibraryDocumentRequest) => Promise<DocumentMutationResult>;
   onDeleteDocument: (target: {
     id?: string;
     path?: string;
@@ -409,12 +413,12 @@ export function FactoryManagerView({
   }) => Promise<DocumentMutationResult>;
   onRollbackDocument: (
     documentId: string,
-    body: RollbackProjectDocumentRequest,
+    body: RollbackLibraryDocumentRequest,
   ) => Promise<DocumentMutationResult>;
   onPromoteFactoryPr: (
-    body: PromoteWorkspaceFactoryPrRequest,
-  ) => Promise<PromoteWorkspaceFactoryPrResponse | null>;
-  onNewWorkspace?: () => void;
+    body: PromoteFactoryPrRequest,
+  ) => Promise<PromoteFactoryPrResponse | null>;
+  onNewFactory?: () => void;
   renderWorkerInspector: (props: {
     targetId: string;
     initialTab: WorkerInspectorTab;
@@ -423,7 +427,16 @@ export function FactoryManagerView({
   }) => ReactNode;
 }) {
   const isWideScreen = useMediaQuery(WIDE_SCREEN);
-  const { workspace, messages, runs, tasks, gates } = detail;
+  const { factory: workspace, messages, runs, blueprintRuns: tasks, gates } = detail;
+  const {
+    canMessage,
+    canManageFactory,
+    canManageTasks,
+    canManageRuns,
+    canManageLibrary,
+    canApproveGate,
+    canCreateFactory,
+  } = permissions;
   const [layout, setLayout] = useState<MultiplexerLayoutState>(() =>
     loadMultiplexerLayout(workspace.id),
   );
@@ -881,7 +894,7 @@ export function FactoryManagerView({
       if (run?.stageName) return stageLabel(run.stageName);
       if (run?.title) return run.title;
       if (run?.workerName) return run.workerName;
-      const task = question.taskId ? tasks.find((candidate) => candidate.id === question.taskId) : undefined;
+      const task = question.blueprintRunId ? tasks.find((candidate) => candidate.id === question.blueprintRunId) : undefined;
       return task?.prompt ?? "Factory Manager";
     },
     [runs, tasks],
@@ -889,12 +902,12 @@ export function FactoryManagerView({
 
   const gateLabel = useCallback(
     (gate: GateRecord) => {
-      const task = tasks.find((t) => t.id === gate.taskId);
+      const task = tasks.find((t) => t.id === gate.blueprintRunId);
       const taskTitle = task?.prompt
         ? task.prompt.length > 42
           ? `${task.prompt.slice(0, 42)}…`
           : task.prompt
-        : gate.taskId;
+        : gate.blueprintRunId;
       return `${taskTitle} › ${stageLabel(gate.stageName)}`;
     },
     [tasks],
@@ -922,7 +935,7 @@ export function FactoryManagerView({
 
   // Keep the Factory Manager as the default composer target even while child Blueprint gates wait for approval.
   const composerTargets: ComposerTarget[] = useMemo(() => {
-    if (waitingGates.length === 0) return [];
+    if (waitingGates.length === 0 || !canApproveGate) return [];
     return [
       {
         key: MANAGER_TARGET_KEY,
@@ -935,7 +948,7 @@ export function FactoryManagerView({
         placeholder: `Say what to change in ${gateLabel(gate)}`,
       })),
     ];
-  }, [waitingGates, workspace.name, gateLabel]);
+  }, [waitingGates, canApproveGate, workspace.name, gateLabel]);
 
   const effectiveTargetKey =
     composerTargets.length === 0
@@ -948,56 +961,90 @@ export function FactoryManagerView({
   const isPaused = workspace.status === "paused";
 
   const handleStopItem = (item: RequestItem) => {
-    if (item.taskId) {
-      void onStopTask(item.taskId);
+    if (item.blueprintRunId) {
+      void onStopTask(item.blueprintRunId);
     } else {
       void onStopRun(item.id);
     }
   };
 
   const composerNode = (() => {
-    if (!canWrite) {
-      return waitingGates.length > 0 || openQuestions.length > 0 ? (
-        <div className="max-h-[45dvh] space-y-4 overflow-y-auto rounded-md border border-signal bg-signal-surface px-4 py-3.5">
-          {waitingGates.map((gate) => (
-            <div key={gate.id}>
-              <h3 className="mb-1 font-mono text-xs font-semibold text-signal-text">
-                {gateLabel(gate)}
-              </h3>
-              <Markdown text={gate.prompt} />
-            </div>
-          ))}
-          {openQuestions.map((question) => (
-            <div key={question.id} className="space-y-2">
-              <h3 className="font-mono text-xs font-semibold text-signal-text">
-                {questionLabel(question)}
-              </h3>
-              {question.questions.map((item, index) => (
-                <div key={`${question.id}-${index}`}>
-                  {item.header && (
-                    <p className="font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
-                      {item.header}
-                    </p>
-                  )}
-                  <Markdown text={item.question} />
-                  <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
-                    {item.options.map((option) => (
-                      <li key={option.label}>- {option.label}</li>
-                    ))}
-                  </ul>
+    if (!canMessage) {
+      const hasGatesOrQuestions = waitingGates.length > 0 || openQuestions.length > 0;
+      return (
+        <div className="space-y-2">
+          {hasGatesOrQuestions && (
+            <div className="max-h-[45dvh] space-y-4 overflow-y-auto rounded-md border border-signal bg-signal-surface px-4 py-3.5">
+              {waitingGates.length > 0 &&
+                (canApproveGate ? (
+                  <ApprovalList
+                    alwaysShowLabels
+                    approvals={waitingGates.map((gate) => {
+                      const target = gate.blueprintRunId || gate.runId;
+                      return {
+                        gate,
+                        label: gateLabel(gate),
+                        areChangesShown: inspectedId === target && inspectedTab === "changes",
+                      };
+                    })}
+                    canAskForChanges={false}
+                    onApprove={(gate) => void onAnswerGate(gate, { answer: "approved" })}
+                    onAskForChanges={() => {}}
+                    onToggleChanges={(gate) => {
+                      const target = gate.blueprintRunId || gate.runId;
+                      const alreadyShowing =
+                        activeTile?.kind === "inspector" &&
+                        activeTile.targetId === target &&
+                        inspectedTab === "changes";
+                      if (alreadyShowing) {
+                        const tileId = `${INSPECTOR_PREFIX}${target}`;
+                        const owner = findPaneByTile(paneTree, tileId);
+                        if (owner) closeTile(owner.id, tileId);
+                      } else {
+                        openInspector(target, "changes");
+                      }
+                    }}
+                  />
+                ) : (
+                  waitingGates.map((gate) => (
+                    <div key={gate.id}>
+                      <h3 className="mb-1 font-mono text-xs font-semibold text-signal-text">
+                        {gateLabel(gate)}
+                      </h3>
+                      <Markdown text={gate.prompt} />
+                    </div>
+                  ))
+                ))}
+              {openQuestions.map((question) => (
+                <div key={question.id} className="space-y-2">
+                  <h3 className="font-mono text-xs font-semibold text-signal-text">
+                    {questionLabel(question)}
+                  </h3>
+                  {question.questions.map((item, index) => (
+                    <div key={`${question.id}-${index}`}>
+                      {item.header && (
+                        <p className="font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
+                          {item.header}
+                        </p>
+                      )}
+                      <Markdown text={item.question} />
+                      <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
+                        {item.options.map((option) => (
+                          <li key={option.label}>- {option.label}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
                 </div>
               ))}
             </div>
-          ))}
-          <p className="font-mono text-xs text-muted-foreground">
-            Your account can&apos;t answer {waitingGates.length + openQuestions.length > 1 ? "these" : "this"} or send
-            messages.
+          )}
+          <p className="rounded-md border border-border bg-card px-3.5 py-2.5 font-mono text-xs text-muted-foreground">
+            {canApproveGate
+              ? "Your account has read-only access to this factory and can answer approval gates."
+              : "Your account has read-only access to this factory."}
           </p>
         </div>
-      ) : (
-        <p className="rounded-md border border-border bg-card px-3.5 py-2.5 font-mono text-xs text-muted-foreground">
-          Your account has read-only access to this workspace.
-        </p>
       );
     }
 
@@ -1016,7 +1063,7 @@ export function FactoryManagerView({
             <ApprovalList
               alwaysShowLabels
               approvals={waitingGates.map((gate) => {
-                const target = gate.taskId || gate.runId;
+                const target = gate.blueprintRunId || gate.runId;
                 return {
                   gate,
                   label: gateLabel(gate),
@@ -1025,8 +1072,15 @@ export function FactoryManagerView({
               })}
               note={
                 waitingGates.length > 1
-                  ? `${waitingGates.length} approvals waiting across this workspace. Factory Manager chat stays open below.`
+                  ? `${waitingGates.length} approvals waiting across this factory. Factory Manager chat stays open below.`
                   : "Factory Manager chat stays open while this Blueprint gate waits for your decision."
+              }
+              canApprove={canApproveGate}
+              canAskForChanges={canApproveGate}
+              readOnlyNote={
+                canApproveGate
+                  ? undefined
+                  : "Your account can message the Factory Manager but cannot approve human gates."
               }
               onApprove={(gate) => void onAnswerGate(gate, { answer: "approved" })}
               onAskForChanges={(gate) => {
@@ -1034,7 +1088,7 @@ export function FactoryManagerView({
                 inputRef.current?.focus();
               }}
               onToggleChanges={(gate) => {
-                const target = gate.taskId || gate.runId;
+                const target = gate.blueprintRunId || gate.runId;
                 const alreadyShowing =
                   activeTile?.kind === "inspector" &&
                   activeTile.targetId === target &&
@@ -1061,9 +1115,9 @@ export function FactoryManagerView({
         onTargetChange={setTargetKey}
         placeholder={
           isArchived
-            ? "This workspace is archived"
+            ? "This factory is archived"
             : isPaused
-              ? "Queue a message for when this workspace resumes..."
+              ? "Queue a message for when this factory resumes..."
               : `Message Factory Manager in ${workspace.name}...`
         }
         disabled={isArchived}
@@ -1072,7 +1126,7 @@ export function FactoryManagerView({
           pendingAnswersCount > 0
             ? `Sending ${pendingAnswersCount} approval response${pendingAnswersCount === 1 ? "" : "s"}...`
             : isPaused
-              ? "Workspace is paused. Messages are saved and queued until resumed."
+              ? "Factory is paused. Messages are saved and queued until resumed."
               : undefined
         }
         onSend={async (text, chosenTarget) => {
@@ -1130,7 +1184,7 @@ export function FactoryManagerView({
         <WorkspaceSettingsPanel
           workspace={workspace}
           factory={factory}
-          canWrite={canWrite}
+          canWrite={canManageFactory}
           onSave={onUpdateWorkspace}
           onPromoteFactoryPr={onPromoteFactoryPr}
         />
@@ -1142,7 +1196,7 @@ export function FactoryManagerView({
           items={workspaceRequests}
           inspectedId={inspectedId}
           isSampleMode={isSampleMode}
-          canWrite={canWrite}
+          canWrite={canManageRuns}
           onInspect={(id) => openInspector(id, "transcript")}
           onStop={handleStopItem}
         />
@@ -1157,12 +1211,15 @@ export function FactoryManagerView({
           blueprintTasks={tasks}
           gates={waitingGates}
           inspectedId={inspectedId}
-          canWrite={canWrite}
+          canWrite={canManageTasks}
+          canApproveGate={canApproveGate}
+          canStopRuns={canManageRuns}
           viewMode={taskViewMode}
           onViewModeChange={setTaskViewMode}
           onCreateTask={onCreateProjectTask}
           onUpdateTask={onUpdateProjectTask}
           onDeleteTask={onDeleteProjectTask}
+          onLoadTaskRuns={onLoadTaskRuns}
           onInspect={(id) => openInspector(id, "transcript")}
           onApproveGate={(gate) => onAnswerGate(gate, { answer: "approved" })}
           onStopRun={onStopRun}
@@ -1173,11 +1230,11 @@ export function FactoryManagerView({
     if (tile.kind === "library") {
       return (
         <WorkspaceLibraryPanel
-          workspaceId={workspace.id}
+          factoryId={workspace.id}
           documents={documents}
           documentsRevision={documentsRevision}
           isSampleMode={isSampleMode}
-          canWrite={canWrite}
+          canWrite={canManageLibrary}
           onReadContent={onReadDocumentContent}
           onListRevisions={onListDocumentRevisions}
           onUpsertDocument={onUpsertDocument}
@@ -1224,7 +1281,7 @@ export function FactoryManagerView({
               data-pane-tablist={pane.id}
               role="tablist"
               aria-label={
-                paneCount > 1 ? `Pane ${paneIndex + 1} tabs` : "Workspace panels"
+                paneCount > 1 ? `Pane ${paneIndex + 1} tabs` : "Factory panels"
               }
               className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
             >
@@ -1443,7 +1500,7 @@ export function FactoryManagerView({
       className="relative flex h-full min-w-0 flex-1 bg-background text-sm leading-relaxed text-foreground"
     >
       <section
-        aria-label="Factory Manager workspace"
+        aria-label="Factory Manager"
         className={cn(
           "@container flex min-w-0 flex-1 flex-col",
           isMultiplexerOpen && "max-lg:invisible",
@@ -1457,15 +1514,15 @@ export function FactoryManagerView({
             </Link>
           </Button>
           <div className="ml-auto flex items-center gap-0.5">
-            {canWrite && onNewWorkspace && (
+            {canCreateFactory && onNewFactory && (
               <Button
                 type="button"
                 size="icon"
                 variant="ghost"
                 className="text-muted-foreground"
-                aria-label="New workspace"
-                title="New workspace"
-                onClick={onNewWorkspace}
+                aria-label="New factory"
+                title="New factory"
+                onClick={onNewFactory}
               >
                 <Plus />
               </Button>
@@ -1489,21 +1546,21 @@ export function FactoryManagerView({
         <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border bg-muted/40 px-3 py-1.5 font-mono text-[11px]">
           {headerStart && <div className="hidden lg:flex">{headerStart}</div>}
           {workspace.repos.length > 0 ? (
-            <ul aria-label="Workspace repositories" className="flex flex-wrap items-center gap-1.5">
+            <ul aria-label="Factory repositories" className="flex flex-wrap items-center gap-1.5">
               {workspace.repos.map((repo, idx) => (
                 <li
-                  key={`${formatWorkspaceRepoLabel(repo)}-${idx}`}
+                  key={`${formatFactoryRepoLabel(repo)}-${idx}`}
                   className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-foreground"
                 >
                   <FolderGit2 className="size-3 shrink-0 text-muted-foreground" aria-hidden />
-                  <span className="max-w-[16rem] truncate">{formatWorkspaceRepoLabel(repo)}</span>
+                  <span className="max-w-[16rem] truncate">{formatFactoryRepoLabel(repo)}</span>
                 </li>
               ))}
             </ul>
           ) : (
             <span className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-muted-foreground">
               <FolderGit2 className="size-3 shrink-0" aria-hidden />
-              No repos · Docs / research workspace
+              No repos · Docs / research factory
             </span>
           )}
           {workspace.goal && (
@@ -1548,7 +1605,7 @@ export function FactoryManagerView({
               gates={gates}
               inspectedId={inspectedId}
               isCoordinatorWorking={isCoordinatorWorking}
-              canWrite={canWrite}
+              canWrite={canMessage}
               onInspect={(id) => openInspector(id, "transcript")}
               onQuickPrompt={(prompt) => {
                 void onSendMessage(prompt);
@@ -1573,7 +1630,7 @@ export function FactoryManagerView({
         <div className="mx-auto w-full max-w-[44rem] shrink-0 space-y-2 px-3 pt-1 pb-3 sm:px-4 sm:pb-4">
           {isStale && !error && (
             <p role="alert" className="font-mono text-xs text-muted-foreground">
-              Can&apos;t reach the server, so this workspace may be out of date. Trying again.
+              Can&apos;t reach the server, so this factory may be out of date. Trying again.
             </p>
           )}
           {error && (
@@ -1610,7 +1667,7 @@ export function FactoryManagerView({
       <aside
         ref={panelRef}
         tabIndex={-1}
-        aria-label="Workspace multiplexer panel"
+        aria-label="Factory multiplexer panel"
         style={
           isWideScreen && !isFullWidthPanel ? { width: `${multiplexerWidth}px` } : undefined
         }

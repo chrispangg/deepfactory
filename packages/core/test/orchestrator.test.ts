@@ -6,7 +6,7 @@ import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
 import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
 import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
-import type { GateNotifier, GateRecord, TaskSummary } from "@deepagentsdk/factory-protocol";
+import type { GateNotifier, GateRecord, BlueprintRunSummary } from "@deepagentsdk/factory-protocol";
 import { compileFactory, type CompiledFactory, type ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
 import { BlueprintOrchestrator, DeterministicBlueprintEvaluator } from "../src/index.ts";
 
@@ -35,8 +35,8 @@ describe("BlueprintOrchestrator", () => {
     if (!compiled.ok) throw new Error("Expected sample-factory to compile");
     const factory = compiled.factory;
 
-    const openedNotifications: Array<{ gate: GateRecord; task: TaskSummary }> = [];
-    const resolvedNotifications: Array<{ gate: GateRecord; task: TaskSummary }> = [];
+    const openedNotifications: Array<{ gate: GateRecord; task: BlueprintRunSummary }> = [];
+    const resolvedNotifications: Array<{ gate: GateRecord; task: BlueprintRunSummary }> = [];
     const notifier: GateNotifier = {
       id: "test-notifier",
       async notifyGateOpened(gate, task) {
@@ -73,7 +73,7 @@ describe("BlueprintOrchestrator", () => {
     expect(openedNotifications).toHaveLength(1);
 
     // Verify triage + spec runs executed so far
-    const runsBeforeRestart = await store1.listRunsForTask(task.id);
+    const runsBeforeRestart = await store1.listRunsForBlueprintRun(task.id);
     expect(runsBeforeRestart.map((r) => r.stageName)).toEqual(["triage", "spec"]);
     expect(runsBeforeRestart[1]!.status).toBe("paused_on_gate");
 
@@ -106,7 +106,7 @@ describe("BlueprintOrchestrator", () => {
     expect(secondStop.openGate?.gateName).toBe("schema_signoff");
     expect(secondStop.openGate?.id).not.toBe(firstStop.openGate!.id);
 
-    const runsAfterRevise = await store2.listRunsForTask(task.id);
+    const runsAfterRevise = await store2.listRunsForBlueprintRun(task.id);
     expect(runsAfterRevise.map((r) => r.stageName)).toEqual(["triage", "spec", "spec"]);
     // Confirm 2nd spec run resumed the same session from checkpoint!
     expect(runsAfterRevise[2]!.inputs?.resumed).toBe(true);
@@ -123,7 +123,7 @@ describe("BlueprintOrchestrator", () => {
     expect(finalOutcome.task.status).toBe("completed");
     expect(finalOutcome.openGate).toBeUndefined();
 
-    const allRuns = await store2.listRunsForTask(task.id);
+    const allRuns = await store2.listRunsForBlueprintRun(task.id);
     expect(allRuns.map((r) => `${r.stageName}:${r.workerName}`)).toEqual([
       "triage:task-worker",
       "spec:task-worker",
@@ -138,11 +138,11 @@ describe("BlueprintOrchestrator", () => {
     expect(finalOutcome.scores[0]!.stageName).toBe("implement");
     expect(finalOutcome.scores[0]!.passed).toBe(true);
 
-    const persistedScores = await store2.listScoresForTask(task.id);
+    const persistedScores = await store2.listScoresForBlueprintRun(task.id);
     expect(persistedScores).toHaveLength(1);
 
     // Confirm events recorded across stages & gates
-    const events = await store2.listEvents({ taskId: task.id });
+    const events = await store2.listEvents({ blueprintRunId: task.id });
     expect(events.some((e) => e.event.kind === "gate_opened")).toBe(true);
     expect(events.some((e) => e.event.kind === "gate_answered")).toBe(true);
     expect(events.some((e) => e.event.kind === "stage_transition")).toBe(true);
@@ -224,7 +224,7 @@ describe("BlueprintOrchestrator", () => {
     const outcome = await orch.runUntilBlocked(task.id);
     expect(outcome.task.status).toBe("completed");
 
-    const runs = await store.listRunsForTask(task.id);
+    const runs = await store.listRunsForBlueprintRun(task.id);
     expect(runs.map((r) => `${r.scopePath.join("/")}:${r.stageName}`)).toEqual([
       ":entry",
       "review_scope:draft",
@@ -293,7 +293,7 @@ describe("BlueprintOrchestrator", () => {
     const looping = await execute("build");
     expect(looping.status).toBe("failed");
     expect(looping.errorMessage).toStartWith("Stopped before 'code' after 3 stages");
-    expect(await store.listRunsForTask(looping.id)).toHaveLength(3);
+    expect(await store.listRunsForBlueprintRun(looping.id)).toHaveLength(3);
     store.close();
   });
 

@@ -21,7 +21,7 @@ function commit(file: string): string {
 }
 
 const readId = (text: string) => /task-[\w-]+/.exec(text)![0];
-const listTasks = async (server: Server) => {
+const listBlueprintRuns = async (server: Server) => {
   const { tasks } = (await (await fetch(`${server.url}/api/tasks`)).json()) as {
     tasks: Array<{ task: { id: string; prompt: string; metadata?: unknown } }>;
   };
@@ -97,7 +97,7 @@ describe("sending work", () => {
     const refused = await runInTerminal(["send", "Fix it", "--detach"], [["Push to origin? [Y/n]", "n\r"]]);
     expect(refused).toMatchObject({ code: 2, screen: expect.stringContaining("Nothing was sent.") });
     expect(git("ls-remote", "origin", "refs/heads/main")).not.toContain(head);
-    expect(await listTasks(server)).toEqual([]);
+    expect(await listBlueprintRuns(server)).toEqual([]);
 
     const sent = await runInTerminal(["send", "Fix it", "--detach"], [["Push to origin? [Y/n]", "\r"]]);
     expect(sent).toMatchObject({ code: 0, screen: expect.stringContaining(`main at ${head.slice(0, 7)}`) });
@@ -111,7 +111,7 @@ describe("sending work", () => {
     const problem = "1 changed file isn't committed, so the server won't see it.";
     expect(await run(["send", "Fix it", "--detach"])).toMatchObject({ code: 2, stderr: expect.stringContaining(problem) });
     expect(await runInTerminal(["send", "Fix it", "--detach"], [[problem, "\r"]])).toMatchObject({ code: 2 });
-    expect(await listTasks(server)).toEqual([]);
+    expect(await listBlueprintRuns(server)).toEqual([]);
     expect(await run(["send", "Fix it", "--detach", "--pushed-only"])).toMatchObject({
       code: 0,
       stderr: expect.stringContaining("Leaving out 1 uncommitted file."),
@@ -152,7 +152,7 @@ describe("sending work", () => {
     ] as Array<[string[], string]>) {
       expect(await run(args)).toMatchObject({ code: 2, stderr: expect.stringContaining(message) });
     }
-    expect(await listTasks(server)).toEqual([]);
+    expect(await listBlueprintRuns(server)).toEqual([]);
   }, 30_000);
 });
 
@@ -300,6 +300,32 @@ describe("following work", () => {
     expect(code).toBe(1);
     expect(stdout).toContain("\nFailed");
   }, 30_000);
+
+  test("agent exit mode maps an approval with no TTY to 8, from flag or env", async () => {
+    const { server } = await connect(WITH_APPROVAL);
+    const sent = await run(["send", "Fix it", "--exit-codes=agent"]);
+    expect(sent.code).toBe(8);
+    expect(sent.stdout).toContain("Needs approval: Is it good?");
+    const id = readId(sent.stdout);
+    const followed = await run(["follow", id], { env: { DEEPFACTORY_EXIT_CODES: "agent" } });
+    expect(followed.code).toBe(8);
+    expect(followed.stdout).toContain(`deepfactory approve ${id}`);
+    const asJson = await run(["follow", id, "--format", "json", "--exit-codes=agent"]);
+    expect(asJson.code).toBe(8);
+    expect(asJson.stderr).toBe("");
+    expect(JSON.parse(asJson.stdout)).toMatchObject({ id, state: "approval" });
+    expect(server.url).toContain("127.0.0.1");
+  }, 60_000);
+
+  test("agent exit mode maps failed or cancelled work to 9 while legacy stays 1", async () => {
+    const { host } = await connect();
+    host.fail("code");
+    const legacy = await run(["send", "Fix it"]);
+    expect(legacy.code).toBe(1);
+    const agent = await run(["send", "Fix it", "--exit-codes=agent"]);
+    expect(agent.code).toBe(9);
+    expect(agent.stdout).toContain("Failed");
+  }, 60_000);
 
   test.each([
     ["Ctrl-C", "SIGINT", 130],

@@ -14,10 +14,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type {
-  CreateWorkspaceRequest,
+  CreateFactoryRequest,
   FactoryInfo,
   RunRepoSpec,
-  WorkspaceFactoryChoice,
+  FactoryDefinitionMode,
 } from "@/types/api";
 
 const FIELD_LABEL_CLASS = "block font-mono text-xs text-muted-foreground uppercase tracking-wider";
@@ -27,7 +27,7 @@ const SELECT_CLASS =
 const PICKER_NONE = "__none__";
 const PICKER_CUSTOM = "__custom__";
 
-export function formatWorkspaceRepoLabel(repo: RunRepoSpec): string {
+export function formatFactoryRepoLabel(repo: RunRepoSpec): string {
   const base =
     repo.owner && repo.name
       ? `${repo.owner}/${repo.name}`
@@ -75,7 +75,7 @@ function splitGoalAndInstructions(raw: string): { goal?: string; instructions?: 
   };
 }
 
-export function NewWorkspaceDialog({
+export function NewFactoryDialog({
   open,
   onOpenChange,
   factory,
@@ -84,11 +84,12 @@ export function NewWorkspaceDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   factory: FactoryInfo | undefined;
-  onCreate: (payload: CreateWorkspaceRequest) => Promise<boolean>;
+  onCreate: (payload: CreateFactoryRequest) => Promise<boolean>;
 }) {
   const [name, setName] = useState("");
   const [goalAndInstructions, setGoalAndInstructions] = useState("");
-  const [factoryChoice, setFactoryChoice] = useState<WorkspaceFactoryChoice>("auto");
+  const [definitionMode, setDefinitionMode] = useState<FactoryDefinitionMode>("auto");
+  const [definitionName, setDefinitionName] = useState("");
   const [repos, setRepos] = useState<RunRepoSpec[]>([]);
   const [pickerValue, setPickerValue] = useState<string>(PICKER_NONE);
   const [showCustomInput, setShowCustomInput] = useState(false);
@@ -102,6 +103,7 @@ export function NewWorkspaceDialog({
   const customRepoId = useId();
   const goalInstructionsId = useId();
   const factoryChoiceId = useId();
+  const definitionNameId = useId();
 
   const knownRepos = factory?.repositories ?? [];
   const attachedKeys = new Set(repos.map(repoKey));
@@ -112,7 +114,8 @@ export function NewWorkspaceDialog({
   const reset = () => {
     setName("");
     setGoalAndInstructions("");
-    setFactoryChoice("auto");
+    setDefinitionMode("auto");
+    setDefinitionName("");
     setRepos([]);
     setPickerValue(PICKER_NONE);
     setShowCustomInput(false);
@@ -170,7 +173,7 @@ export function NewWorkspaceDialog({
     event.preventDefault();
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError("Workspace name is required.");
+      setError("Factory name is required.");
       return;
     }
     const pendingRepo = parseRepoEntry(customRepo, customBranch);
@@ -190,7 +193,8 @@ export function NewWorkspaceDialog({
         ...(goal ? { goal } : {}),
         ...(instructions ? { instructions } : {}),
         repos: nextRepos,
-        factoryChoice,
+        definitionMode,
+        ...(definitionName.trim() ? { definitionName: definitionName.trim() } : {}),
       });
       if (ok) {
         reset();
@@ -229,10 +233,10 @@ export function NewWorkspaceDialog({
       <DialogContent className="border-2 border-border-strong sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="font-display text-[28px] font-normal tracking-normal">
-            New workspace
+            New factory
           </DialogTitle>
           <DialogDescription className="font-sans text-xs text-muted-foreground">
-            Zero-YAML Factory Manager workspace. Attach 0, 1, or multiple repositories and start coordinating immediately.
+            Zero-YAML factory for the Factory Manager. Attach 0, 1, or multiple repositories and start coordinating immediately.
           </DialogDescription>
         </DialogHeader>
 
@@ -274,8 +278,8 @@ export function NewWorkspaceDialog({
             >
               <option value={PICKER_NONE}>
                 {repos.length === 0
-                  ? "None — docs, planning, or research workspace"
-                  : "Add another repository from factory..."}
+                  ? "None — docs, planning, or research factory"
+                  : "Add another repository from factory definition..."}
               </option>
               {(repos.length <= 1 ? knownRepos : availableFactoryRepos).map((repo) => (
                 <option
@@ -291,7 +295,7 @@ export function NewWorkspaceDialog({
             {repos.length > 0 && (
               <ul aria-label="Attached repositories" className="flex flex-wrap gap-1.5">
                 {repos.map((repo, index) => {
-                  const label = formatWorkspaceRepoLabel(repo);
+                  const label = formatFactoryRepoLabel(repo);
                   return (
                     <li
                       key={`${repoKey(repo)}-${index}`}
@@ -377,7 +381,7 @@ export function NewWorkspaceDialog({
             <Textarea
               id={goalInstructionsId}
               rows={4}
-              placeholder="What this workspace is focused on, plus durable rules, testing expectations, or PR conventions for the Factory Manager and workers..."
+              placeholder="What this factory is focused on, plus durable rules, testing expectations, or PR conventions for the Factory Manager and workers..."
               value={goalAndInstructions}
               onChange={(e) => setGoalAndInstructions(e.target.value)}
               disabled={submitting}
@@ -391,23 +395,39 @@ export function NewWorkspaceDialog({
                 className="size-3 transition-transform group-open/adv:rotate-90"
                 aria-hidden
               />
-              Factory source: <span className="text-foreground">{factoryChoice}</span>
+              Factory definition: <span className="text-foreground">{definitionMode}</span>
             </summary>
-            <div className="border-t border-border p-2.5">
+            <div className="space-y-2 border-t border-border p-2.5">
               <label htmlFor={factoryChoiceId} className="sr-only">
-                Factory source
+                Factory definition
               </label>
               <select
                 id={factoryChoiceId}
-                value={factoryChoice}
-                onChange={(e) => setFactoryChoice(e.target.value as WorkspaceFactoryChoice)}
+                value={definitionMode}
+                onChange={(e) => setDefinitionMode(e.target.value as FactoryDefinitionMode)}
                 disabled={submitting}
                 className={SELECT_CLASS}
               >
-                <option value="auto">Auto (use repo factory/ when present)</option>
-                <option value="server">Server factory</option>
-                <option value="repo">Repository factory only</option>
+                <option value="auto">Auto (repo definition if present)</option>
+                <option value="server">Server definition</option>
+                <option value="repo">Repository definition only</option>
               </select>
+              <div className="space-y-1">
+                <label
+                  htmlFor={definitionNameId}
+                  className="block font-mono text-[11px] text-muted-foreground"
+                >
+                  Factory definition name (optional)
+                </label>
+                <Input
+                  id={definitionNameId}
+                  value={definitionName}
+                  onChange={(e) => setDefinitionName(e.target.value)}
+                  placeholder="Server factory definition name"
+                  disabled={submitting}
+                  className="font-mono text-xs"
+                />
+              </div>
             </div>
           </details>
 
@@ -430,7 +450,7 @@ export function NewWorkspaceDialog({
               Cancel
             </Button>
             <Button type="submit" disabled={!name.trim() || submitting}>
-              {submitting ? "Creating..." : "Create workspace"}
+              {submitting ? "Creating..." : "Create factory"}
             </Button>
           </DialogFooter>
         </form>

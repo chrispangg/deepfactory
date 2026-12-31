@@ -20,11 +20,11 @@ import {
   createControlPlaneHandler,
   DirectCoordinatorTurnRunner,
   executeCoordinatorTool,
-  harvestWorkspaceMediaFromSandbox,
+  harvestFactoryMediaFromSandbox,
   MockCoordinatorLlmClient,
   parseRuntimeYaml,
-  WorkspaceLibrary,
-  WorkspaceLibraryError,
+  FactoryLibrary,
+  FactoryLibraryError,
   type CoordinatorLlmClient,
   type CoordinatorToolContext,
 } from "../src/index.ts";
@@ -134,7 +134,7 @@ coordinator:
   });
 });
 
-describe("WorkspaceLibrary quotas (maxFiles, maxTotalMb, maxFileBytes)", () => {
+describe("FactoryLibrary quotas (maxFiles, maxTotalMb, maxFileBytes)", () => {
   async function createLibraryFixture(quotas: {
     maxFiles?: number;
     maxTotalMb?: number;
@@ -143,12 +143,12 @@ describe("WorkspaceLibrary quotas (maxFiles, maxTotalMb, maxFileBytes)", () => {
     const dir = makeTempDir("df-lib-quotas-");
     const stateStore = new SqliteStateStore(join(dir, "state.db"));
     const artifactStore = new LocalFsArtifactStore(join(dir, "artifacts"));
-    const library = new WorkspaceLibrary({ stateStore, artifactStore, quotas });
+    const library = new FactoryLibrary({ stateStore, artifactStore, quotas });
     const now = new Date().toISOString();
-    await stateStore.createWorkspace({
+    await stateStore.createFactory({
       id: "ws-q",
       name: "Quota Workspace",
-      factoryChoice: "auto",
+      definitionMode: "auto",
       repos: [],
       status: "active",
       createdAt: now,
@@ -167,26 +167,26 @@ describe("WorkspaceLibrary quotas (maxFiles, maxTotalMb, maxFileBytes)", () => {
     // 1. Single-file limit -> 413 DOCUMENT_TOO_LARGE
     const tooBigErr = await library
       .writeDocument({
-        workspaceId: "ws-q",
+        factoryId: "ws-q",
         path: "docs/big.md",
         content: "x".repeat(101),
         authorKind: "human",
       })
       .catch((e) => e);
-    expect(tooBigErr).toBeInstanceOf(WorkspaceLibraryError);
+    expect(tooBigErr).toBeInstanceOf(FactoryLibraryError);
     expect(tooBigErr.status).toBe(413);
     expect(tooBigErr.code).toBe("DOCUMENT_TOO_LARGE");
     expect(tooBigErr.details?.quota).toBe("maxFileBytes");
 
     // 2. Write two small docs (60 + 60 = 120 bytes <= 150 bytes, 2 files == maxFiles)
     await library.writeDocument({
-      workspaceId: "ws-q",
+      factoryId: "ws-q",
       path: "docs/a.md",
       content: "a".repeat(60),
       authorKind: "human",
     });
     await library.writeDocument({
-      workspaceId: "ws-q",
+      factoryId: "ws-q",
       path: "docs/b.md",
       content: "b".repeat(60),
       authorKind: "human",
@@ -195,20 +195,20 @@ describe("WorkspaceLibrary quotas (maxFiles, maxTotalMb, maxFileBytes)", () => {
     // 3. Creating a 3rd file fails with 422 QUOTA_MAX_FILES_EXCEEDED
     const maxFilesErr = await library
       .writeDocument({
-        workspaceId: "ws-q",
+        factoryId: "ws-q",
         path: "docs/c.md",
         content: "c",
         authorKind: "human",
       })
       .catch((e) => e);
-    expect(maxFilesErr).toBeInstanceOf(WorkspaceLibraryError);
+    expect(maxFilesErr).toBeInstanceOf(FactoryLibraryError);
     expect(maxFilesErr.status).toBe(422);
     expect(maxFilesErr.code).toBe("QUOTA_MAX_FILES_EXCEEDED");
     expect(maxFilesErr.details?.quota).toBe("maxFiles");
 
     // 4. Updating an existing document in-place when at maxFiles SUCCEEDS (same file count, total 140 <= 150)
     const updated = await library.writeDocument({
-      workspaceId: "ws-q",
+      factoryId: "ws-q",
       path: "docs/a.md",
       content: "A".repeat(80),
       authorKind: "human",
@@ -219,13 +219,13 @@ describe("WorkspaceLibrary quotas (maxFiles, maxTotalMb, maxFileBytes)", () => {
     // 5. Updating docs/b.md to 80 bytes would bring total to 160 > 150 -> 413 QUOTA_MAX_TOTAL_BYTES_EXCEEDED
     const totalErr = await library
       .writeDocument({
-        workspaceId: "ws-q",
+        factoryId: "ws-q",
         path: "docs/b.md",
         content: "B".repeat(80),
         authorKind: "human",
       })
       .catch((e) => e);
-    expect(totalErr).toBeInstanceOf(WorkspaceLibraryError);
+    expect(totalErr).toBeInstanceOf(FactoryLibraryError);
     expect(totalErr.status).toBe(413);
     expect(totalErr.code).toBe("QUOTA_MAX_TOTAL_BYTES_EXCEEDED");
     expect(totalErr.details?.quota).toBe("maxTotalMb");
@@ -234,31 +234,31 @@ describe("WorkspaceLibrary quotas (maxFiles, maxTotalMb, maxFileBytes)", () => {
     const stillB = await library.readDocument("ws-q", { path: "docs/b.md" });
     expect(stillB?.document.version).toBe(1);
     expect(stillB?.text).toBe("b".repeat(60));
-    expect((await stateStore.listProjectDocuments("ws-q")).length).toBe(2);
+    expect((await stateStore.listLibraryDocuments("ws-q")).length).toBe(2);
 
     // 6. Rollback also enforces maxTotalMb cleanly without corrupting docs/a.md
     // Shrink docs/a.md to 20 bytes, grow docs/b.md to 90 bytes (total 110); rolling back docs/a.md to v2 (80 bytes) would be 170 > 150!
     await library.writeDocument({
-      workspaceId: "ws-q",
+      factoryId: "ws-q",
       path: "docs/a.md",
       content: "a".repeat(20),
       authorKind: "human",
     });
     await library.writeDocument({
-      workspaceId: "ws-q",
+      factoryId: "ws-q",
       path: "docs/b.md",
       content: "b".repeat(90),
       authorKind: "human",
     });
     const rollbackErr = await library
       .rollbackDocument({
-        workspaceId: "ws-q",
+        factoryId: "ws-q",
         documentId: updated.document.id,
         targetVersion: 2,
         authorKind: "human",
       })
       .catch((e) => e);
-    expect(rollbackErr).toBeInstanceOf(WorkspaceLibraryError);
+    expect(rollbackErr).toBeInstanceOf(FactoryLibraryError);
     expect(rollbackErr.status).toBe(413);
     expect(rollbackErr.code).toBe("QUOTA_MAX_TOTAL_BYTES_EXCEEDED");
     const stillA = await library.readDocument("ws-q", { path: "docs/a.md" });
@@ -268,7 +268,7 @@ describe("WorkspaceLibrary quotas (maxFiles, maxTotalMb, maxFileBytes)", () => {
     await stateStore.close();
   });
 
-  test("harvestWorkspaceMediaFromSandbox enforces WorkspaceLibrary quotas cleanly without failing", async () => {
+  test("harvestFactoryMediaFromSandbox enforces FactoryLibrary quotas cleanly without failing", async () => {
     const { dir, stateStore, library } = await createLibraryFixture({
       maxFiles: 2,
       maxFileBytes: 64,
@@ -295,11 +295,11 @@ describe("WorkspaceLibrary quotas (maxFiles, maxTotalMb, maxFileBytes)", () => {
         [`${mediaRoot}/04-over-file-count.bin`]: new Uint8Array(10).fill(4),
       });
 
-      const res = await harvestWorkspaceMediaFromSandbox({
+      const res = await harvestFactoryMediaFromSandbox({
         sandbox,
         handle,
-        workspaceLibrary: library,
-        workspaceId: "ws-q",
+        factoryLibrary: library,
+        factoryId: "ws-q",
         runId: "run-media-q",
       });
 
@@ -505,11 +505,11 @@ describe("Coordinator workers allowlist, daily spend caps, and examples/starter-
       forceHarnessType: "mock",
     });
     const now = new Date().toISOString();
-    const workspace = await stateStore.createWorkspace({
+    const workspace = await stateStore.createFactory({
       id: "ws-starter",
       name: "Starter Project",
       goal: "Verify Gear 1 Foreman + Builder + Reviewer workflow",
-      factoryChoice: "server",
+      definitionMode: "server",
       repos: [],
       status: "active",
       createdAt: now,
@@ -584,8 +584,8 @@ describe("Coordinator workers allowlist, daily spend caps, and examples/starter-
       const yesterdayIso = "2026-12-25T23:59:59.000Z";
 
       // Record yesterday's high spend ($100) — must NOT count against today's cap
-      await env.stateStore.appendWorkspaceMessage({
-        workspaceId: env.workspace.id,
+      await env.stateStore.appendFactoryMessage({
+        factoryId: env.workspace.id,
         role: "assistant",
         content: "Yesterday turn",
         usage: { inputTokens: 1000, outputTokens: 500, costUsd: 100 },
@@ -593,8 +593,8 @@ describe("Coordinator workers allowlist, daily spend caps, and examples/starter-
       });
 
       // Record today's spend across a workspace message ($1.20) + a workspace run ($0.90) = $2.10
-      await env.stateStore.appendWorkspaceMessage({
-        workspaceId: env.workspace.id,
+      await env.stateStore.appendFactoryMessage({
+        factoryId: env.workspace.id,
         role: "assistant",
         content: "Today turn",
         usage: { inputTokens: 100, outputTokens: 50, costUsd: 1.2 },
@@ -602,7 +602,7 @@ describe("Coordinator workers allowlist, daily spend caps, and examples/starter-
       });
       await env.stateStore.createRun({
         id: "run-spend-today",
-        workspaceId: env.workspace.id,
+        factoryId: env.workspace.id,
         workerName: "builder",
         harnessType: "mock",
         scopePath: [],
@@ -653,7 +653,7 @@ describe("Coordinator workers allowlist, daily spend caps, and examples/starter-
         now: () => todayMs,
       });
       const event = await env.stateStore.enqueueCoordinatorEvent({
-        workspaceId: env.workspace.id,
+        factoryId: env.workspace.id,
         kind: "user_message",
         payload: { content: "Do more work" },
         availableAt: todayIso,
@@ -686,7 +686,7 @@ describe("Coordinator workers allowlist, daily spend caps, and examples/starter-
         },
       });
       await env.stateStore.enqueueCoordinatorEvent({
-        workspaceId: env.workspace.id,
+        factoryId: env.workspace.id,
         kind: "user_message",
         payload: { content: "Blocked at loop level" },
         availableAt: todayIso,
@@ -710,7 +710,7 @@ describe("Coordinator workers allowlist, daily spend caps, and examples/starter-
       const created = await env.runEngine.enqueueRun({
         prompt: "Add health endpoint tests",
         worker: "builder",
-        workspaceId: env.workspace.id,
+        factoryId: env.workspace.id,
       });
       const finished = await env.runEngine.executeRun(created.run.id);
       expect(finished.status).toBe("succeeded");
@@ -725,14 +725,14 @@ describe("Coordinator workers allowlist, daily spend caps, and examples/starter-
         getFactory: () => env.factory,
       });
       const now = new Date().toISOString();
-      const userMsg = await env.stateStore.appendWorkspaceMessage({
-        workspaceId: env.workspace.id,
+      const userMsg = await env.stateStore.appendFactoryMessage({
+        factoryId: env.workspace.id,
         role: "user",
         content: "Build a concise README outline",
         createdAt: now,
       });
       const ev = await env.stateStore.enqueueCoordinatorEvent({
-        workspaceId: env.workspace.id,
+        factoryId: env.workspace.id,
         kind: "user_message",
         payload: { messageId: userMsg.id, content: userMsg.content },
         availableAt: now,

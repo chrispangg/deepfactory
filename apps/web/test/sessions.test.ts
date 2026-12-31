@@ -5,16 +5,16 @@ import type {
   EventRecord,
   GateRecord,
   RunRecord,
-  TaskDetailResponse,
-  TaskRecord,
-  TaskSessionSummary,
+  BlueprintRunDetailResponse,
+  BlueprintRunRecord,
+  BlueprintRunSessionSummary,
 } from "../src/types/api";
 
 const at = (second: number) => new Date(Date.UTC(2026, 11, 22, 10, 0, second)).toISOString();
 
 const run = (id: string, patch: Partial<RunRecord>): RunRecord => ({
   id,
-  taskId: "t1",
+  blueprintRunId: "t1",
   scopePath: [],
   workerName: "builder",
   harnessType: "mock",
@@ -23,7 +23,7 @@ const run = (id: string, patch: Partial<RunRecord>): RunRecord => ({
   ...patch,
 });
 
-const task: TaskRecord = {
+const task: BlueprintRunRecord = {
   id: "t1",
   snapshotId: "snap",
   triggerSource: "web",
@@ -41,7 +41,7 @@ const runs: RunRecord[] = [
 
 const gate: GateRecord = {
   id: "g1",
-  taskId: "t1",
+  blueprintRunId: "t1",
   runId: "r2",
   stageName: "review",
   gateName: "signoff",
@@ -64,7 +64,7 @@ const events: EventRecord[] = [
   { runId: "r2", seq: 1, ts: at(11), event: { kind: "assistant_text", text: "reviewer summary" } },
 ];
 
-const sessions: TaskSessionSummary[] = [
+const sessions: BlueprintRunSessionSummary[] = [
   {
     id: "sess-root",
     workerName: "foreman",
@@ -106,7 +106,7 @@ const sessions: TaskSessionSummary[] = [
 ];
 
 function taskSource(): Extract<ChatSource, { kind: "task" }> {
-  const detail: TaskDetailResponse = {
+  const detail: BlueprintRunDetailResponse = {
     task,
     runs,
     gates: [gate],

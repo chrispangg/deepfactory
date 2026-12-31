@@ -89,13 +89,13 @@ export function useOwnFiles(host: Host, ...stages: string[]): void {
 export async function expectPushed(
   host: Host,
   server: Server,
-  taskId: string,
+  blueprintRunId: string,
   files: Record<string, string[]>,
 ) {
-  const task = await server.waitForEnd(taskId);
+  const task = await server.waitForEnd(blueprintRunId);
   expect([task.status, task.errorMessage]).toEqual(["completed", undefined]);
   for (const [file, lines] of Object.entries(files)) {
-    expect([file, host.pushedWork(taskId, file)]).toEqual([file, lines]);
+    expect([file, host.pushedWork(blueprintRunId, file)]).toEqual([file, lines]);
   }
   expect([host.forge.pushes, host.forge.opened.length]).toEqual([1, 1]);
   expect(host.sandboxes()).toEqual([]);

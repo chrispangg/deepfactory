@@ -12,7 +12,7 @@ import {
   BlueprintOrchestrator,
   ControlPlaneEventBus,
   createControlPlaneHandler,
-  type TaskListItem,
+  type BlueprintRunListItem,
 } from "../src/index.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
@@ -46,8 +46,8 @@ describe("ControlPlane HTTP & SSE API", () => {
       secretProvider: new EnvSecretProvider({}),
       harnesses: { mock: new MockHarnessAdapter() },
       forceHarnessType: "mock",
-      onEvent: (taskId, event, meta) => {
-        eventBus.publish({ type: "event", taskId, payload: { event, ...meta } });
+      onEvent: (blueprintRunId, event, meta) => {
+        eventBus.publish({ type: "event", blueprintRunId, payload: { event, ...meta } });
       },
     });
 
@@ -115,10 +115,21 @@ describe("ControlPlane HTTP & SSE API", () => {
         }),
       );
       expect(createRes.status).toBe(201);
+      expect(createRes.headers.get("deprecation")).toBe("true");
+      expect(createRes.headers.get("link")).toContain("/api/v1/runs");
       const created = (await createRes.json()) as {
-        task: { id: string; status: string };
-        openGate: { id: string; gateName: string };
+        task: {
+          id: string;
+          status: string;
+          factoryId?: string;
+          workspaceId?: string;
+          definitionSource?: unknown;
+          factorySource?: unknown;
+        };
+        openGate: { id: string; gateName: string; blueprintRunId?: string; taskId?: string };
       };
+      expect(created.task.factoryId).toBe(created.task.workspaceId);
+      expect(created.openGate.blueprintRunId).toBe(created.openGate.taskId);
       expect(created.task.status).toBe("waiting_on_gate");
       expect(created.openGate.gateName).toBe("schema_signoff");
 
@@ -197,7 +208,7 @@ describe("ControlPlane HTTP & SSE API", () => {
       const detailRes = await handler(new Request(`http://127.0.0.1/api/tasks/${created.task.id}`));
       const detail = (await detailRes.json()) as {
         runs: Array<{ stageName: string }>;
-        stages: TaskListItem["stages"];
+        stages: BlueprintRunListItem["stages"];
         events: unknown[];
         scores: unknown[];
       };
@@ -210,7 +221,7 @@ describe("ControlPlane HTTP & SSE API", () => {
       expect(detail.events.length).toBeGreaterThan(5);
 
       const listRes = await handler(new Request("http://127.0.0.1/api/tasks"));
-      const { tasks } = (await listRes.json()) as { tasks: TaskListItem[] };
+      const { tasks } = (await listRes.json()) as { tasks: BlueprintRunListItem[] };
       expect(detail.stages).toEqual(tasks[0]!.stages);
       expect(tasks[0]!.stages.map(({ name, status }) => [name, status])).toEqual([
         ["triage", "succeeded"],
@@ -400,7 +411,7 @@ describe("the model gateway on the server's public path", () => {
     });
     let asked: string | undefined;
     const runEngine = {
-      getWorkspaceLibrary: () => null,
+      getFactoryLibrary: () => null,
       getCodeForge: () => [],
       getMultiAgentMcpConfig: () => undefined,
       handleModelGatewayRequest: async (req: Request) => {

@@ -36,9 +36,9 @@ blueprint:
 
 const count = (host: Host, stage: string) => host.started().filter((s) => s === stage).length;
 
-const waitInLine = (server: Server, taskId: string) =>
+const waitInLine = (server: Server, blueprintRunId: string) =>
   waitFor("the stage to stand in line", async () => {
-    const [run] = await server.listRuns(taskId);
+    const [run] = await server.listRuns(blueprintRunId);
     return run?.status === "queued" && run;
   });
 
@@ -60,9 +60,9 @@ describe.each(DATABASES)("Blueprint stages on a busy server (%s)", (database) =>
       expect(statuses.flat().filter((status) => status === "queued")).toHaveLength(3 - concurrency);
 
       host.release("code");
-      for (const taskId of taskIds) {
-        expect((await server.waitForEnd(taskId)).status).toBe("completed");
-        expect(host.pushedWork(taskId)).toEqual(["code", "ship"]);
+      for (const blueprintRunId of taskIds) {
+        expect((await server.waitForEnd(blueprintRunId)).status).toBe("completed");
+        expect(host.pushedWork(blueprintRunId)).toEqual(["code", "ship"]);
       }
       const runs = (await Promise.all(taskIds.map((id) => server.listRuns(id)))).flat();
       // A stage's time counts from when it got its place, not from when it began to wait.
@@ -120,11 +120,11 @@ describe.each(DATABASES)("Blueprint stages on a busy server (%s)", (database) =>
       if (ending === "failed") host.fail("code");
       if (ending === "stopped") host.hold("code");
       const server = await host.serve({ concurrency: 1 });
-      const taskId = await server.start({ opensPr: false });
+      const blueprintRunId = await server.start({ opensPr: false });
       await host.waitForStage("code");
-      const [run] = await server.listRuns(taskId);
+      const [run] = await server.listRuns(blueprintRunId);
       if (ending === "stopped") await server.cancel(run!.id);
-      const { status } = await server.waitForEnd(taskId);
+      const { status } = await server.waitForEnd(blueprintRunId);
       expect(status).toBe(ending === "finished" ? "completed" : "failed");
       if (ending === "failed") host.allow("code");
       if (ending === "stopped") host.release("code");
@@ -134,21 +134,21 @@ describe.each(DATABASES)("Blueprint stages on a busy server (%s)", (database) =>
       await host.waitForStage("reply");
       await server.waitForRun(run!.id, "succeeded");
       expect(host.started()).toHaveLength(before + 1);
-      expect((await server.getTask(taskId)).task.status).toBe(status);
+      expect((await server.getBlueprintRun(blueprintRunId)).task.status).toBe(status);
     });
   }
 
   hostTest("take replies only once their task has ended", async (host) => {
     host.hold("ship");
     const server = await host.serve({ concurrency: 2 });
-    const taskId = await server.start({ opensPr: false });
+    const blueprintRunId = await server.start({ opensPr: false });
     await host.waitForStage("ship");
-    const [run] = await server.listRuns(taskId);
+    const [run] = await server.listRuns(blueprintRunId);
     await server.replyLater(run!.id, "Blueprint Stage: reply");
     await Bun.sleep(1500);
     expect(count(host, "reply")).toBe(0);
     host.release("ship");
-    expect((await server.waitForEnd(taskId)).status).toBe("completed");
+    expect((await server.waitForEnd(blueprintRunId)).status).toBe("completed");
     await host.waitForStage("reply");
   });
 });

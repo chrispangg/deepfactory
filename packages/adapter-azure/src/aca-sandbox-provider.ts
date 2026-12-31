@@ -97,7 +97,7 @@ export class AcaDynamicSessionsSandboxProvider implements SandboxProvider {
   }
 
   async allocate(req: SandboxAllocateRequest): Promise<SandboxHandle> {
-    const identifier = `sf-${req.taskId ?? "agent"}-${req.runId}-${randomUUID().slice(0, 6)}`.replace(
+    const identifier = `sf-${req.blueprintRunId ?? "agent"}-${req.runId}-${randomUUID().slice(0, 6)}`.replace(
       /[^a-zA-Z0-9-]/g,
       "-",
     );
@@ -118,7 +118,7 @@ export class AcaDynamicSessionsSandboxProvider implements SandboxProvider {
     return {
       sandboxId: identifier,
       providerId: this.id,
-      taskId: req.taskId,
+      blueprintRunId: req.blueprintRunId,
       runId: req.runId,
       workspaceDir,
       metadata: { targetRef: req.target.targetRef },

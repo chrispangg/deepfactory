@@ -145,7 +145,7 @@ describe("ComputeSdkSandboxProvider", () => {
 
     const handle = await provider.allocate({
       runId: "run-1",
-      taskId: "task-1",
+      blueprintRunId: "task-1",
       target,
       env: { DEEPSEEK_API_KEY: "sk-test" },
     });
@@ -155,7 +155,7 @@ describe("ComputeSdkSandboxProvider", () => {
       sandboxId: "sbx-1",
       providerId: "computesdk",
       runId: "run-1",
-      taskId: "task-1",
+      blueprintRunId: "task-1",
       workspaceDir: "/workspace",
     });
     expect(created[0]).toMatchObject({

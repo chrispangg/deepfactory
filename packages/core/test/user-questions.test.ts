@@ -233,7 +233,7 @@ describe("AskUserQuestion MCP tool", () => {
       while (!openedId && Date.now() < deadline) await Bun.sleep(10);
       expect(openedId).toBeDefined();
       const stored = await stateStore.getUserQuestion(openedId!);
-      expect(stored?.workspaceId).toBe("ws-q-1");
+      expect(stored?.factoryId).toBe("ws-q-1");
       expect(stored?.runId).toBeUndefined();
       expect(stored?.questions[0]!.options[0]!.label).toBe("Yes (Recommended)");
 

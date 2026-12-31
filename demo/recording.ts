@@ -4,15 +4,15 @@ import type {
   RunDiffResponse,
   RunFilesResponse,
   RunRecord,
-  TaskDetailResponse,
-  TaskListItem,
+  BlueprintRunDetailResponse,
+  BlueprintRunListItem,
 } from "../apps/web/src/types/api";
 
 /** Everything the API said about one task at one moment. */
 export interface Frame {
   at: number;
-  item: TaskListItem;
-  detail: TaskDetailResponse;
+  item: BlueprintRunListItem;
+  detail: BlueprintRunDetailResponse;
   gates: EnrichedGate[];
   runs: RunRecord[];
   steps: Record<string, RunDetailResponse>;

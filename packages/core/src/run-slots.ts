@@ -87,7 +87,7 @@ export class RunSlots {
       const run = await find(fullRepos);
       if (run) {
         slot.runId = run.id;
-        slot.repo = run.factorySource && getRepoKey(run.factorySource);
+        slot.repo = run.definitionSource && getRepoKey(run.definitionSource);
       }
       return run;
     } finally {

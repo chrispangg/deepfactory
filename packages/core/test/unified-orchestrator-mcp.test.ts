@@ -528,7 +528,7 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
       const outcome = await orchestrator.runUntilBlocked(task.id);
       expect(outcome.task.status).toBe("completed");
 
-      const stageRuns = await stateStore.listRunsForTask(task.id);
+      const stageRuns = await stateStore.listRunsForBlueprintRun(task.id);
       expect(stageRuns.map((r) => r.stageName)).toEqual(["triage", "spec"]);
 
       // Stage 2 (spec) restored stage 1's untracked file and diff, and captured the combined unified diff!

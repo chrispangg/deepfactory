@@ -1,8 +1,8 @@
-import type { EventRecord, RunDetailResponse, RunRecord, TaskDetailResponse } from "../../../types/api";
+import type { EventRecord, RunDetailResponse, RunRecord, BlueprintRunDetailResponse } from "../../../types/api";
 
 /** How to reach the server, which differs between the browser and the terminal. */
 export interface ChatApi {
-  getTaskDetail: (taskId: string) => Promise<TaskDetailResponse>;
+  getTaskDetail: (blueprintRunId: string) => Promise<BlueprintRunDetailResponse>;
   getRunDetail: (runId: string) => Promise<RunDetailResponse>;
   getRunEvents: (runId: string) => Promise<{ events: EventRecord[] }>;
 }
@@ -11,7 +11,7 @@ export interface ChatApi {
 export type ChatSource =
   | {
       kind: "task";
-      detail: TaskDetailResponse;
+      detail: BlueprintRunDetailResponse;
       /** Each step's messages, scores and sub-agents, by run ID. */
       steps: ReadonlyMap<string, RunDetailResponse>;
       /** Missing for sample data. */
@@ -34,8 +34,8 @@ async function loadStep(api: ChatApi, run: RunRecord, cache: StepCache): Promise
   return step;
 }
 
-async function loadTask(api: ChatApi, taskId: string, cache: StepCache): Promise<ChatSource> {
-  const detail = await api.getTaskDetail(taskId);
+async function loadTask(api: ChatApi, blueprintRunId: string, cache: StepCache): Promise<ChatSource> {
+  const detail = await api.getTaskDetail(blueprintRunId);
   const steps = await Promise.all(detail.runs.map((run) => loadStep(api, run, cache)));
   return {
     kind: "task",
@@ -49,7 +49,7 @@ async function loadTask(api: ChatApi, taskId: string, cache: StepCache): Promise
 export async function loadChat(api: ChatApi, id: string, cache: StepCache): Promise<ChatSource> {
   if (id.startsWith("task")) return loadTask(api, id, cache);
   const detail = await api.getRunDetail(id);
-  if (detail.run.taskId) return loadTask(api, detail.run.taskId, cache);
+  if (detail.run.blueprintRunId) return loadTask(api, detail.run.blueprintRunId, cache);
   const { events } = await api.getRunEvents(id);
   return { kind: "run", detail, events, loadedAt: Date.now() };
 }

@@ -100,7 +100,7 @@ describe("a foreman and its child runs", () => {
       );
       expect(said[0]).toMatchObject({ status: "succeeded", applied: { applied: true } });
       const child = await factory.settle(said[0].id);
-      expect(child.run.factorySource?.owner).toBe("acme");
+      expect(child.run.definitionSource?.owner).toBe("acme");
       expect(child.said).toEqual([
         { error: "A child run can't start child runs of its own when its factory comes from a repo." },
       ]);

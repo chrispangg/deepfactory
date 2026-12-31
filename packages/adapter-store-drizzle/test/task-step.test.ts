@@ -10,7 +10,7 @@ import type {
   RunMessageRecord,
   RunRecord,
   StateStore,
-  TaskSessionRecord,
+  BlueprintRunSessionRecord,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
@@ -102,14 +102,14 @@ const createMessage = (runId: string): RunMessageRecord => ({
 const frame = (currentStage: string) => ({ scopePath: [], currentStage, scopeWorker: "foreman" });
 
 /** A task that "me" works on. */
-async function createTask(store: StateStore): Promise<void> {
+async function createBlueprintRun(store: StateStore): Promise<void> {
   await store.saveSnapshot({
     id: "snap",
     factoryName: "f",
     compiledIr: { name: "f" } as CompiledFactory,
     createdAt: now,
   });
-  await store.createTask({
+  await store.createBlueprintRun({
     id: "task",
     snapshotId: "snap",
     triggerSource: "cli",
@@ -119,8 +119,8 @@ async function createTask(store: StateStore): Promise<void> {
     createdAt: now,
     updatedAt: now,
   });
-  expect(await store.leaseTask("task", "me", 60_000)).toBe(true);
-  expect((await store.getTask("task"))?.version).toBe(0);
+  expect(await store.leaseBlueprintRun("task", "me", 60_000)).toBe(true);
+  expect((await store.getBlueprintRun("task"))?.version).toBe(0);
 }
 
 describe.each(DATABASES)("state store (%s)", (database) => {
@@ -137,28 +137,28 @@ describe.each(DATABASES)("state store (%s)", (database) => {
 
   test("saves a task's position, run and message together, once", async () => {
     const store = await openStore(database);
-    await createTask(store);
+    await createBlueprintRun(store);
     const step = {
-      taskId: "task",
+      blueprintRunId: "task",
       leaseOwner: "me",
       version: 0,
       task: { scopeStack: [frame("two")] },
-      run: { record: createRun("run-1", { taskId: "task" }), message: createMessage("run-1") },
+      run: { record: createRun("run-1", { blueprintRunId: "task" }), message: createMessage("run-1") },
     };
-    expect(await store.commitTaskStep({ ...step, leaseOwner: "someone" })).toBe(false);
-    expect(await store.commitTaskStep({ ...step, version: 1 })).toBe(false);
-    expect(await store.listRunsForTask("task")).toEqual([]);
+    expect(await store.commitBlueprintRunStep({ ...step, leaseOwner: "someone" })).toBe(false);
+    expect(await store.commitBlueprintRunStep({ ...step, version: 1 })).toBe(false);
+    expect(await store.listRunsForBlueprintRun("task")).toEqual([]);
 
-    expect(await store.commitTaskStep(step)).toBe(true);
-    expect(await store.commitTaskStep(step)).toBe(false);
-    expect(await store.getTask("task")).toMatchObject({ version: 1, scopeStack: [frame("two")] });
-    expect(await store.listRunsForTask("task")).toHaveLength(1);
+    expect(await store.commitBlueprintRunStep(step)).toBe(true);
+    expect(await store.commitBlueprintRunStep(step)).toBe(false);
+    expect(await store.getBlueprintRun("task")).toMatchObject({ version: 1, scopeStack: [frame("two")] });
+    expect(await store.listRunsForBlueprintRun("task")).toHaveLength(1);
     expect(await store.listRunMessages("run-1")).toMatchObject([{ seq: 1, content: "Go" }]);
   });
 
   test("keeps the factory version of a run, and the first snapshot saved with an id", async () => {
     const store = await openStore(database);
-    await createTask(store);
+    await createBlueprintRun(store);
     const changed = { name: "changed" } as CompiledFactory;
     await store.saveSnapshot({ id: "snap", factoryName: "changed", compiledIr: changed, createdAt: now });
     expect((await store.getSnapshot("snap"))?.factoryName).toBe("f");
@@ -182,32 +182,32 @@ describe.each(DATABASES)("state store (%s)", (database) => {
 
   test("keeps the repo that a task's and a run's factory came from", async () => {
     const store = await openStore(database);
-    const factorySource: FactorySource = {
+    const definitionSource: FactorySource = {
       codeForge: "github",
       owner: "acme",
       name: "shop",
       branch: "main",
       commit: "abc123",
     };
-    await createTask(store);
-    const task = (await store.getTask("task"))!;
-    expect(task).not.toHaveProperty("factorySource");
-    await store.createTask({ ...task, id: "repo-task", factorySource });
-    expect((await store.getTask("repo-task"))?.factorySource).toEqual(factorySource);
+    await createBlueprintRun(store);
+    const task = (await store.getBlueprintRun("task"))!;
+    expect(task).not.toHaveProperty("definitionSource");
+    await store.createBlueprintRun({ ...task, id: "repo-task", definitionSource });
+    expect((await store.getBlueprintRun("repo-task"))?.definitionSource).toEqual(definitionSource);
 
     await store.createRun(createRun("server-run"));
-    await store.createRun(createRun("repo-run", { factorySource }));
-    expect(await store.getRun("server-run")).not.toHaveProperty("factorySource");
-    expect((await store.getRun("repo-run"))?.factorySource).toEqual(factorySource);
+    await store.createRun(createRun("repo-run", { definitionSource }));
+    expect(await store.getRun("server-run")).not.toHaveProperty("definitionSource");
+    expect((await store.getRun("repo-run"))?.definitionSource).toEqual(definitionSource);
   });
 
   test("saves nothing of a step that fails halfway", async () => {
     const store = await openStore(database);
-    await createTask(store);
-    await store.createRun(createRun("run-1", { taskId: "task", status: "succeeded" }));
+    await createBlueprintRun(store);
+    await store.createRun(createRun("run-1", { blueprintRunId: "task", status: "succeeded" }));
     const gate: GateRecord = {
       id: "gate",
-      taskId: "task",
+      blueprintRunId: "task",
       runId: "run-1",
       stageName: "one",
       gateName: "ok",
@@ -216,21 +216,21 @@ describe.each(DATABASES)("state store (%s)", (database) => {
       status: "open",
       createdAt: now,
     };
-    const step = { taskId: "task", leaseOwner: "me", version: 0, gate } as const;
+    const step = { blueprintRunId: "task", leaseOwner: "me", version: 0, gate } as const;
     await store.createGate({ ...gate, id: "taken" });
     const taken = { ...step, task: { status: "waiting_on_gate" }, gate: { ...gate, id: "taken" } } as const;
-    await expect(store.commitTaskStep(taken)).rejects.toThrow();
-    expect(await store.getTask("task")).toMatchObject({ version: 0, status: "running" });
+    await expect(store.commitBlueprintRunStep(taken)).rejects.toThrow();
+    expect(await store.getBlueprintRun("task")).toMatchObject({ version: 0, status: "running" });
     expect((await store.getRun("run-1"))?.status).toBe("succeeded");
 
-    expect(await store.commitTaskStep({ ...taken, gate })).toBe(true);
+    expect(await store.commitBlueprintRunStep({ ...taken, gate })).toBe(true);
     expect((await store.getRun("run-1"))?.status).toBe("paused_on_gate");
   });
 
   test("hands out a queued run once, and never a stage that waits for its turn", async () => {
     const store = await openStore(database);
-    await createTask(store);
-    await store.createRun(createRun("stage", { taskId: "task" }));
+    await createBlueprintRun(store);
+    await store.createRun(createRun("stage", { blueprintRunId: "task" }));
     await store.createRun(createRun("child", { parentRunId: "parent" }));
     await store.createRun(createRun("other"));
     const claim = async (filter?: { parentRunIds: string[] }) =>
@@ -249,8 +249,8 @@ describe.each(DATABASES)("state store (%s)", (database) => {
   test("passes over the runs of repos that have their share, however their names are spelled", async () => {
     const store = await openStore(database);
     const source: FactorySource = { codeForge: "azure-devops", owner: "\u00c9cole", name: "Shop", branch: "main", commit: "abc" };
-    await store.createRun(createRun("busy-repo", { factorySource: source }));
-    await store.createRun(createRun("other-repo", { factorySource: { ...source, name: "other" } }));
+    await store.createRun(createRun("busy-repo", { definitionSource: source }));
+    await store.createRun(createRun("other-repo", { definitionSource: { ...source, name: "other" } }));
     await store.createRun(createRun("server"));
     const exceptRepos = [getRepoKey({ ...source, owner: "\u00e9COLE" }), "github/x/y"];
     const claimed: Array<string | undefined> = [];
@@ -300,7 +300,7 @@ describe.each(DATABASES)("state store (%s)", (database) => {
   describe("stopping and retrying a task", () => {
     const gate: GateRecord = {
       id: "gate",
-      taskId: "task",
+      blueprintRunId: "task",
       runId: "stage",
       stageName: "one",
       gateName: "ok",
@@ -313,13 +313,13 @@ describe.each(DATABASES)("state store (%s)", (database) => {
 
     test("stops the whole tree of runs at once, and nothing outside it", async () => {
       const store = await openStore(database);
-      await createTask(store);
+      await createBlueprintRun(store);
       const create = async (id: string, extra: Partial<RunRecord>) => {
         await store.createRun(createRun(id, extra));
         await store.appendRunMessage(createMessage(id));
       };
-      await create("done", { taskId: "task", status: "succeeded" });
-      await create("stage", { taskId: "task", status: "running" });
+      await create("done", { blueprintRunId: "task", status: "succeeded" });
+      await create("stage", { blueprintRunId: "task", status: "running" });
       await create("child", { parentRunId: "stage" });
       await create("grandchild", { parentRunId: "child", status: "running" });
       await create("late-child", { parentRunId: "done" });
@@ -328,7 +328,7 @@ describe.each(DATABASES)("state store (%s)", (database) => {
       const tree = ["child", "done", "grandchild", "late-child", "stage"];
       expect(ids(await store.listRunTree("task"))).toEqual(tree);
 
-      expect(ids(await store.stopTask("task", now))).toEqual(tree.filter((id) => id !== "done"));
+      expect(ids(await store.stopBlueprintRun("task", now))).toEqual(tree.filter((id) => id !== "done"));
       const statuses = Object.fromEntries(
         (await store.listRunTree("task")).map((run) => [run.id, run.status]),
       );
@@ -343,60 +343,60 @@ describe.each(DATABASES)("state store (%s)", (database) => {
       expect((await store.listRunMessages("stage"))[0]?.status).toBe("queued");
       expect((await store.getRun("other"))?.status).toBe("queued");
 
-      const task = (await store.getTask("task"))!;
+      const task = (await store.getBlueprintRun("task"))!;
       expect([task.status, task.version]).toEqual(["cancelled", 1]);
-      expect(await store.stopTask("task", now)).toBeNull();
-      expect(await store.leaseTask("task", "someone", 60_000)).toBe(false);
-      expect(await store.renewTaskLease("task", "me", 60_000)).toBe(false);
-      const step = { taskId: "task", leaseOwner: "me", version: 0, task: { status: "completed" } } as const;
-      expect(await store.commitTaskStep(step)).toBe(false);
+      expect(await store.stopBlueprintRun("task", now)).toBeNull();
+      expect(await store.leaseBlueprintRun("task", "someone", 60_000)).toBe(false);
+      expect(await store.renewBlueprintRunLease("task", "me", 60_000)).toBe(false);
+      const step = { blueprintRunId: "task", leaseOwner: "me", version: 0, task: { status: "completed" } } as const;
+      expect(await store.commitBlueprintRunStep(step)).toBe(false);
     });
 
     test("doesn't stop a task while its pull request is being opened", async () => {
       const store = await openStore(database);
-      await createTask(store);
+      await createBlueprintRun(store);
       const outcome = { filesChanged: 1, insertions: 1, deletions: 0, pushStarted: true };
       await store.createRun(
-        createRun("stage", { taskId: "task", status: "succeeded", gitOutcome: outcome }),
+        createRun("stage", { blueprintRunId: "task", status: "succeeded", gitOutcome: outcome }),
       );
-      expect(await store.stopTask("task", now)).toBeNull();
-      expect((await store.getTask("task"))?.status).toBe("running");
+      expect(await store.stopBlueprintRun("task", now)).toBeNull();
+      expect((await store.getBlueprintRun("task"))?.status).toBe("running");
       await store.updateRun("stage", { gitOutcome: { ...outcome, pushed: true } });
-      expect(await store.stopTask("task", now)).toEqual([]);
+      expect(await store.stopBlueprintRun("task", now)).toEqual([]);
     });
 
     test("closes an approval, and a retry opens it again", async () => {
       const store = await openStore(database);
-      await createTask(store);
-      await store.createRun(createRun("stage", { taskId: "task", status: "succeeded" }));
-      const step = { taskId: "task", leaseOwner: "me", version: 0, gate } as const;
-      await store.commitTaskStep({ ...step, task: { status: "waiting_on_gate" } });
+      await createBlueprintRun(store);
+      await store.createRun(createRun("stage", { blueprintRunId: "task", status: "succeeded" }));
+      const step = { blueprintRunId: "task", leaseOwner: "me", version: 0, gate } as const;
+      await store.commitBlueprintRunStep({ ...step, task: { status: "waiting_on_gate" } });
 
-      expect(await store.stopTask("task", now)).toEqual([]);
+      expect(await store.stopBlueprintRun("task", now)).toEqual([]);
       expect((await store.getGate("gate"))?.status).toBe("expired");
       expect((await store.getRun("stage"))?.status).toBe("succeeded");
       expect(await store.answerGate("gate", answer)).toBe(false);
 
-      const { version = 0, scopeStack } = (await store.getTask("task"))!;
+      const { version = 0, scopeStack } = (await store.getBlueprintRun("task"))!;
       const reopen = [{ gateId: "gate", runId: "stage" }];
-      const retry = { taskId: "task", version, scopeStack, retriedAt: now, reopen, waits: true };
-      expect(await store.retryTask({ ...retry, version: version - 1 })).toBe(false);
-      expect(await store.retryTask(retry)).toBe(true);
-      expect(await store.retryTask(retry)).toBe(false);
-      expect((await store.getTask("task"))?.status).toBe("waiting_on_gate");
+      const retry = { blueprintRunId: "task", version, scopeStack, retriedAt: now, reopen, waits: true };
+      expect(await store.retryBlueprintRun({ ...retry, version: version - 1 })).toBe(false);
+      expect(await store.retryBlueprintRun(retry)).toBe(true);
+      expect(await store.retryBlueprintRun(retry)).toBe(false);
+      expect((await store.getBlueprintRun("task"))?.status).toBe("waiting_on_gate");
       expect((await store.getGate("gate"))?.status).toBe("open");
       expect((await store.getRun("stage"))?.status).toBe("paused_on_gate");
       expect(await store.answerGate("gate", answer)).toBe(true);
-      expect((await store.getTask("task"))?.status).toBe("running");
+      expect((await store.getBlueprintRun("task"))?.status).toBe("running");
     });
 
     test("starts to wait only while none of its approvals has been answered", async () => {
       const store = await openStore(database);
-      await createTask(store);
+      await createBlueprintRun(store);
       const commit = (version: number, step: object) =>
-        store.commitTaskStep({ taskId: "task", leaseOwner: "me", version, task: {}, ...step });
+        store.commitBlueprintRunStep({ blueprintRunId: "task", leaseOwner: "me", version, task: {}, ...step });
       for (const name of ["one", "two"]) {
-        await store.createRun(createRun(name, { taskId: "task", status: "succeeded" }));
+        await store.createRun(createRun(name, { blueprintRunId: "task", status: "succeeded" }));
       }
       await commit(0, { gate: { ...gate, id: "first", runId: "one" } });
       expect(await store.answerGate("first", answer)).toBe(true);
@@ -404,37 +404,37 @@ describe.each(DATABASES)("state store (%s)", (database) => {
       // The second approval opens after the first was answered, and before anyone noticed.
       const second = { ...gate, id: "second", runId: "two" };
       expect(await commit(1, { task: { status: "waiting_on_gate", scopeStack: [frame("two")] }, gate: second })).toBe(true);
-      expect(await store.getTask("task")).toMatchObject({ status: "running", version: 2, scopeStack: [frame("two")] });
-      expect(await store.renewTaskLease("task", "me", 60_000)).toBe(true);
+      expect(await store.getBlueprintRun("task")).toMatchObject({ status: "running", version: 2, scopeStack: [frame("two")] });
+      expect(await store.renewBlueprintRunLease("task", "me", 60_000)).toBe(true);
 
       await store.updateRun("one", { status: "succeeded" });
       expect(await commit(2, { task: { status: "waiting_on_gate" } })).toBe(true);
-      expect((await store.getTask("task"))?.status).toBe("waiting_on_gate");
+      expect((await store.getBlueprintRun("task"))?.status).toBe("waiting_on_gate");
       expect(await store.answerGate("second", answer)).toBe(true);
-      expect((await store.getTask("task"))?.status).toBe("running");
+      expect((await store.getBlueprintRun("task"))?.status).toBe("running");
     });
 
     test("retries only an ended task with nothing at work, and keeps its new limit", async () => {
       const store = await openStore(database);
-      await createTask(store);
-      await store.createRun(createRun("stage", { taskId: "task", status: "running" }));
+      await createBlueprintRun(store);
+      await store.createRun(createRun("stage", { blueprintRunId: "task", status: "running" }));
       const retry = async () => {
-        const { version = 0 } = (await store.getTask("task"))!;
+        const { version = 0 } = (await store.getBlueprintRun("task"))!;
         const budget = { maxTaskTokens: 5, maxTaskCostUsd: 0.5 };
-        return store.retryTask({ taskId: "task", version, scopeStack: [frame("one")], budget, retriedAt: now });
+        return store.retryBlueprintRun({ blueprintRunId: "task", version, scopeStack: [frame("one")], budget, retriedAt: now });
       };
       expect(await retry()).toBe(false);
-      await store.stopTask("task", now);
+      await store.stopBlueprintRun("task", now);
       expect(await retry()).toBe(false);
       await store.updateRun("stage", { status: "cancelled" });
-      await store.updateTask("task", { errorMessage: "It broke" });
+      await store.updateBlueprintRun("task", { errorMessage: "It broke" });
 
       expect(await retry()).toBe(true);
-      const task = (await store.getTask("task"))!;
+      const task = (await store.getBlueprintRun("task"))!;
       expect(task).toMatchObject({ status: "running", budget: { maxTaskTokens: 5, maxTaskCostUsd: 0.5 } });
       expect(new Date(task.retriedAt!).toISOString()).toBe(now);
       expect(task.errorMessage).toBeUndefined();
-      expect(await store.leaseTask("task", "someone", 60_000)).toBe(true);
+      expect(await store.leaseBlueprintRun("task", "someone", 60_000)).toBe(true);
     });
   });
 
@@ -445,9 +445,9 @@ describe.each(DATABASES)("state store (%s)", (database) => {
 
     test("hands out each run it left unfinished once", async () => {
       const store = await openStore(database);
-      await createTask(store);
+      await createBlueprintRun(store);
       await store.createRun(createRun("working", held));
-      await store.createRun(createRun("stage", { ...lost, taskId: "task" }));
+      await store.createRun(createRun("stage", { ...lost, blueprintRunId: "task" }));
       await store.createRun(createRun("done", { ...lost, status: "succeeded" }));
       await store.createRun(createRun("waiting"));
       await store.createRun(createRun("cut-off", lost));
@@ -459,7 +459,7 @@ describe.each(DATABASES)("state store (%s)", (database) => {
       expect(await store.claimCutOffRun("me", 60_000, "working")).toBeNull();
 
       // Once its task has ended, a run of one can only be a reply.
-      await store.updateTask("task", { status: "completed" });
+      await store.updateBlueprintRun("task", { status: "completed" });
       expect((await store.claimCutOffRun("me", 60_000))?.id).toBe("stage");
     });
 
@@ -524,19 +524,19 @@ describe.each(DATABASES)("state store (%s)", (database) => {
 test("SqliteStateStore opens a database from before tasks had a version", async () => {
   const path = createSqliteFile();
   const store = new SqliteStateStore(path);
-  await createTask(store);
+  await createBlueprintRun(store);
   store.close();
   const db = new Database(path);
   for (const column of ["version", "budget_json", "retried_at"]) {
-    db.exec(`ALTER TABLE tasks DROP COLUMN ${column}`);
+    db.exec(`ALTER TABLE blueprint_runs DROP COLUMN ${column}`);
   }
   db.close();
 
   const upgraded = new SqliteStateStore(path);
   cleanups.push(() => upgraded.close());
-  expect((await upgraded.getTask("task"))?.version).toBe(0);
-  const step = { taskId: "task", leaseOwner: "me", version: 0, task: { scopeStack: [] } };
-  expect(await upgraded.commitTaskStep(step)).toBe(true);
+  expect((await upgraded.getBlueprintRun("task"))?.version).toBe(0);
+  const step = { blueprintRunId: "task", leaseOwner: "me", version: 0, task: { scopeStack: [] } };
+  expect(await upgraded.commitBlueprintRunStep(step)).toBe(true);
 });
 
 test("SqliteStateStore opens a database from before runs kept the model an agent said it used", async () => {
@@ -558,25 +558,25 @@ test("SqliteStateStore opens a database from before runs kept the model an agent
 });
 
 describe.each(DATABASES)("missing scores in %s", (database) => {
-  const missing = { taskId: "task", scorerName: "Quality", reason: "The model didn't answer.", createdAt: now };
+  const missing = { blueprintRunId: "task", scorerName: "Quality", reason: "The model didn't answer.", createdAt: now };
   const score = { label: "approve", score: 1, passed: true, rationale: "Fine", scorerName: "Quality", createdAt: now };
 
   test("the scorer's next try for the same run or task replaces one", async () => {
     const store = await openStore(database);
-    await createTask(store);
+    await createBlueprintRun(store);
     const forRun = { ...missing, runId: "run", stageName: "build", model: "judge" };
     const other = { ...missing, scorerName: "Other", createdAt: new Date(Date.now() + 1000).toISOString() };
     for (const record of [forRun, other, { ...forRun, reason: "Too slow." }]) await store.saveMissingScore(record);
-    expect(await store.listMissingScores({ taskId: "task" })).toEqual([{ ...forRun, reason: "Too slow." }, other]);
+    expect(await store.listMissingScores({ blueprintRunId: "task" })).toEqual([{ ...forRun, reason: "Too slow." }, other]);
     expect(await store.listMissingScores({ runId: "run" })).toHaveLength(1);
 
     await store.saveMissingScore(missing);
-    await store.saveScore({ ...score, id: "one", taskId: "task", runId: "run" });
+    await store.saveScore({ ...score, id: "one", blueprintRunId: "task", runId: "run" });
     expect(await store.listMissingScores({ runId: "run" })).toEqual([]);
-    expect(await store.listMissingScores({ taskId: "task" })).toHaveLength(2);
-    await store.saveScore({ ...score, id: "two", taskId: "task" });
-    expect(await store.listMissingScores({ taskId: "task" })).toEqual([other]);
-    expect(await store.listScoresForTask("task")).toHaveLength(2);
+    expect(await store.listMissingScores({ blueprintRunId: "task" })).toHaveLength(2);
+    await store.saveScore({ ...score, id: "two", blueprintRunId: "task" });
+    expect(await store.listMissingScores({ blueprintRunId: "task" })).toEqual([other]);
+    expect(await store.listScoresForBlueprintRun("task")).toHaveLength(2);
   });
 
   test("a benchmark trial can go without a score, and older ones keep theirs", async () => {
@@ -600,10 +600,10 @@ describe.each(DATABASES)("missing scores in %s", (database) => {
 describe.each(DATABASES)("sessions and foreman fields (%s)", (database) => {
   test("stores worker sessions, run session ids, and question gates", async () => {
     const store = await openStore(database);
-    await createTask(store);
-    const session: TaskSessionRecord = {
+    await createBlueprintRun(store);
+    const session: BlueprintRunSessionRecord = {
       id: "sess-1",
-      taskId: "task",
+      blueprintRunId: "task",
       workerName: "foreman",
       isRoot: true,
       scopePath: [],
@@ -612,11 +612,11 @@ describe.each(DATABASES)("sessions and foreman fields (%s)", (database) => {
     };
     await store.createSession(session);
     expect(await store.getSession("sess-1")).toEqual(session);
-    expect(await store.listSessionsForTask("task")).toEqual([session]);
+    expect(await store.listSessionsForBlueprintRun("task")).toEqual([session]);
 
-    const child: TaskSessionRecord = {
+    const child: BlueprintRunSessionRecord = {
       id: "sess-2",
-      taskId: "task",
+      blueprintRunId: "task",
       workerName: "builder",
       parentSessionId: "sess-1",
       scopePath: ["build"],
@@ -624,7 +624,7 @@ describe.each(DATABASES)("sessions and foreman fields (%s)", (database) => {
       updatedAt: now,
     };
     await store.createSession(child);
-    expect(await store.listSessionsForTask("task")).toEqual([session, child]);
+    expect(await store.listSessionsForBlueprintRun("task")).toEqual([session, child]);
     const updated = await store.updateSession("sess-1", {
       harnessSessionId: "harness-1",
       latestSnapshotKey: "snap-1",
@@ -639,14 +639,14 @@ describe.each(DATABASES)("sessions and foreman fields (%s)", (database) => {
     });
     expect(await store.updateSession("missing", { latestRunId: "x" })).toBeNull();
 
-    await store.createRun(createRun("run-1", { taskId: "task", sessionId: "sess-1" }));
+    await store.createRun(createRun("run-1", { blueprintRunId: "task", sessionId: "sess-1" }));
     expect((await store.getRun("run-1"))?.sessionId).toBe("sess-1");
     await store.updateRun("run-1", { sessionId: "sess-2" });
     expect((await store.getRun("run-1"))?.sessionId).toBe("sess-2");
 
     const gate: GateRecord = {
       id: "gate-1",
-      taskId: "task",
+      blueprintRunId: "task",
       runId: "run-1",
       stageName: "build",
       gateName: "question",

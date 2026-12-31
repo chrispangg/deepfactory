@@ -72,11 +72,11 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
   const hostTest = (name: string, blueprint: string, run: (host: Host) => Promise<void>) =>
     test(name, async () => run(await createHost({ factory: blueprint, database })), TEST_TIMEOUT_MS);
 
-  async function expectOnePr(host: Host, server: Server, taskId: string, work: string[]) {
-    expect(await server.waitForEnd(taskId)).toMatchObject({ status: "completed" });
-    expect(host.pushedWork(taskId)).toEqual(work);
+  async function expectOnePr(host: Host, server: Server, blueprintRunId: string, work: string[]) {
+    expect(await server.waitForEnd(blueprintRunId)).toMatchObject({ status: "completed" });
+    expect(host.pushedWork(blueprintRunId)).toEqual(work);
     expect(host.forge.opened).toHaveLength(1);
-    const runs = await server.listRuns(taskId);
+    const runs = await server.listRuns(blueprintRunId);
     expect(runs.map((run) => run.gitOutcome?.prUrl)).toEqual([
       ...runs.slice(1).map(() => undefined),
       "http://forge.test/mr/1",
@@ -87,17 +87,17 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
     const server = await host.serve();
     host.hold("ship");
     host.say("ship", 1, "Shipped with care");
-    const taskId = await server.start();
+    const blueprintRunId = await server.start();
     await host.waitForStage("ship");
     expect(host.forge.requests).toBe(0);
-    expect(host.hasBranch(taskId)).toBe(false);
+    expect(host.hasBranch(blueprintRunId)).toBe(false);
 
     host.release("ship");
-    await expectOnePr(host, server, taskId, ["plan", "code", "check", "ship"]);
+    await expectOnePr(host, server, blueprintRunId, ["plan", "code", "check", "ship"]);
     const [pr] = host.forge.opened;
     expect(pr!.title).toEndWith("Do the thing");
     expect(pr!.title).not.toContain("[ship]");
-    expect(pr!.description).toContain(taskId);
+    expect(pr!.description).toContain(blueprintRunId);
     expect(pr!.description).toContain("Shipped with care");
   });
 
@@ -107,19 +107,19 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
   ] as const) {
     hostTest(`waits for an approval on ${name}`, blueprint, async (host) => {
       const server = await host.serve();
-      const taskId = await server.start();
-      const gate = await server.waitForGate(taskId);
-      expect(host.hasBranch(taskId)).toBe(false);
+      const blueprintRunId = await server.start();
+      const gate = await server.waitForGate(blueprintRunId);
+      expect(host.hasBranch(blueprintRunId)).toBe(false);
 
       await server.answer(gate, "revise", "Try again.");
-      const again = await server.waitForGate(taskId);
+      const again = await server.waitForGate(blueprintRunId);
       expect(again.id).not.toBe(gate.id);
-      expect(host.hasBranch(taskId)).toBe(false);
+      expect(host.hasBranch(blueprintRunId)).toBe(false);
 
       await server.answer(again, "approved");
-      expect(await server.waitForEnd(taskId)).toMatchObject({ status: "completed" });
+      expect(await server.waitForEnd(blueprintRunId)).toMatchObject({ status: "completed" });
       expect(host.forge.opened).toHaveLength(1);
-      expect(host.pushedWork(taskId)).toEqual(host.started());
+      expect(host.pushedWork(blueprintRunId)).toEqual(host.started());
       expect(host.started().slice(0, work.length)).toEqual([...work]);
     });
   }
@@ -128,8 +128,8 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
     const server = await host.serve();
     host.say("ship", 1, "redo");
     host.say("ship", 2, "finished");
-    const taskId = await server.start();
-    await expectOnePr(host, server, taskId, ["code", "ship", "code", "ship"]);
+    const blueprintRunId = await server.start();
+    await expectOnePr(host, server, blueprintRunId, ["code", "ship", "code", "ship"]);
   });
 
   hostTest("isn't opened for a task that failed or was stopped", TWO_STAGES, async (host) => {
@@ -151,62 +151,62 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
 
   hostTest("isn't opened unless the task asked for one", TWO_STAGES, async (host) => {
     const server = await host.serve();
-    const taskId = await server.start({ opensPr: false });
-    expect((await server.waitForEnd(taskId)).status).toBe("completed");
-    expect(host.hasBranch(taskId)).toBe(false);
+    const blueprintRunId = await server.start({ opensPr: false });
+    expect((await server.waitForEnd(blueprintRunId)).status).toBe("completed");
+    expect(host.hasBranch(blueprintRunId)).toBe(false);
   });
 
   for (const crashAt of [
-    'after commitTaskStep "scopeStack":\\[\\]',
+    'after commitBlueprintRunStep "scopeStack":\\[\\]',
     "before updateRun pushStarted",
   ]) {
     hostTest(`still opens after a crash ${crashAt}`, TWO_STAGES, async (host) => {
       const first = await host.serve({ crashAt });
-      const taskId = await first.start();
+      const blueprintRunId = await first.start();
       await first.crashed();
-      expect(host.hasBranch(taskId)).toBe(false);
+      expect(host.hasBranch(blueprintRunId)).toBe(false);
 
-      await expectOnePr(host, await host.serve(), taskId, ["code", "ship"]);
+      await expectOnePr(host, await host.serve(), blueprintRunId, ["code", "ship"]);
       expect(host.started()).toEqual(["code", "ship"]);
     });
   }
 
   hostTest("isn't tried again after a crash that may have opened it", TWO_STAGES, async (host) => {
     const first = await host.serve({ crashAt: 'before updateRun "pushed":true' });
-    const taskId = await first.start();
+    const blueprintRunId = await first.start();
     await first.crashed();
     expect(host.forge.opened).toHaveLength(1);
 
     const second = await host.serve();
-    const task = await second.waitForEnd(taskId);
+    const task = await second.waitForEnd(blueprintRunId);
     expect(task.status).toBe("failed");
-    expect(task.errorMessage).toContain(`'deepfactory/${taskId}'`);
+    expect(task.errorMessage).toContain(`'deepfactory/${blueprintRunId}'`);
     expect(host.forge.opened).toHaveLength(1);
     expect(host.started()).toEqual(["code", "ship"]);
   });
 
-  async function crashDuringPush(host: Host): Promise<{ taskId: string; runId: string }> {
+  async function crashDuringPush(host: Host): Promise<{ blueprintRunId: string; runId: string }> {
     const first = await host.serve({ crashAt: 'before updateRun "pushed":true' });
-    const taskId = await first.start();
+    const blueprintRunId = await first.start();
     await first.crashed();
-    const runs = await host.withStore((store) => store.listRunsForTask(taskId));
+    const runs = await host.withStore((store) => store.listRunsForBlueprintRun(blueprintRunId));
     const runId = runs.at(-1)!.id;
     expect(host.sandboxes()).toEqual([runId]);
-    return { taskId, runId };
+    return { blueprintRunId, runId };
   }
 
   hostTest("leaves no sandbox behind when a crash cuts off the push", TWO_STAGES, async (host) => {
-    const { taskId } = await crashDuringPush(host);
+    const { blueprintRunId } = await crashDuringPush(host);
     const second = await host.serve();
-    const task = await second.waitForEnd(taskId);
+    const task = await second.waitForEnd(blueprintRunId);
     expect(host.sandboxes()).toEqual([]);
-    expect(task.errorMessage).toContain(`deepfactory task retry ${taskId}`);
+    expect(task.errorMessage).toContain(`deepfactory task retry ${blueprintRunId}`);
     expect(task.errorMessage).toContain("--token");
   });
 
   hostTest("has its sandbox removed even if an earlier restart left it", TWO_STAGES, async (host) => {
-    const { taskId, runId } = await crashDuringPush(host);
-    await host.withStore((store) => store.updateTask(taskId, { status: "failed" }));
+    const { blueprintRunId, runId } = await crashDuringPush(host);
+    await host.withStore((store) => store.updateBlueprintRun(blueprintRunId, { status: "failed" }));
 
     const second = await host.serve();
     await waitFor("the sandbox to be removed", () => host.sandboxes().length === 0);
@@ -226,56 +226,56 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
     const { promise, resolve } = Promise.withResolvers<void>();
     host.forge.hold = promise;
     const first = await host.serve();
-    const taskId = await first.start();
+    const blueprintRunId = await first.start();
     await waitFor("the pull request to be opening", () => host.forge.requests === 1);
     await host.serve();
     await Bun.sleep(500);
     expect(host.sandboxes()).toHaveLength(1);
     resolve();
-    await expectOnePr(host, first, taskId, ["code", "ship"]);
+    await expectOnePr(host, first, blueprintRunId, ["code", "ship"]);
   });
 
   hostTest("is finished before the server stops", TWO_STAGES, async (host) => {
     const { promise, resolve } = Promise.withResolvers<void>();
     host.forge.hold = promise;
     const first = await host.serve();
-    const taskId = await first.start();
+    const blueprintRunId = await first.start();
     await waitFor("the pull request to be opening", () => host.forge.requests === 1);
     const stopped = first.stop();
     await Bun.sleep(300);
     resolve();
     await stopped;
 
-    await expectOnePr(host, await host.serve(), taskId, ["code", "ship"]);
+    await expectOnePr(host, await host.serve(), blueprintRunId, ["code", "ship"]);
   });
 
   hostTest("that can't be opened fails the task, and a follow-up opens it", TWO_STAGES, async (host) => {
     host.forge.isBroken = true;
     const server = await host.serve();
-    const taskId = await server.start();
-    const task = await server.waitForEnd(taskId);
+    const blueprintRunId = await server.start();
+    const task = await server.waitForEnd(blueprintRunId);
     expect(task.status).toBe("failed");
     expect(task.errorMessage).toContain("The forge is down");
-    const run = (await server.listRuns(taskId)).at(-1)!;
+    const run = (await server.listRuns(blueprintRunId)).at(-1)!;
     expect(run.status).toBe("succeeded");
-    expect(task.errorMessage).toContain(`deepfactory task retry ${taskId}`);
+    expect(task.errorMessage).toContain(`deepfactory task retry ${blueprintRunId}`);
 
     host.forge.isBroken = false;
     await server.reply(run.id, "Open the pull request.");
     expect(host.forge.opened).toHaveLength(1);
-    expect(host.pushedWork(taskId).slice(0, 2)).toEqual(["code", "ship"]);
+    expect(host.pushedWork(blueprintRunId).slice(0, 2)).toEqual(["code", "ship"]);
   });
 
   hostTest("keeps its title when someone replies to its stage", TWO_STAGES, async (host) => {
     const server = await host.serve();
-    const taskId = await server.start({ prompt: "Fix login" });
-    await expectOnePr(host, server, taskId, ["code", "ship"]);
+    const blueprintRunId = await server.start({ prompt: "Fix login" });
+    await expectOnePr(host, server, blueprintRunId, ["code", "ship"]);
     const [opened] = host.forge.opened;
     expect(opened!.title).toEndWith("Fix login");
     expect(opened!.title).not.toContain("[ship]");
 
     host.forge.existing = 1;
-    const run = (await server.listRuns(taskId)).at(-1)!;
+    const run = (await server.listRuns(blueprintRunId)).at(-1)!;
     await server.replyLater(run.id, "Blueprint Stage: reply");
     await waitFor("the pull request to be updated", () => host.forge.updated.length === 1);
     expect(host.forge.updated[0]!.title).toBe(opened!.title);
@@ -285,46 +285,46 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
     async function startThenPushEarly(host: Host) {
       const server = await host.serve();
       host.hold("check");
-      const taskId = await server.start();
+      const blueprintRunId = await server.start();
       await host.waitForStage("check");
-      host.pushEarly(taskId, ["plan", "code", "check"]);
-      return { server, taskId };
+      host.pushEarly(blueprintRunId, ["plan", "code", "check"]);
+      return { server, blueprintRunId };
     }
 
     hostTest("is updated while it is open", GROUP_IN_THE_MIDDLE, async (host) => {
-      const { server, taskId } = await startThenPushEarly(host);
+      const { server, blueprintRunId } = await startThenPushEarly(host);
       host.forge.existing = 7;
       host.release("check");
 
-      expect((await server.waitForEnd(taskId)).status).toBe("completed");
+      expect((await server.waitForEnd(blueprintRunId)).status).toBe("completed");
       expect(host.forge.opened).toHaveLength(0);
       expect(host.forge.updated).toHaveLength(1);
-      expect(host.pushedWork(taskId)).toEqual(["plan", "code", "check", "ship"]);
-      expect((await server.listRuns(taskId)).at(-1)!.gitOutcome?.prNumber).toBe(7);
+      expect(host.pushedWork(blueprintRunId)).toEqual(["plan", "code", "check", "ship"]);
+      expect((await server.listRuns(blueprintRunId)).at(-1)!.gitOutcome?.prNumber).toBe(7);
     });
 
     hostTest("is followed by a new one once it was merged", GROUP_IN_THE_MIDDLE, async (host) => {
-      const { server, taskId } = await startThenPushEarly(host);
-      host.mergeEarly(taskId);
+      const { server, blueprintRunId } = await startThenPushEarly(host);
+      host.mergeEarly(blueprintRunId);
       host.release("check");
-      await expectOnePr(host, server, taskId, ["plan", "code", "check", "ship"]);
+      await expectOnePr(host, server, blueprintRunId, ["plan", "code", "check", "ship"]);
     });
 
     hostTest("isn't opened again when everything in it was merged", GROUP_APPROVAL, async (host) => {
       const server = await host.serve();
-      const taskId = await server.start();
-      const gate = await server.waitForGate(taskId);
-      host.pushEarly(taskId, ["code", "check"]);
-      host.mergeEarly(taskId);
+      const blueprintRunId = await server.start();
+      const gate = await server.waitForGate(blueprintRunId);
+      host.pushEarly(blueprintRunId, ["code", "check"]);
+      host.mergeEarly(blueprintRunId);
       await server.answer(gate, "approved");
-      expect((await server.waitForEnd(taskId)).status).toBe("completed");
+      expect((await server.waitForEnd(blueprintRunId)).status).toBe("completed");
       expect(host.forge.requests).toBe(0);
     });
 
     hostTest("isn't pushed again after an approval on its group", GROUP_APPROVAL, async (host) => {
       const server = await host.serve();
-      const taskId = await server.start();
-      const gate = await server.waitForGate(taskId);
+      const blueprintRunId = await server.start();
+      const gate = await server.waitForGate(blueprintRunId);
       await host.withStore(async (store) => {
         const run = (await store.getRun(gate.runId))!;
         await store.updateRun(run.id, {
@@ -333,7 +333,7 @@ describe.each(DATABASES)("a Blueprint's pull request (%s)", (database) => {
         });
       });
       await server.answer(gate, "approved");
-      expect((await server.waitForEnd(taskId)).status).toBe("completed");
+      expect((await server.waitForEnd(blueprintRunId)).status).toBe("completed");
       expect(host.forge.requests).toBe(0);
     });
   });

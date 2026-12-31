@@ -20,13 +20,13 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
     async () => {
       const host = await createHost({ factory: FACTORY, database: DATABASE, sandbox: "docker" });
       const server = await host.serve();
-      const taskId = await server.start();
-      letAgentFinish((await waitForAgent(server, taskId)).id);
+      const blueprintRunId = await server.start();
+      letAgentFinish((await waitForAgent(server, blueprintRunId)).id);
 
-      expect((await server.waitForEnd(taskId, 90_000)).status).toBe("completed");
-      expect(host.pushedWork(taskId)).toEqual(["code", "wait", "ship"]);
+      expect((await server.waitForEnd(blueprintRunId, 90_000)).status).toBe("completed");
+      expect(host.pushedWork(blueprintRunId)).toEqual(["code", "wait", "ship"]);
       expect([host.forge.pushes, host.forge.opened.length]).toEqual([1, 1]);
-      const runs = await server.listRuns(taskId);
+      const runs = await server.listRuns(blueprintRunId);
       expect(runs).toHaveLength(3);
       for (const run of runs) expect([...listContainers(run.id), ...listNetworks(run.id)]).toEqual([]);
     },
@@ -38,8 +38,8 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
     async () => {
       const host = await createHost({ factory: FACTORY, database: DATABASE, sandbox: "docker" });
       const server = await host.serve();
-      const taskId = await server.start();
-      const parent = await waitForAgent(server, taskId);
+      const blueprintRunId = await server.start();
+      const parent = await waitForAgent(server, blueprintRunId);
       const childId = await server.startRun("wait", { parentId: parent.id });
       await waitForContainer(childId);
       const other = await waitForAgent(server, await server.start());
@@ -48,8 +48,8 @@ describe.skipIf(!DOCKER_IMAGE)("a Blueprint task on real Docker", () => {
         expect(listNetworks(runId)).toHaveLength(1);
       }
 
-      await server.stopTask(taskId);
-      expect((await server.waitForEnd(taskId, 90_000)).status).toBe("cancelled");
+      await server.stopBlueprintRun(blueprintRunId);
+      expect((await server.waitForEnd(blueprintRunId, 90_000)).status).toBe("cancelled");
       for (const runId of [parent.id, childId]) {
         await waitFor(
           "the container and network to be removed",

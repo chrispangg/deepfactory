@@ -181,7 +181,7 @@ test("a task finishes without its score, says why everywhere, and can be scored 
   const { id } = await orchestrator.startTask({ ...factory, blueprint: undefined, scorers: targetTask(factory) }, { prompt: "Fix it" });
   const outcome = await orchestrator.runUntilBlocked(id);
   const missing = {
-    taskId: id,
+    blueprintRunId: id,
     runId: expect.any(String),
     scorerName: "Implementation Code Quality",
     model: "judge",

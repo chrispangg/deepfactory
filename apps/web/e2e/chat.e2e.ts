@@ -409,7 +409,7 @@ test.describe("live", () => {
       reconnect = resolve;
     });
     let connections = 0;
-    await page.route("**/api/events/stream?taskId=*", async (route) => {
+    await page.route("**/api/events/stream?blueprintRunId=*", async (route) => {
       connections += 1;
       if (connections === 1) {
         await route.fulfill({
@@ -435,7 +435,7 @@ test.describe("live", () => {
     const { task, openGate } = await startTask(request, "Add a database schema migration for shops");
     await page.goto(`/chat?id=${task.id}`);
     await expect(status(page)).toHaveText("Waiting for your approval");
-    const block = "**/api/tasks/*";
+    const block = "**/api/v1/runs/*";
     await page.route(block, (route) => route.abort());
     await request.post(`/api/gates/${openGate!.id}/respond`, { data: { answer: "approved" } });
     await expect(page.getByText("this chat may be out of date")).toBeVisible();

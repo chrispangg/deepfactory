@@ -9,9 +9,9 @@ import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-ad
 import type {
   GateRecord,
   RunRecord,
-  TaskRecord,
-  WorkspaceMessageRecord,
-  WorkspaceRecord,
+  BlueprintRunRecord,
+  FactoryMessageRecord,
+  FactoryRecord,
 } from "@deepagentsdk/factory-protocol";
 import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
@@ -24,7 +24,7 @@ import {
   type ControlPlaneAuthConfig,
   type LiveStreamMessage,
   type PgNotifyTransport,
-  type WorkspaceSummaryItem,
+  type FactorySummaryItem,
 } from "../src/index.ts";
 import { seedTestAccounts } from "./auth-helpers.ts";
 
@@ -163,10 +163,10 @@ sandbox: { provider: local }
       }),
     );
     expect(createZeroRes.status).toBe(201);
-    const { workspace: wsZero } = (await createZeroRes.json()) as { workspace: WorkspaceRecord };
+    const { workspace: wsZero } = (await createZeroRes.json()) as { workspace: FactoryRecord };
     expect(wsZero.repos).toEqual([]);
     expect(wsZero.version).toBe(0);
-    expect(wsZero.factoryChoice).toBe("auto");
+    expect((wsZero as unknown as { factoryChoice: string }).factoryChoice).toBe("auto");
 
     // Create multi-repo workspace
     const createMultiRes = await handler(
@@ -177,7 +177,7 @@ sandbox: { provider: local }
           name: "Billing Overhaul",
           goal: "Ship v2 billing",
           instructions: "Keep PRs atomic",
-          factoryChoice: "server",
+          definitionMode: "server",
           repos: [
             { codeForge: "github", owner: "acme", name: "api", baseBranch: "main" },
             { codeForge: "github", owner: "acme", name: "web", baseBranch: "main" },
@@ -186,9 +186,9 @@ sandbox: { provider: local }
       }),
     );
     expect(createMultiRes.status).toBe(201);
-    const { workspace: wsMulti } = (await createMultiRes.json()) as { workspace: WorkspaceRecord };
+    const { workspace: wsMulti } = (await createMultiRes.json()) as { workspace: FactoryRecord };
     expect(wsMulti.repos).toHaveLength(2);
-    expect(wsMulti.factoryChoice).toBe("server");
+    expect((wsMulti as unknown as { factoryChoice: string }).factoryChoice).toBe("server");
 
     // PATCH with matching expectedVersion succeeds; stale expectedVersion returns 409
     const patchOk = await handler(
@@ -202,7 +202,7 @@ sandbox: { provider: local }
       }),
     );
     expect(patchOk.status).toBe(200);
-    const patched = (await patchOk.json()) as { workspace: WorkspaceRecord };
+    const patched = (await patchOk.json()) as { workspace: FactoryRecord };
     expect(patched.workspace.version).toBe(1);
     expect(patched.workspace.name).toBe("Billing Overhaul v2");
 
@@ -217,7 +217,7 @@ sandbox: { provider: local }
     const conflictBody = (await patchConflict.json()) as {
       code: string;
       currentVersion: number;
-      workspace: WorkspaceRecord;
+      workspace: FactoryRecord;
     };
     expect(conflictBody.code).toBe("WORKSPACE_VERSION_CONFLICT");
     expect(conflictBody.currentVersion).toBe(1);
@@ -233,7 +233,7 @@ sandbox: { provider: local }
     );
     expect(postMsg.status).toBe(202);
     const msgBody = (await postMsg.json()) as {
-      message: WorkspaceMessageRecord;
+      message: FactoryMessageRecord;
       event: { id: string; kind: string; status: string };
     };
     expect(msgBody.message.seq).toBe(1);
@@ -264,7 +264,7 @@ sandbox: { provider: local }
       status: "running",
       startedAt: now,
     });
-    await stateStore.createTask({
+    await stateStore.createBlueprintRun({
       id: "task-1",
       snapshotId: "snap-1",
       triggerSource: "api",
@@ -276,7 +276,7 @@ sandbox: { provider: local }
     });
     await stateStore.createRun({
       id: "run-stage-1",
-      taskId: "task-1",
+      blueprintRunId: "task-1",
       scopePath: [],
       stageName: "spec",
       workerName: "task-worker",
@@ -286,7 +286,7 @@ sandbox: { provider: local }
     });
     await stateStore.createGate({
       id: "gate-1",
-      taskId: "task-1",
+      blueprintRunId: "task-1",
       runId: "run-stage-1",
       stageName: "spec",
       gateName: "schema_signoff",
@@ -300,20 +300,27 @@ sandbox: { provider: local }
       new Request(`http://127.0.0.1/api/v1/workspaces/${wsMulti.id}/attach`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ runId: "run-1", taskId: "task-1" }),
+        body: JSON.stringify({ runId: "run-1", blueprintRunId: "task-1" }),
       }),
     );
     expect(attachRes.status).toBe(200);
-    const attached = (await attachRes.json()) as { run: RunRecord; task: TaskRecord };
-    expect(attached.run.workspaceId).toBe(wsMulti.id);
-    expect(attached.task.workspaceId).toBe(wsMulti.id);
+    const attached = (await attachRes.json()) as { run: RunRecord; task: BlueprintRunRecord };
+    expect((attached.run as unknown as { workspaceId: string }).workspaceId).toBe(wsMulti.id);
+    expect((attached.task as unknown as { workspaceId: string }).workspaceId).toBe(wsMulti.id);
 
     // List workspaces shows accurate summary counts
     const listRes = await handler(
       new Request("http://127.0.0.1/api/v1/workspaces?status=active&limit=50"),
     );
     expect(listRes.status).toBe(200);
-    const { workspaces } = (await listRes.json()) as { workspaces: WorkspaceSummaryItem[] };
+    const { workspaces } = (await listRes.json()) as {
+      workspaces: Array<{
+        workspace: FactoryRecord;
+        activeRunsCount: number;
+        activeTasksCount: number;
+        openGatesCount: number;
+      }>;
+    };
     const multiSummary = workspaces.find((w) => w.workspace.id === wsMulti.id)!;
     expect(multiSummary.activeRunsCount).toBe(1);
     expect(multiSummary.activeTasksCount).toBe(1);
@@ -325,10 +332,10 @@ sandbox: { provider: local }
     );
     expect(detailRes.status).toBe(200);
     const detail = (await detailRes.json()) as {
-      workspace: WorkspaceRecord;
-      messages: WorkspaceMessageRecord[];
+      workspace: FactoryRecord;
+      messages: FactoryMessageRecord[];
       runs: RunRecord[];
-      tasks: TaskRecord[];
+      tasks: BlueprintRunRecord[];
       gates: GateRecord[];
     };
     expect(detail.messages).toHaveLength(1);
@@ -416,7 +423,7 @@ sandbox: { provider: local }
       }),
     );
     expect(created.status).toBe(201);
-    const { workspace } = (await created.json()) as { workspace: WorkspaceRecord };
+    const { workspace } = (await created.json()) as { workspace: FactoryRecord };
 
     // Viewer cannot PATCH, post message, or attach
     for (const req of [
@@ -486,7 +493,7 @@ sandbox: { provider: local }
       }),
     );
     expect(createRes.status).toBe(201);
-    const { workspace } = (await createRes.json()) as { workspace: WorkspaceRecord };
+    const { workspace } = (await createRes.json()) as { workspace: FactoryRecord };
     expect(workspace.goal).toBe(`Use ${REDACTED_PLACEHOLDER} carefully`);
     expect(workspace.instructions).toBe(`Never expose ${REDACTED_PLACEHOLDER}`);
 
@@ -503,7 +510,7 @@ sandbox: { provider: local }
       }),
     );
     expect(msgRes.status).toBe(202);
-    const { message } = (await msgRes.json()) as { message: WorkspaceMessageRecord };
+    const { message } = (await msgRes.json()) as { message: FactoryMessageRecord };
     expect(message.content).not.toContain(providerSecret);
     expect(message.content).not.toContain(apiKeySecret);
     expect(message.content).toContain(REDACTED_PLACEHOLDER);
@@ -527,7 +534,7 @@ sandbox: { provider: local }
         body: JSON.stringify({ name: "WS A" }),
       }),
     );
-    const wsA = ((await createA.json()) as { workspace: WorkspaceRecord }).workspace;
+    const wsA = ((await createA.json()) as { workspace: FactoryRecord }).workspace;
 
     const createB = await handler(
       new Request("http://127.0.0.1/api/v1/workspaces", {
@@ -536,7 +543,7 @@ sandbox: { provider: local }
         body: JSON.stringify({ name: "WS B" }),
       }),
     );
-    const wsB = ((await createB.json()) as { workspace: WorkspaceRecord }).workspace;
+    const wsB = ((await createB.json()) as { workspace: FactoryRecord }).workspace;
 
     // Seed message 1 before opening stream
     await handler(
@@ -585,9 +592,9 @@ sandbox: { provider: local }
     expect(liveChunk).not.toContain("Other workspace secret");
     await reader.cancel();
 
-    // Global /api/events/stream?workspaceId=... filters to WS A only
+    // Global /api/events/stream?factoryId=... filters to WS A only
     const globalRes = await handler(
-      new Request(`http://127.0.0.1/api/events/stream?workspaceId=${wsA.id}`),
+      new Request(`http://127.0.0.1/api/events/stream?factoryId=${wsA.id}`),
     );
     const globalReader = globalRes.body!.getReader();
     const connFrame = await readSseChunk(globalReader);
@@ -637,13 +644,13 @@ sandbox: { provider: local }
     await bridge2.start();
     try {
       bus1.publish({
-        type: "workspace_updated",
-        workspaceId: "ws-bridge",
+        type: "factory_updated",
+        factoryId: "ws-bridge",
         payload: { id: "ws-bridge", status: "active" },
       });
       bus1.publish({
-        type: "workspace_message_updated",
-        workspaceId: "ws-bridge",
+        type: "factory_message_updated",
+        factoryId: "ws-bridge",
         seq: 4,
         payload: { id: "wmsg-4", content: "x".repeat(9_000) },
       });
@@ -651,17 +658,270 @@ sandbox: { provider: local }
       await bridge2.flush();
 
       expect(receivedOn2.map((m) => m.type)).toEqual([
-        "workspace_updated",
-        "workspace_message_updated",
+        "factory_updated",
+        "factory_message_updated",
       ]);
-      expect(receivedOn2[0]?.workspaceId).toBe("ws-bridge");
-      expect(receivedOn2[1]?.workspaceId).toBe("ws-bridge");
+      expect(receivedOn2[0]?.factoryId).toBe("ws-bridge");
+      expect(receivedOn2[1]?.factoryId).toBe("ws-bridge");
       expect(receivedOn2[1]?.seq).toBe(4);
       expect(receivedOn2[1]?.payload).toEqual({ truncated: true });
     } finally {
       await bridge1.stop();
       await bridge2.stop();
     }
+  });
+});
+
+describe("Factory API vocabulary and compatibility", () => {
+  test("serves canonical /api/v1/factories routes and legacy /api/v1/workspaces aliases with deprecation headers and envelopes", async () => {
+    const { handler, stateStore } = createTestServer();
+    const now = new Date().toISOString();
+
+    const createRes = await handler(
+      new Request("http://127.0.0.1/api/v1/factories", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Canon Factory", definitionMode: "repo", definitionName: "canon-def" }),
+      }),
+    );
+    expect(createRes.status).toBe(201);
+    expect(createRes.headers.get("deprecation")).toBeNull();
+    const { factory } = (await createRes.json()) as { factory: FactoryRecord };
+    expect(factory.definitionMode).toBe("repo");
+    expect(factory.definitionName).toBe("canon-def");
+    expect((factory as unknown as Record<string, unknown>).factoryChoice).toBeUndefined();
+    const factoryId = factory.id;
+
+    const legacyCreate = await handler(
+      new Request("http://127.0.0.1/api/v1/workspaces", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Legacy WS", factoryChoice: "server", factoryName: "legacy-def" }),
+      }),
+    );
+    expect(legacyCreate.status).toBe(201);
+    expect(legacyCreate.headers.get("deprecation")).toBe("true");
+    expect(legacyCreate.headers.get("link")).toContain("</api/v1/factories>");
+    expect(legacyCreate.headers.get("link")).toContain('rel="successor-version"');
+    const legacyBody = (await legacyCreate.json()) as {
+      workspace: FactoryRecord & { factoryChoice?: string; factoryName?: string };
+    };
+    expect(legacyBody.workspace.factoryChoice).toBe("server");
+    expect(legacyBody.workspace.factoryName).toBe("legacy-def");
+    expect((legacyBody.workspace as unknown as Record<string, unknown>).definitionMode).toBeUndefined();
+    expect((legacyBody.workspace as unknown as Record<string, unknown>).factory).toBeUndefined();
+
+    const listRes = await handler(new Request("http://127.0.0.1/api/v1/factories?status=active"));
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { factories: FactorySummaryItem[] };
+    const item = listBody.factories.find((candidate) => candidate.factory.id === factoryId)!;
+    expect(item.factory.definitionName).toBe("canon-def");
+    expect(typeof item.activeBlueprintRunsCount).toBe("number");
+    expect((item as unknown as Record<string, unknown>).activeTasksCount).toBeUndefined();
+
+    const legacyList = await handler(new Request("http://127.0.0.1/api/v1/workspaces?status=active"));
+    expect(legacyList.headers.get("deprecation")).toBe("true");
+    const legacyListBody = (await legacyList.json()) as {
+      workspaces: Array<{ workspace: FactoryRecord; activeTasksCount: number }>;
+    };
+    expect(legacyListBody.workspaces.some((entry) => entry.workspace.id === factoryId)).toBe(true);
+    expect(
+      (legacyListBody.workspaces[0] as unknown as Record<string, unknown>).activeBlueprintRunsCount,
+    ).toBeUndefined();
+
+    const patchOk = await handler(
+      new Request(`http://127.0.0.1/api/v1/factories/${factoryId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Canon Renamed", expectedVersion: 0 }),
+      }),
+    );
+    expect(patchOk.status).toBe(200);
+    expect(((await patchOk.json()) as { factory: FactoryRecord }).factory.name).toBe("Canon Renamed");
+
+    const canonicalConflict = await handler(
+      new Request(`http://127.0.0.1/api/v1/factories/${factoryId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Stale", expectedVersion: 0 }),
+      }),
+    );
+    expect(canonicalConflict.status).toBe(409);
+    const canonicalConflictBody = (await canonicalConflict.json()) as {
+      code: string;
+      factory: FactoryRecord;
+    };
+    expect(canonicalConflictBody.code).toBe("FACTORY_VERSION_CONFLICT");
+    expect(canonicalConflictBody.factory.name).toBe("Canon Renamed");
+
+    const legacyConflict = await handler(
+      new Request(`http://127.0.0.1/api/v1/workspaces/${factoryId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Stale legacy", expectedVersion: 0 }),
+      }),
+    );
+    expect(legacyConflict.status).toBe(409);
+    expect(legacyConflict.headers.get("deprecation")).toBe("true");
+    const legacyConflictBody = (await legacyConflict.json()) as {
+      code: string;
+      workspace: FactoryRecord;
+    };
+    expect(legacyConflictBody.code).toBe("WORKSPACE_VERSION_CONFLICT");
+    expect(legacyConflictBody.workspace.name).toBe("Canon Renamed");
+
+    const compiled = compileFactory(SAMPLE_FACTORY);
+    if (!compiled.ok) throw new Error("sample factory");
+    await stateStore.saveSnapshot({
+      id: "snap-attach",
+      factoryName: compiled.factory.name,
+      compiledIr: compiled.factory,
+      createdAt: now,
+    });
+    await stateStore.createBlueprintRun({
+      id: "bp-canonical",
+      snapshotId: "snap-attach",
+      triggerSource: "web",
+      prompt: "Attach me",
+      status: "completed",
+      scopeStack: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    await stateStore.createBlueprintRun({
+      id: "bp-legacy",
+      snapshotId: "snap-attach",
+      triggerSource: "web",
+      prompt: "Attach legacy",
+      status: "completed",
+      scopeStack: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    const attachCanonical = await handler(
+      new Request(`http://127.0.0.1/api/v1/factories/${factoryId}/attach`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ blueprintRunId: "bp-canonical" }),
+      }),
+    );
+    expect(attachCanonical.status).toBe(200);
+    const attachCanonicalBody = (await attachCanonical.json()) as {
+      factory: FactoryRecord;
+      blueprintRun: BlueprintRunRecord;
+    };
+    expect(attachCanonicalBody.factory.id).toBe(factoryId);
+    expect(attachCanonicalBody.blueprintRun.factoryId).toBe(factoryId);
+
+    const attachLegacy = await handler(
+      new Request(`http://127.0.0.1/api/v1/workspaces/${factoryId}/attach`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ taskId: "bp-legacy" }),
+      }),
+    );
+    expect(attachLegacy.status).toBe(200);
+    expect(attachLegacy.headers.get("deprecation")).toBe("true");
+    const attachLegacyBody = (await attachLegacy.json()) as {
+      workspace: FactoryRecord;
+      task: BlueprintRunRecord & { workspaceId?: string; taskId?: string };
+    };
+    expect(attachLegacyBody.workspace.id).toBe(factoryId);
+    expect(attachLegacyBody.task.workspaceId).toBe(factoryId);
+  });
+
+  test("SSE schema 1 keeps legacy event names and fields; schema 2 emits canonical factory events", async () => {
+    const { handler } = createTestServer();
+    const create = await handler(
+      new Request("http://127.0.0.1/api/v1/factories", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "SSE Factory", definitionMode: "auto" }),
+      }),
+    );
+    const factoryId = ((await create.json()) as { factory: FactoryRecord }).factory.id;
+
+    const res2 = await handler(
+      new Request(`http://127.0.0.1/api/events/stream?schema=2&factoryId=${factoryId}`),
+    );
+    const reader2 = res2.body!.getReader();
+    expect(await readSseChunk(reader2)).toContain("event: connected");
+    await handler(
+      new Request(`http://127.0.0.1/api/v1/factories/${factoryId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "SSE Factory v2" }),
+      }),
+    );
+    const frame2 = await readSseChunk(reader2);
+    expect(frame2).toContain("event: factory_updated");
+    const data2 = JSON.parse(frame2.split("data: ")[1]!.split("\n")[0]!) as {
+      type: string;
+      factoryId: string;
+      workspaceId?: string;
+      payload: Record<string, unknown>;
+    };
+    expect(data2.type).toBe("factory_updated");
+    expect(data2.factoryId).toBe(factoryId);
+    expect(data2.workspaceId).toBeUndefined();
+    expect(data2.payload.definitionMode).toBe("auto");
+    expect(data2.payload.factoryChoice).toBeUndefined();
+    await reader2.cancel();
+
+    const res1 = await handler(
+      new Request(`http://127.0.0.1/api/events/stream?workspaceId=${factoryId}`),
+    );
+    const reader1 = res1.body!.getReader();
+    expect(await readSseChunk(reader1)).toContain("event: connected");
+    await handler(
+      new Request(`http://127.0.0.1/api/v1/workspaces/${factoryId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "SSE Factory legacy" }),
+      }),
+    );
+    const frame1 = await readSseChunk(reader1);
+    expect(frame1).toContain("event: workspace_updated");
+    const data1 = JSON.parse(frame1.split("data: ")[1]!.split("\n")[0]!) as {
+      type: string;
+      workspaceId: string;
+      factoryId?: string;
+      payload: Record<string, unknown>;
+    };
+    expect(data1.type).toBe("workspace_updated");
+    expect(data1.workspaceId).toBe(factoryId);
+    expect(data1.factoryId).toBeUndefined();
+    expect(data1.payload.factoryChoice).toBe("auto");
+    expect(data1.payload.definitionMode).toBeUndefined();
+    await reader1.cancel();
+
+    await handler(
+      new Request(`http://127.0.0.1/api/v1/factories/${factoryId}/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ content: "Schema switch hello" }),
+      }),
+    );
+
+    const factoryStream2 = await handler(
+      new Request(`http://127.0.0.1/api/v1/factories/${factoryId}/stream?schema=2`),
+    );
+    const factoryReader2 = factoryStream2.body!.getReader();
+    let chunk2 = "";
+    while (!chunk2.includes("Schema switch hello")) chunk2 += await readSseChunk(factoryReader2);
+    expect(chunk2).toContain("event: factory_message_updated");
+    expect(chunk2).toContain(`"factoryId":"${factoryId}"`);
+    await factoryReader2.cancel();
+
+    const factoryStream1 = await handler(
+      new Request(`http://127.0.0.1/api/v1/factories/${factoryId}/stream`),
+    );
+    const factoryReader1 = factoryStream1.body!.getReader();
+    let chunk1 = "";
+    while (!chunk1.includes("Schema switch hello")) chunk1 += await readSseChunk(factoryReader1);
+    expect(chunk1).toContain("event: workspace_message_updated");
+    expect(chunk1).toContain(`"workspaceId":"${factoryId}"`);
+    await factoryReader1.cancel();
   });
 });
 

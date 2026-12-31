@@ -10,8 +10,8 @@ import type {
   HarnessCommandSpec,
   HarnessStageContext,
   NormalizedEvent,
-  ProjectDocumentRecord,
-  ProjectTaskRecord,
+  LibraryDocumentRecord,
+  TaskRecord,
   SandboxExecRequest,
   SandboxHandle,
   SandboxProvider,
@@ -28,17 +28,17 @@ import {
   createRunScopedToken,
   DirectCoordinatorTurnRunner,
   executeCoordinatorTool,
-  harvestWorkspaceMediaFromSandbox,
+  harvestFactoryMediaFromSandbox,
   MockCoordinatorLlmClient,
   MultiAgentMcpServer,
   normalizeAllowedWritePaths,
   resolveSandboxStoreDir,
   SecretRedactor,
   verifyRunScopedToken,
-  WorkspaceLibrary,
-  WorkspaceLibraryError,
-  type ProjectDocumentUpdateAction,
-  type ProjectTaskUpdateAction,
+  FactoryLibrary,
+  FactoryLibraryError,
+  type LibraryDocumentUpdateAction,
+  type TaskUpdateAction,
 } from "../src/index.ts";
 
 const MCP_SECRET = "test-pr22-mcp-secret-32-bytes-long!!";
@@ -151,11 +151,11 @@ async function createSeededWorkspace(
   },
 ) {
   const now = new Date().toISOString();
-  return stateStore.createWorkspace({
+  return stateStore.createFactory({
     id: `ws-${Math.random().toString(36).slice(2, 10)}`,
     name: "PR 2.2 Test Workspace",
     status: "active",
-    factoryChoice: "server",
+    definitionMode: "server",
     goal: overrides?.goal ?? "Ship portable workspace store and board sync",
     instructions: overrides?.instructions ?? "Always follow strict TypeScript conventions.",
     repos: overrides?.repos ?? [],
@@ -197,7 +197,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
     const stateStore = new SqliteStateStore(join(tmpDir, "state.sqlite"));
     try {
       const artifactStore = new LocalFsArtifactStore(join(tmpDir, "artifacts"));
-      const workspaceLibrary = new WorkspaceLibrary({ stateStore, artifactStore });
+      const factoryLibrary = new FactoryLibrary({ stateStore, artifactStore });
       const sandboxProvider = new LocalSandboxProvider({ baseTempDir: join(tmpDir, "sandboxes") });
       const factory = createTestFactory(join(tmpDir, "factory"), false);
       const secretValue = "sk-super-secret-pr22-token-99999";
@@ -206,7 +206,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       const runEngine = new CloudAgentRunEngine({
         stateStore,
         artifactStore,
-        workspaceLibrary,
+        factoryLibrary,
         sandboxProvider,
         secretProvider: EMPTY_SECRETS,
         harnesses: { mock: makeMockHarness() },
@@ -223,14 +223,14 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
         forceHarnessType: "mock",
       });
 
-      const taskEvents: Array<{ task: ProjectTaskRecord; action: ProjectTaskUpdateAction }> = [];
-      const docEvents: Array<{ doc: ProjectDocumentRecord; action: ProjectDocumentUpdateAction }> = [];
+      const taskEvents: Array<{ task: TaskRecord; action: TaskUpdateAction }> = [];
+      const docEvents: Array<{ doc: LibraryDocumentRecord; action: LibraryDocumentUpdateAction }> = [];
 
       const mcp = new MultiAgentMcpServer({
         stateStore,
         runEngine,
         orchestrator,
-        workspaceLibrary,
+        factoryLibrary,
         getFactory: () => factory,
         secretRedactor: redactor,
         tokenSecret: MCP_SECRET,
@@ -245,13 +245,13 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       const { run: worker1 } = await runEngine.enqueueRun({
         prompt: "Worker 1 task",
         worker: "coder",
-        workspaceId: workspace.id,
+        factoryId: workspace.id,
         allowedWritePaths: ["docs/assigned-report.md"],
       });
       const { run: worker2 } = await runEngine.enqueueRun({
         prompt: "Worker 2 task",
         worker: "coder",
-        workspaceId: workspace.id,
+        factoryId: workspace.id,
       });
       const { run: standaloneRun } = await runEngine.enqueueRun({
         prompt: "Non-workspace standalone run",
@@ -259,11 +259,11 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       });
 
       // Validate allowedWritePaths rejects MEMORY.md / preferences.md / traversal in token minting
-      expect(() => normalizeAllowedWritePaths(["MEMORY.md"])).toThrow(WorkspaceLibraryError);
-      expect(() => normalizeAllowedWritePaths(["preferences.md"])).toThrow(WorkspaceLibraryError);
+      expect(() => normalizeAllowedWritePaths(["MEMORY.md"])).toThrow(FactoryLibraryError);
+      expect(() => normalizeAllowedWritePaths(["preferences.md"])).toThrow(FactoryLibraryError);
       expect(() =>
         createRunScopedToken(worker1.id, MCP_SECRET, undefined, {
-          workspaceId: workspace.id,
+          factoryId: workspace.id,
           role: "worker",
           allowedWritePaths: ["MEMORY.md"],
         }),
@@ -276,16 +276,16 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       ).toThrow();
 
       const coordToken = createRunScopedToken(`coord-${workspace.id}`, MCP_SECRET, undefined, {
-        workspaceId: workspace.id,
+        factoryId: workspace.id,
         role: "coordinator",
       });
       const worker1Token = createRunScopedToken(worker1.id, MCP_SECRET, undefined, {
-        workspaceId: workspace.id,
+        factoryId: workspace.id,
         role: "worker",
         allowedWritePaths: ["docs/assigned-report.md"],
       });
       const worker2Token = createRunScopedToken(worker2.id, MCP_SECRET, undefined, {
-        workspaceId: workspace.id,
+        factoryId: workspace.id,
         role: "worker",
       });
       const standaloneToken = createRunScopedToken(standaloneRun.id, MCP_SECRET);
@@ -293,7 +293,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       // Verify round-trip claims on worker1Token
       const verifiedW1 = verifyRunScopedToken(worker1Token, MCP_SECRET);
       expect(verifiedW1?.role).toBe("worker");
-      expect(verifiedW1?.workspaceId).toBe(workspace.id);
+      expect(verifiedW1?.factoryId).toBe(workspace.id);
       expect(verifiedW1?.allowedWritePaths).toEqual(["docs/assigned-report.md"]);
 
       // 1) Tool exposure per role
@@ -358,7 +358,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       });
       expect(createTaskRes.result?.isError).toBeFalsy();
       const createdTaskPayload = JSON.parse(createTaskRes.result!.content![0]!.text) as {
-        task: ProjectTaskRecord;
+        task: TaskRecord;
       };
       expect(createdTaskPayload.task.taskKey).toBe("DF-1");
       expect(createdTaskPayload.task.title).not.toContain(secretValue);
@@ -377,7 +377,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       });
       expect(updateTaskRes.result?.isError).toBeFalsy();
       const updatedTaskPayload = JSON.parse(updateTaskRes.result!.content![0]!.text) as {
-        task: ProjectTaskRecord;
+        task: TaskRecord;
       };
       expect(updatedTaskPayload.task.status).toBe("in_progress");
       expect(updatedTaskPayload.task.notes).not.toContain(secretValue);
@@ -387,7 +387,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
         arguments: { status: "in_progress" },
       });
       const listedTasks = JSON.parse(listTasksRes.result!.content![0]!.text) as {
-        tasks: ProjectTaskRecord[];
+        tasks: TaskRecord[];
       };
       expect(listedTasks.tasks.map((t) => t.taskKey)).toEqual(["DF-1"]);
 
@@ -429,7 +429,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       });
       expect(w1InternalWrite.result?.isError).toBeFalsy();
       const w1InternalDoc = JSON.parse(w1InternalWrite.result!.content![0]!.text) as {
-        document: ProjectDocumentRecord;
+        document: LibraryDocumentRecord;
       };
       expect(w1InternalDoc.document.authorKind).toBe("worker");
       expect(w1InternalDoc.document.authorRunId).toBe(worker1.id);
@@ -519,7 +519,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
         arguments: {},
       });
       const w2ListedPaths = (
-        JSON.parse(w2List.result!.content![0]!.text) as { documents: ProjectDocumentRecord[] }
+        JSON.parse(w2List.result!.content![0]!.text) as { documents: LibraryDocumentRecord[] }
       ).documents.map((d) => d.path);
       expect(w2ListedPaths).toContain("MEMORY.md");
       expect(w2ListedPaths).toContain("docs/assigned-report.md");
@@ -557,7 +557,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
 
       // Cross-workspace token claim mismatch is rejected
       const crossWsToken = createRunScopedToken(worker1.id, MCP_SECRET, undefined, {
-        workspaceId: otherWorkspace.id,
+        factoryId: otherWorkspace.id,
         role: "worker",
       });
       const crossRes = await mcp.handleHttpRequest(
@@ -582,7 +582,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
     const stateStore = new SqliteStateStore(join(tmpDir, "state.sqlite"));
     try {
       const artifactStore = new LocalFsArtifactStore(join(tmpDir, "artifacts"));
-      const workspaceLibrary = new WorkspaceLibrary({ stateStore, artifactStore });
+      const factoryLibrary = new FactoryLibrary({ stateStore, artifactStore });
       const sandboxProvider = new LocalSandboxProvider({ baseTempDir: join(tmpDir, "sandboxes") });
       const factory = createTestFactory(join(tmpDir, "factory"), false);
 
@@ -602,26 +602,26 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
         repos: [{ cloneUrl: repoDir, baseBranch: "main" }],
       });
 
-      await workspaceLibrary.writeDocument({
-        workspaceId: workspace.id,
+      await factoryLibrary.writeDocument({
+        factoryId: workspace.id,
         path: "MEMORY.md",
         content: "# Project Memory\nKey decision: use portable putFiles/getFiles.",
         authorKind: "foreman",
       });
-      await workspaceLibrary.writeDocument({
-        workspaceId: workspace.id,
+      await factoryLibrary.writeDocument({
+        factoryId: workspace.id,
         path: "preferences.md",
         content: "Keep responses concise.",
         authorKind: "human",
       });
-      await workspaceLibrary.writeDocument({
-        workspaceId: workspace.id,
+      await factoryLibrary.writeDocument({
+        factoryId: workspace.id,
         path: "plans/phase2.md",
         content: "# Phase 2 Plan\n- Portable store",
         authorKind: "foreman",
       });
-      await workspaceLibrary.writeDocument({
-        workspaceId: workspace.id,
+      await factoryLibrary.writeDocument({
+        factoryId: workspace.id,
         path: "docs/guide.md",
         content: "# Guide\nRead-only snapshot.",
         authorKind: "human",
@@ -684,11 +684,11 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
         },
       };
 
-      const docEvents: Array<{ doc: ProjectDocumentRecord; action: ProjectDocumentUpdateAction }> = [];
+      const docEvents: Array<{ doc: LibraryDocumentRecord; action: LibraryDocumentUpdateAction }> = [];
       const runEngine = new CloudAgentRunEngine({
         stateStore,
         artifactStore,
-        workspaceLibrary,
+        factoryLibrary,
         sandboxProvider,
         secretProvider: EMPTY_SECRETS,
         harnesses: { mock: inspectingHarness },
@@ -705,7 +705,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       const { run } = await runEngine.enqueueRun({
         prompt: "Capture demo screenshot and inspect workspace memory",
         worker: "coder",
-        workspaceId: workspace.id,
+        factoryId: workspace.id,
         allowedWritePaths: ["docs/deliverable.md"],
         repo: { cloneUrl: repoDir, baseBranch: "main" },
       });
@@ -717,7 +717,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       expect(capturedMemoryMode).toBe(0);
 
       // Verify auto-context injection in worker staged system prompt
-      expect(capturedSystemPrompt).toContain("Workspace Context (DeepFactory Library)");
+      expect(capturedSystemPrompt).toContain("Factory Context (DeepFactory Library)");
       expect(capturedSystemPrompt).toContain("Ship portable store materialization");
       expect(capturedSystemPrompt).toContain("Write screenshots into the run media directory.");
       expect(capturedSystemPrompt).toContain("Key decision: use portable putFiles/getFiles.");
@@ -725,9 +725,9 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       expect(capturedSystemPrompt).toContain(`media/${run.id}`);
       expect(capturedSystemPrompt).toContain("store_write");
 
-      // Verify binary PNG was harvested into WorkspaceLibrary with authorKind="worker" & authorRunId
+      // Verify binary PNG was harvested into FactoryLibrary with authorKind="worker" & authorRunId
       const harvestedPath = `media/${run.id}/demo.png`;
-      const readHarvested = await workspaceLibrary.readDocument(workspace.id, { path: harvestedPath });
+      const readHarvested = await factoryLibrary.readDocument(workspace.id, { path: harvestedPath });
       expect(readHarvested).not.toBeNull();
       expect(readHarvested!.document.contentType).toBe("image/png");
       expect(readHarvested!.document.authorKind).toBe("worker");
@@ -736,7 +736,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       expect(docEvents.some((e) => e.doc.path === harvestedPath && e.action === "created")).toBe(true);
 
       // Ignored dotfile and forbidden .env were NOT persisted (only demo.png exists under media/<runId>/)
-      const harvestedDocs = await workspaceLibrary.listDocuments(workspace.id, {
+      const harvestedDocs = await factoryLibrary.listDocuments(workspace.id, {
         prefix: `media/${run.id}/`,
       });
       expect(harvestedDocs.map((d) => d.path)).toEqual([harvestedPath]);
@@ -745,7 +745,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       const runEngineNoMedia = new CloudAgentRunEngine({
         stateStore,
         artifactStore,
-        workspaceLibrary,
+        factoryLibrary,
         sandboxProvider,
         secretProvider: EMPTY_SECRETS,
         harnesses: { mock: makeMockHarness() },
@@ -755,7 +755,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       const { run: quietRun } = await runEngineNoMedia.enqueueRun({
         prompt: "No media run",
         worker: "coder",
-        workspaceId: workspace.id,
+        factoryId: workspace.id,
       });
       const quietDone = await runEngineNoMedia.executeRun(quietRun.id, "test-worker");
       expect(quietDone.status).toBe("succeeded");
@@ -765,12 +765,12 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
     }
   });
 
-  test("harvestWorkspaceMediaFromSandbox falls back to single-file getFiles for ACA-style providers", async () => {
+  test("harvestFactoryMediaFromSandbox falls back to single-file getFiles for ACA-style providers", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "df-pr22-aca-harvest-"));
     const stateStore = new SqliteStateStore(join(tmpDir, "state.sqlite"));
     try {
       const artifactStore = new LocalFsArtifactStore(join(tmpDir, "artifacts"));
-      const workspaceLibrary = new WorkspaceLibrary({ stateStore, artifactStore });
+      const factoryLibrary = new FactoryLibrary({ stateStore, artifactStore });
       const workspace = await createSeededWorkspace(stateStore);
       const runId = "run-aca12345";
       const filePath = `/deepfactory/store/media/${runId}/chart.png`;
@@ -815,7 +815,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
         async release() {},
       };
 
-      const res = await harvestWorkspaceMediaFromSandbox({
+      const res = await harvestFactoryMediaFromSandbox({
         sandbox: fakeAcaSandbox,
         handle: {
           providerId: "fake-aca",
@@ -823,13 +823,13 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
           runId,
           workspaceDir: "/workspace",
         },
-        workspaceLibrary,
-        workspaceId: workspace.id,
+        factoryLibrary,
+        factoryId: workspace.id,
         runId,
       });
 
       expect(res.harvested.map((d) => d.path)).toEqual([`media/${runId}/chart.png`]);
-      const stored = await workspaceLibrary.readDocument(workspace.id, {
+      const stored = await factoryLibrary.readDocument(workspace.id, {
         path: `media/${runId}/chart.png`,
       });
       expect(stored).not.toBeNull();
@@ -846,10 +846,10 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
     const stateStore = new SqliteStateStore(join(tmpDir, "state.sqlite"));
     try {
       const artifactStore = new LocalFsArtifactStore(join(tmpDir, "artifacts"));
-      const workspaceLibrary = new WorkspaceLibrary({ stateStore, artifactStore });
+      const factoryLibrary = new FactoryLibrary({ stateStore, artifactStore });
       const sandboxProvider = new LocalSandboxProvider({ baseTempDir: join(tmpDir, "sandboxes") });
       const factory = createTestFactory(join(tmpDir, "factory"), true);
-      const taskEvents: Array<{ task: ProjectTaskRecord; action: ProjectTaskUpdateAction }> = [];
+      const taskEvents: Array<{ task: TaskRecord; action: TaskUpdateAction }> = [];
 
       let stagePromptCaptured = "";
       const stageInspectingHarness = makeMockHarness({
@@ -861,7 +861,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       const runEngine = new CloudAgentRunEngine({
         stateStore,
         artifactStore,
-        workspaceLibrary,
+        factoryLibrary,
         sandboxProvider,
         secretProvider: EMPTY_SECRETS,
         harnesses: { mock: stageInspectingHarness },
@@ -885,8 +885,8 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
         goal: "Deliver synced board and memory",
       });
 
-      await workspaceLibrary.writeDocument({
-        workspaceId: workspace.id,
+      await factoryLibrary.writeDocument({
+        factoryId: workspace.id,
         path: "MEMORY.md",
         content: "# Memory\nAlways link tasks via DF-N keys.",
         authorKind: "foreman",
@@ -897,11 +897,11 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
         stateStore,
         runEngine,
         orchestrator,
-        workspaceLibrary,
+        factoryLibrary,
         factory,
         // Drive runUntilBlocked explicitly below so gate/completion assertions are deterministic.
         onTaskStarted: () => {},
-        onProjectTaskUpdated: (task: ProjectTaskRecord, action: ProjectTaskUpdateAction) =>
+        onProjectTaskUpdated: (task: TaskRecord, action: TaskUpdateAction) =>
           taskEvents.push({ task, action }),
       };
 
@@ -909,7 +909,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       const created1 = (await executeCoordinatorTool(toolCtx, "create_task", {
         title: "Implement worker sync",
         priority: "high",
-      })) as { task: ProjectTaskRecord };
+      })) as { task: TaskRecord };
       expect(created1.task.taskKey).toBe("DF-1");
       expect(created1.task.status).toBe("queued");
 
@@ -926,7 +926,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
         },
         new SecretRedactor(),
       );
-      expect(prompt).toContain("## Project Task Board");
+      expect(prompt).toContain("## Task Board");
       expect(prompt).toContain("DF-1");
       expect(prompt).toContain("Implement worker sync");
       expect(prompt).toContain("## Project Memory (MEMORY.md)");
@@ -937,18 +937,18 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
         stateStore,
         runEngine,
         orchestrator,
-        workspaceLibrary,
+        factoryLibrary,
         llmClient: new MockCoordinatorLlmClient(),
         getFactory: () => factory,
       });
-      const userMsg = await stateStore.appendWorkspaceMessage({
-        workspaceId: workspace.id,
+      const userMsg = await stateStore.appendFactoryMessage({
+        factoryId: workspace.id,
         role: "user",
         content: "status",
         createdAt: new Date().toISOString(),
       });
       const wakeEvent = await stateStore.enqueueCoordinatorEvent({
-        workspaceId: workspace.id,
+        factoryId: workspace.id,
         kind: "user_message",
         dedupeKey: `user:${userMsg.id}`,
         payload: { messageId: userMsg.id },
@@ -961,7 +961,7 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
         leaseOwner: "test-coord",
         signal: new AbortController().signal,
       });
-      expect(turnResult.assistantMessage?.content).toContain("Workspace status");
+      expect(turnResult.assistantMessage?.content).toContain("Factory status");
 
       // 2) spawn_worker_run linked to DF-1 with deliverablePaths -> queued -> in_progress -> done
       const spawned = (await executeCoordinatorTool(toolCtx, "spawn_worker_run", {
@@ -972,21 +972,22 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       })) as { run: { id: string } };
       const storedSpawned = await stateStore.getRun(spawned.run.id);
       expect(storedSpawned?.inputs?.allowedWritePaths).toEqual(["docs/sync-notes.md"]);
+      expect(storedSpawned?.inputs?.taskId).toBe(created1.task.id);
       expect(storedSpawned?.inputs?.projectTaskId).toBe(created1.task.id);
 
-      let df1 = await stateStore.getProjectTask(workspace.id, created1.task.id);
+      let df1 = await stateStore.getTask(workspace.id, created1.task.id);
       expect(df1?.status).toBe("in_progress");
       expect(df1?.linkedRunIds).toContain(spawned.run.id);
 
       const finishedRun = await runEngine.executeRun(spawned.run.id, "test-worker");
       expect(finishedRun.status).toBe("succeeded");
-      df1 = await stateStore.getProjectTask(workspace.id, created1.task.id);
+      df1 = await stateStore.getTask(workspace.id, created1.task.id);
       expect(df1?.status).toBe("done");
 
       // Create DF-2, link a run with a PR URL -> transitions to in_review with prRefs populated
       const created2 = (await executeCoordinatorTool(toolCtx, "create_task", {
         title: "Open PR task",
-      })) as { task: ProjectTaskRecord };
+      })) as { task: TaskRecord };
       expect(created2.task.taskKey).toBe("DF-2");
       const spawned2 = (await executeCoordinatorTool(toolCtx, "spawn_worker_run", {
         worker: "coder",
@@ -1005,47 +1006,47 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
           prNumber: 42,
         },
       });
-      await stateStore.updateProjectTask(workspace.id, created2.task.id, { status: "in_progress" });
-      const { syncRunOutcomeToProjectTasks } = await import("../src/project-task-sync.ts");
+      await stateStore.updateTask(workspace.id, created2.task.id, { status: "in_progress" });
+      const { syncRunOutcomeToTasks } = await import("../src/task-run-sync.ts");
       const latestRun2 = (await stateStore.getRun(spawned2.run.id))!;
-      await syncRunOutcomeToProjectTasks(stateStore, latestRun2, (t, a) =>
+      await syncRunOutcomeToTasks(stateStore, latestRun2, (t, a) =>
         taskEvents.push({ task: t, action: a }),
       );
-      const df2 = await stateStore.getProjectTask(workspace.id, created2.task.id);
+      const df2 = await stateStore.getTask(workspace.id, created2.task.id);
       expect(df2?.status).toBe("in_review");
       expect(df2?.prRefs.some((p) => p.url === "https://github.com/acme/repo/pull/42")).toBe(true);
 
       // 3) Human-marked done/cancelled is NEVER clobbered by a failed run
       const created3 = (await executeCoordinatorTool(toolCtx, "create_task", {
         title: "Human closed task",
-      })) as { task: ProjectTaskRecord };
+      })) as { task: TaskRecord };
       const spawned3 = (await executeCoordinatorTool(toolCtx, "spawn_worker_run", {
         worker: "coder",
         prompt: "Will fail",
         taskKey: created3.task.taskKey,
       })) as { run: { id: string } };
-      await stateStore.updateProjectTask(workspace.id, created3.task.id, { status: "cancelled" });
+      await stateStore.updateTask(workspace.id, created3.task.id, { status: "cancelled" });
       await stateStore.updateRun(spawned3.run.id, { status: "failed" });
-      await syncRunOutcomeToProjectTasks(stateStore, (await stateStore.getRun(spawned3.run.id))!);
-      expect((await stateStore.getProjectTask(workspace.id, created3.task.id))?.status).toBe("cancelled");
+      await syncRunOutcomeToTasks(stateStore, (await stateStore.getRun(spawned3.run.id))!);
+      expect((await stateStore.getTask(workspace.id, created3.task.id))?.status).toBe("cancelled");
 
       // 4) Blueprint task lifecycle syncing: start -> gate opens (needs_you) -> gate answered (in_progress) -> completed (done)
       const created4 = (await executeCoordinatorTool(toolCtx, "create_task", {
         title: "Blueprint gated delivery",
-      })) as { task: ProjectTaskRecord };
+      })) as { task: TaskRecord };
       expect(created4.task.taskKey).toBe("DF-4");
 
-      const startedBp = (await executeCoordinatorTool(toolCtx, "start_blueprint_task", {
+      const startedBp = (await executeCoordinatorTool(toolCtx, "start_blueprint_run", {
         prompt: "Run gated blueprint",
         taskKey: "DF-4",
         deliverablePaths: ["docs/blueprint-spec.md"],
-      })) as { task: { id: string } };
+      })) as { run: { id: string } };
 
-      let df4 = await stateStore.getProjectTask(workspace.id, created4.task.id);
+      let df4 = await stateStore.getTask(workspace.id, created4.task.id);
       expect(df4?.status).toBe("in_progress");
-      expect(df4?.linkedTaskIds).toContain(startedBp.task.id);
+      expect(df4?.linkedRunIds).toContain(startedBp.run.id);
 
-      const pausedOutcome = await orchestrator.runUntilBlocked(startedBp.task.id);
+      const pausedOutcome = await orchestrator.runUntilBlocked(startedBp.run.id);
       expect(pausedOutcome.task.status).toBe("waiting_on_gate");
       expect(pausedOutcome.openGate).toBeDefined();
 
@@ -1053,19 +1054,19 @@ describe("PR 2.2: Board & ACL-Gated Library Tools, Portable Sandbox & Auto-Conte
       expect(stagePromptCaptured).toContain("Always link tasks via DF-N keys.");
       expect(stagePromptCaptured).toContain("docs/blueprint-spec.md");
 
-      df4 = await stateStore.getProjectTask(workspace.id, created4.task.id);
+      df4 = await stateStore.getTask(workspace.id, created4.task.id);
       expect(df4?.status).toBe("needs_you");
 
       await orchestrator.respondToGate(pausedOutcome.openGate!.id, {
         answer: "approved",
         answeredBy: "human",
       });
-      df4 = await stateStore.getProjectTask(workspace.id, created4.task.id);
+      df4 = await stateStore.getTask(workspace.id, created4.task.id);
       expect(df4?.status).toBe("in_progress");
 
-      const finishedOutcome = await orchestrator.runUntilBlocked(startedBp.task.id);
+      const finishedOutcome = await orchestrator.runUntilBlocked(startedBp.run.id);
       expect(finishedOutcome.task.status).toBe("completed");
-      df4 = await stateStore.getProjectTask(workspace.id, created4.task.id);
+      df4 = await stateStore.getTask(workspace.id, created4.task.id);
       expect(df4?.status).toBe("done");
 
       expect(taskEvents.length).toBeGreaterThan(0);

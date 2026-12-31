@@ -8,21 +8,21 @@ import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-dock
 import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
 import type {
-  ProjectDocumentRecord,
-  ProjectDocumentRevisionRecord,
-  ProjectTaskRecord,
-  WorkspaceRecord,
+  LibraryDocumentRecord,
+  LibraryDocumentRevisionRecord,
+  TaskRecord,
+  FactoryRecord,
 } from "@deepagentsdk/factory-protocol";
 import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   ControlPlaneEventBus,
   createControlPlaneHandler,
-  normalizeWorkspaceLibraryPath,
-  normalizeWorkspaceLibraryPrefix,
+  normalizeFactoryLibraryPath,
+  normalizeFactoryLibraryPrefix,
   PgEventBusBridge,
   REDACTED_PLACEHOLDER,
-  WorkspaceLibraryError,
+  FactoryLibraryError,
   type ControlPlaneAuthConfig,
   type LiveStreamMessage,
   type PgNotifyTransport,
@@ -81,11 +81,11 @@ function createTestServer(opts?: {
   return { dir, stateStore, artifactStore, eventBus, handler };
 }
 
-async function createWorkspace(
+async function createFactory(
   handler: (req: Request) => Promise<Response>,
   name: string,
   authHeader?: string,
-): Promise<WorkspaceRecord> {
+): Promise<FactoryRecord> {
   const res = await handler(
     new Request("http://127.0.0.1/api/v1/workspaces", {
       method: "POST",
@@ -97,7 +97,7 @@ async function createWorkspace(
     }),
   );
   expect(res.status).toBe(201);
-  return ((await res.json()) as { workspace: WorkspaceRecord }).workspace;
+  return ((await res.json()) as { workspace: FactoryRecord }).workspace;
 }
 
 async function readSseChunk(
@@ -110,17 +110,17 @@ async function readSseChunk(
 
 describe("Workspace Library taxonomy & path validation", () => {
   test("accepts allowed root files and folder paths and rejects traversal, absolute paths, and secret files", () => {
-    expect(normalizeWorkspaceLibraryPath("MEMORY.md")).toBe("MEMORY.md");
-    expect(normalizeWorkspaceLibraryPath("preferences.md")).toBe("preferences.md");
-    expect(normalizeWorkspaceLibraryPath("docs/architecture.md")).toBe("docs/architecture.md");
-    expect(normalizeWorkspaceLibraryPath("plans/phase-2/pr-2-1.md")).toBe("plans/phase-2/pr-2-1.md");
-    expect(normalizeWorkspaceLibraryPath("internal/audit-run-1.md")).toBe("internal/audit-run-1.md");
-    expect(normalizeWorkspaceLibraryPath("media/run-1/demo.png")).toBe("media/run-1/demo.png");
+    expect(normalizeFactoryLibraryPath("MEMORY.md")).toBe("MEMORY.md");
+    expect(normalizeFactoryLibraryPath("preferences.md")).toBe("preferences.md");
+    expect(normalizeFactoryLibraryPath("docs/architecture.md")).toBe("docs/architecture.md");
+    expect(normalizeFactoryLibraryPath("plans/phase-2/pr-2-1.md")).toBe("plans/phase-2/pr-2-1.md");
+    expect(normalizeFactoryLibraryPath("internal/audit-run-1.md")).toBe("internal/audit-run-1.md");
+    expect(normalizeFactoryLibraryPath("media/run-1/demo.png")).toBe("media/run-1/demo.png");
 
-    expect(normalizeWorkspaceLibraryPrefix("docs")).toBe("docs/");
-    expect(normalizeWorkspaceLibraryPrefix("docs/")).toBe("docs/");
-    expect(normalizeWorkspaceLibraryPrefix("docs/sub/")).toBe("docs/sub/");
-    expect(normalizeWorkspaceLibraryPrefix("MEMORY.md")).toBe("MEMORY.md");
+    expect(normalizeFactoryLibraryPrefix("docs")).toBe("docs/");
+    expect(normalizeFactoryLibraryPrefix("docs/")).toBe("docs/");
+    expect(normalizeFactoryLibraryPrefix("docs/sub/")).toBe("docs/sub/");
+    expect(normalizeFactoryLibraryPrefix("MEMORY.md")).toBe("MEMORY.md");
 
     const invalidPaths = [
       "",
@@ -142,7 +142,7 @@ describe("Workspace Library taxonomy & path validation", () => {
       "internal/.git/config",
     ];
     for (const p of invalidPaths) {
-      expect(() => normalizeWorkspaceLibraryPath(p)).toThrow(WorkspaceLibraryError);
+      expect(() => normalizeFactoryLibraryPath(p)).toThrow(FactoryLibraryError);
     }
 
     const forbiddenSecretPaths = [
@@ -160,11 +160,11 @@ describe("Workspace Library taxonomy & path validation", () => {
     ];
     for (const p of forbiddenSecretPaths) {
       try {
-        normalizeWorkspaceLibraryPath(p);
+        normalizeFactoryLibraryPath(p);
         throw new Error(`Expected '${p}' to be rejected`);
       } catch (err) {
-        expect(err).toBeInstanceOf(WorkspaceLibraryError);
-        expect((err as WorkspaceLibraryError).code).toBe("FORBIDDEN_SECRET_PATH");
+        expect(err).toBeInstanceOf(FactoryLibraryError);
+        expect((err as FactoryLibraryError).code).toBe("FORBIDDEN_SECRET_PATH");
       }
     }
   });
@@ -173,7 +173,7 @@ describe("Workspace Library taxonomy & path validation", () => {
 describe("Project Tasks REST API (/api/v1/workspaces/:id/tasks)", () => {
   test("supports full CRUD, monotonic DF-N keys, filtering, parent validation, and optimistic 409", async () => {
     const { handler } = createTestServer();
-    const ws = await createWorkspace(handler, "Core Platform");
+    const ws = await createFactory(handler, "Core Platform");
 
     // Validation failure on empty title
     const badCreate = await handler(
@@ -203,7 +203,7 @@ describe("Project Tasks REST API (/api/v1/workspaces/:id/tasks)", () => {
       }),
     );
     expect(res1.status).toBe(201);
-    const { task: t1 } = (await res1.json()) as { task: ProjectTaskRecord };
+    const { task: t1 } = (await res1.json()) as { task: TaskRecord };
     expect(t1.taskKey).toBe("DF-1");
     expect(t1.status).toBe("queued");
     expect(t1.priority).toBe("high");
@@ -225,7 +225,7 @@ describe("Project Tasks REST API (/api/v1/workspaces/:id/tasks)", () => {
       }),
     );
     expect(res2.status).toBe(201);
-    const { task: t2 } = (await res2.json()) as { task: ProjectTaskRecord };
+    const { task: t2 } = (await res2.json()) as { task: TaskRecord };
     expect(t2.taskKey).toBe("DF-2");
     expect(t2.parentTaskId).toBe(t1.id);
 
@@ -234,27 +234,27 @@ describe("Project Tasks REST API (/api/v1/workspaces/:id/tasks)", () => {
       new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/tasks/DF-1`),
     );
     expect(getByKey.status).toBe(200);
-    expect(((await getByKey.json()) as { task: ProjectTaskRecord }).task.id).toBe(t1.id);
+    expect(((await getByKey.json()) as { task: TaskRecord }).task.id).toBe(t1.id);
 
     // Filter by status, parentTaskId, and tag
     const listInProgress = await handler(
       new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/tasks?status=in_progress`),
     );
-    expect(((await listInProgress.json()) as { tasks: ProjectTaskRecord[] }).tasks.map((t) => t.taskKey)).toEqual([
+    expect(((await listInProgress.json()) as { tasks: TaskRecord[] }).tasks.map((t) => t.taskKey)).toEqual([
       "DF-2",
     ]);
 
     const listRoot = await handler(
       new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/tasks?parentTaskId=null`),
     );
-    expect(((await listRoot.json()) as { tasks: ProjectTaskRecord[] }).tasks.map((t) => t.taskKey)).toEqual([
+    expect(((await listRoot.json()) as { tasks: TaskRecord[] }).tasks.map((t) => t.taskKey)).toEqual([
       "DF-1",
     ]);
 
     const listTagged = await handler(
       new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/tasks?tag=phase-2`),
     );
-    expect(((await listTagged.json()) as { tasks: ProjectTaskRecord[] }).tasks.map((t) => t.taskKey)).toEqual([
+    expect(((await listTagged.json()) as { tasks: TaskRecord[] }).tasks.map((t) => t.taskKey)).toEqual([
       "DF-1",
     ]);
 
@@ -271,7 +271,7 @@ describe("Project Tasks REST API (/api/v1/workspaces/:id/tasks)", () => {
       }),
     );
     expect(patchOk.status).toBe(200);
-    const updated = ((await patchOk.json()) as { task: ProjectTaskRecord }).task;
+    const updated = ((await patchOk.json()) as { task: TaskRecord }).task;
     expect(updated.version).toBe(1);
     expect(updated.status).toBe("in_review");
     expect(updated.notes).toBe("Waiting on CI");
@@ -287,7 +287,7 @@ describe("Project Tasks REST API (/api/v1/workspaces/:id/tasks)", () => {
     const conflictBody = (await patchConflict.json()) as {
       code: string;
       currentVersion: number;
-      task: ProjectTaskRecord;
+      task: TaskRecord;
     };
     expect(conflictBody.code).toBe("PROJECT_TASK_VERSION_CONFLICT");
     expect(conflictBody.currentVersion).toBe(1);
@@ -328,7 +328,7 @@ describe("Project Tasks REST API (/api/v1/workspaces/:id/tasks)", () => {
     const { handler, eventBus } = createTestServer({
       secrets: { ANTHROPIC_API_KEY: secret },
     });
-    const ws = await createWorkspace(handler, "Redacted Tasks WS");
+    const ws = await createFactory(handler, "Redacted Tasks WS");
     const events: LiveStreamMessage[] = [];
     eventBus.subscribe((m) => events.push(m));
 
@@ -344,11 +344,217 @@ describe("Project Tasks REST API (/api/v1/workspaces/:id/tasks)", () => {
       }),
     );
     expect(createRes.status).toBe(201);
-    const { task } = (await createRes.json()) as { task: ProjectTaskRecord };
+    const { task } = (await createRes.json()) as { task: TaskRecord };
     expect(task.title).toBe(`Rotate ${REDACTED_PLACEHOLDER}`);
     expect(task.description).toBe(`Found ${REDACTED_PLACEHOLDER} in logs`);
     expect(task.notes).toBe(`Use ${REDACTED_PLACEHOLDER} carefully`);
     expect(JSON.stringify(events)).not.toContain(secret);
+  });
+});
+
+describe("Factory Task Board & Library compatibility", () => {
+  test("canonical /api/v1/factories task and Library routes use new codes and legacy aliases keep old envelopes and codes", async () => {
+    const { handler, stateStore, artifactStore } = createTestServer();
+    const ws = await createFactory(handler, "Canon Docs WS");
+
+    const canonicalTaskRes = await handler(
+      new Request(`http://127.0.0.1/api/v1/factories/${ws.id}/tasks`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: "Canon task", linkedRunIds: ["run-canon"], linkedBlueprintRunIds: ["task-canon"] }),
+      }),
+    );
+    expect(canonicalTaskRes.status).toBe(201);
+    expect(canonicalTaskRes.headers.get("deprecation")).toBeNull();
+    const { task: canonicalTask } = (await canonicalTaskRes.json()) as { task: TaskRecord };
+    expect(canonicalTask.factoryId).toBe(ws.id);
+    expect(canonicalTask.linkedRunIds).toEqual(["run-canon", "task-canon"]);
+    expect((canonicalTask as unknown as Record<string, unknown>).workspaceId).toBeUndefined();
+    expect((canonicalTask as unknown as Record<string, unknown>).linkedTaskIds).toBeUndefined();
+
+    const canonicalPatchOk = await handler(
+      new Request(
+        `http://127.0.0.1/api/v1/factories/${ws.id}/tasks/${canonicalTask.id}`,
+        {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title: "Canon task v2", expectedVersion: 0 }),
+        },
+      ),
+    );
+    expect(canonicalPatchOk.status).toBe(200);
+    const canonicalConflict = await handler(
+      new Request(
+        `http://127.0.0.1/api/v1/factories/${ws.id}/tasks/${canonicalTask.id}`,
+        {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title: "Stale canonical", expectedVersion: 0 }),
+        },
+      ),
+    );
+    expect(canonicalConflict.status).toBe(409);
+    expect(
+      ((await canonicalConflict.json()) as { code: string }).code,
+    ).toBe("TASK_VERSION_CONFLICT");
+
+    const legacyCreate = await handler(
+      new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/tasks`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: "Legacy task", linkedTaskIds: ["task-legacy"] }),
+      }),
+    );
+    expect(legacyCreate.status).toBe(201);
+    expect(legacyCreate.headers.get("deprecation")).toBe("true");
+    expect(legacyCreate.headers.get("link")).toContain(
+      `</api/v1/factories/${ws.id}/tasks>; rel="successor-version"`,
+    );
+    const { task: legacyTask } = (await legacyCreate.json()) as {
+      task: TaskRecord & { workspaceId?: string; linkedTaskIds?: string[] };
+    };
+    expect(legacyTask.workspaceId).toBe(ws.id);
+    expect(legacyTask.linkedTaskIds).toEqual(["task-legacy"]);
+    expect(legacyTask.linkedRunIds).toEqual(["task-legacy"]);
+    expect((legacyTask as unknown as Record<string, unknown>).linkedBlueprintRunIds).toBeUndefined();
+
+    const legacyConflict = await handler(
+      new Request(
+        `http://127.0.0.1/api/v1/workspaces/${ws.id}/tasks/${legacyTask.id}`,
+        {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title: "Stale legacy", expectedVersion: 1 }),
+        },
+      ),
+    );
+    expect(legacyConflict.status).toBe(409);
+    const legacyConflictBody = (await legacyConflict.json()) as {
+      code: string;
+      task: TaskRecord & { workspaceId?: string; linkedTaskIds?: string[] };
+    };
+    expect(legacyConflictBody.code).toBe("PROJECT_TASK_VERSION_CONFLICT");
+    expect(legacyConflictBody.task.workspaceId).toBe(ws.id);
+
+    // Canonical Library writes use factories/<id>/blobs/... keys; old workspaces/<id>/blobs/... rows still resolve.
+    const putDoc = await handler(
+      new Request(`http://127.0.0.1/api/v1/factories/${ws.id}/documents`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: "MEMORY.md", content: "new key" }),
+      }),
+    );
+    expect(putDoc.status).toBe(201);
+    const putBody = (await putDoc.json()) as { document: LibraryDocumentRecord };
+    expect(putBody.document.factoryId).toBe(ws.id);
+    expect(putBody.document.blobKey.startsWith(`factories/${ws.id}/blobs/`)).toBe(true);
+
+    const legacyBytes = new TextEncoder().encode("legacy blob");
+    const legacyHash = createHash("sha256").update(legacyBytes).digest("hex");
+    const legacyKey = `workspaces/${ws.id}/blobs/${legacyHash}`;
+    await artifactStore.put(legacyKey, legacyBytes, { contentType: "text/markdown" });
+    await stateStore.upsertLibraryDocument({
+      factoryId: ws.id,
+      path: "docs/legacy.md",
+      contentType: "text/markdown; charset=utf-8",
+      blobKey: legacyKey,
+      sizeBytes: legacyBytes.byteLength,
+      etag: legacyHash,
+      authorKind: "human",
+      nowIso: new Date().toISOString(),
+    });
+    const legacyRead = await handler(
+      new Request(
+        `http://127.0.0.1/api/v1/factories/${ws.id}/documents/content?path=docs%2Flegacy.md`,
+      ),
+    );
+    expect(legacyRead.status).toBe(200);
+    const legacyReadBody = (await legacyRead.json()) as {
+      document: LibraryDocumentRecord;
+      content: string;
+    };
+    expect(legacyReadBody.document.blobKey).toBe(legacyKey);
+    expect(legacyReadBody.content).toBe("legacy blob");
+
+    const canonicalDocConflict = await handler(
+      new Request(`http://127.0.0.1/api/v1/factories/${ws.id}/documents`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: "MEMORY.md", content: "stale", expectedVersion: 0 }),
+      }),
+    );
+    expect(canonicalDocConflict.status).toBe(409);
+    expect(((await canonicalDocConflict.json()) as { code: string }).code).toBe(
+      "LIBRARY_DOCUMENT_VERSION_CONFLICT",
+    );
+    const legacyDocConflict = await handler(
+      new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/documents`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: "MEMORY.md", content: "stale", expectedVersion: 0 }),
+      }),
+    );
+    expect(legacyDocConflict.status).toBe(409);
+    expect(legacyDocConflict.headers.get("deprecation")).toBe("true");
+    expect(((await legacyDocConflict.json()) as { code: string }).code).toBe(
+      "PROJECT_DOCUMENT_VERSION_CONFLICT",
+    );
+  });
+
+  test("schema 2 board task SSE uses task_updated while schema 1 keeps project_task_updated", async () => {
+    const { handler } = createTestServer();
+    const ws = await createFactory(handler, "SSE Task WS");
+
+    const sse2 = await handler(
+      new Request(`http://127.0.0.1/api/events/stream?schema=2&factoryId=${ws.id}`),
+    );
+    const reader2 = sse2.body!.getReader();
+    expect(await readSseChunk(reader2)).toContain("event: connected");
+    await handler(
+      new Request(`http://127.0.0.1/api/v1/factories/${ws.id}/tasks`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: "Schema two task" }),
+      }),
+    );
+    const frame2 = await readSseChunk(reader2);
+    expect(frame2).toContain("event: task_updated");
+    expect(frame2).not.toContain("event: project_task_updated");
+    const data2 = JSON.parse(frame2.split("data: ")[1]!.split("\n")[0]!) as {
+      type: string;
+      factoryId: string;
+      workspaceId?: string;
+      payload: Record<string, unknown>;
+    };
+    expect(data2.type).toBe("task_updated");
+    expect(data2.factoryId).toBe(ws.id);
+    expect(data2.workspaceId).toBeUndefined();
+    expect(data2.payload.title).toBe("Schema two task");
+    await reader2.cancel();
+
+    const sse1 = await handler(
+      new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/stream`),
+    );
+    const reader1 = sse1.body!.getReader();
+    expect(await readSseChunk(reader1)).toContain("event: connected");
+    await handler(
+      new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/tasks`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: "Schema one task" }),
+      }),
+    );
+    const frame1 = await readSseChunk(reader1);
+    expect(frame1).toContain("event: project_task_updated");
+    const data1 = JSON.parse(frame1.split("data: ")[1]!.split("\n")[0]!) as {
+      type: string;
+      workspaceId: string;
+      payload: Record<string, unknown>;
+    };
+    expect(data1.type).toBe("project_task_updated");
+    expect(data1.workspaceId).toBe(ws.id);
+    expect(data1.payload.title).toBe("Schema one task");
+    await reader1.cancel();
   });
 });
 
@@ -358,7 +564,7 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
     const { handler, artifactStore } = createTestServer({
       secrets: { ANTHROPIC_API_KEY: providerSecret },
     });
-    const ws = await createWorkspace(handler, "Docs Workspace");
+    const ws = await createFactory(handler, "Docs Workspace");
 
     // Reject path traversal and .env files
     expect(
@@ -413,8 +619,8 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
     );
     expect(createV1.status).toBe(201);
     const v1Body = (await createV1.json()) as {
-      document: ProjectDocumentRecord;
-      revision: ProjectDocumentRevisionRecord;
+      document: LibraryDocumentRecord;
+      revision: LibraryDocumentRevisionRecord;
       created: boolean;
     };
     expect(v1Body.created).toBe(true);
@@ -425,7 +631,7 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
     const expectedV1Text = `# Decisions\nNever leak ${REDACTED_PLACEHOLDER}\n`;
     const expectedV1Sha = createHash("sha256").update(expectedV1Text, "utf8").digest("hex");
     expect(v1Body.document.etag).toBe(expectedV1Sha);
-    expect(v1Body.document.blobKey).toBe(`workspaces/${ws.id}/blobs/${expectedV1Sha}`);
+    expect(v1Body.document.blobKey).toBe(`factories/${ws.id}/blobs/${expectedV1Sha}`);
     expect(createV1.headers.get("etag")).toBe(`"${expectedV1Sha}"`);
 
     // Verify raw ArtifactStore blob is content-addressed and redacted
@@ -467,8 +673,8 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
     );
     expect(updateV2.status).toBe(200);
     const v2Body = (await updateV2.json()) as {
-      document: ProjectDocumentRecord;
-      revision: ProjectDocumentRevisionRecord;
+      document: LibraryDocumentRecord;
+      revision: LibraryDocumentRevisionRecord;
       created: boolean;
     };
     expect(v2Body.created).toBe(false);
@@ -499,7 +705,7 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
     );
     expect(readCur.status).toBe(200);
     const readCurBody = (await readCur.json()) as {
-      document: ProjectDocumentRecord;
+      document: LibraryDocumentRecord;
       content: string;
       encoding: string;
     };
@@ -544,8 +750,8 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
     );
     expect(rollbackOk.status).toBe(200);
     const rbBody = (await rollbackOk.json()) as {
-      document: ProjectDocumentRecord;
-      revision: ProjectDocumentRevisionRecord;
+      document: LibraryDocumentRecord;
+      revision: LibraryDocumentRevisionRecord;
     };
     expect(rbBody.document.version).toBe(3);
     expect(rbBody.document.etag).toBe(expectedV1Sha);
@@ -557,7 +763,7 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
       ),
     );
     expect(revsRes.status).toBe(200);
-    const revsBody = (await revsRes.json()) as { revisions: ProjectDocumentRevisionRecord[] };
+    const revsBody = (await revsRes.json()) as { revisions: LibraryDocumentRevisionRecord[] };
     expect(revsBody.revisions.map((r) => r.version)).toEqual([3, 2, 1]);
 
     // Write identical content to docs/copy.md -> shares content-addressed blob; deleting one keeps blob for the other
@@ -572,7 +778,7 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
       }),
     );
     expect(copyRes.status).toBe(201);
-    const copyDoc = ((await copyRes.json()) as { document: ProjectDocumentRecord }).document;
+    const copyDoc = ((await copyRes.json()) as { document: LibraryDocumentRecord }).document;
     expect(copyDoc.blobKey).toBe(v1Body.document.blobKey);
 
     // Binary media upload (base64) + raw download + prefix listing
@@ -623,7 +829,7 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
       new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/documents?prefix=docs`),
     );
     expect(
-      ((await listDocs.json()) as { documents: ProjectDocumentRecord[] }).documents.map((d) => d.path),
+      ((await listDocs.json()) as { documents: LibraryDocumentRecord[] }).documents.map((d) => d.path),
     ).toEqual(["docs/copy.md"]);
 
     // Delete docs/copy.md with stale version -> 409, then matching version -> 200; MEMORY.md still readable
@@ -664,7 +870,7 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
     const opAuth = "Bearer operator-key-secret-5678";
     const viewerAuth = "Bearer viewer-key-secret-1234";
 
-    const ws = await createWorkspace(handler, "RBAC Workspace", opAuth);
+    const ws = await createFactory(handler, "RBAC Workspace", opAuth);
 
     // Operator creates task & document
     const taskRes = await handler(
@@ -675,7 +881,7 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
       }),
     );
     expect(taskRes.status).toBe(201);
-    const { task } = (await taskRes.json()) as { task: ProjectTaskRecord };
+    const { task } = (await taskRes.json()) as { task: TaskRecord };
 
     const docRes = await handler(
       new Request(`http://127.0.0.1/api/v1/workspaces/${ws.id}/documents`, {
@@ -685,7 +891,7 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
       }),
     );
     expect(docRes.status).toBe(201);
-    const { document } = (await docRes.json()) as { document: ProjectDocumentRecord };
+    const { document } = (await docRes.json()) as { document: LibraryDocumentRecord };
 
     // Unauthenticated -> 401
     expect(
@@ -765,8 +971,8 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
 
   test("broadcasts compact project_task_updated & project_document_updated SSE events and forwards across PgEventBusBridge", async () => {
     const { handler } = createTestServer();
-    const wsA = await createWorkspace(handler, "SSE WS A");
-    const wsB = await createWorkspace(handler, "SSE WS B");
+    const wsA = await createFactory(handler, "SSE WS A");
+    const wsB = await createFactory(handler, "SSE WS B");
 
     const streamRes = await handler(
       new Request(`http://127.0.0.1/api/v1/workspaces/${wsA.id}/stream`),
@@ -844,24 +1050,24 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
     await bridge2.start();
     try {
       bus1.publish({
-        type: "project_task_updated",
-        workspaceId: "ws-bridge",
+        type: "task_updated",
+        factoryId: "ws-bridge",
         payload: { action: "created", id: "ptask-1", taskKey: "DF-1", version: 0 },
       });
       bus1.publish({
-        type: "project_document_updated",
-        workspaceId: "ws-bridge",
+        type: "library_document_updated",
+        factoryId: "ws-bridge",
         payload: { action: "updated", id: "pdoc-1", path: "docs/big.md", blob: "x".repeat(9_000) },
       });
       await bridge1.flush();
       await bridge2.flush();
 
       expect(receivedOn2.map((m) => m.type)).toEqual([
-        "project_task_updated",
-        "project_document_updated",
+        "task_updated",
+        "library_document_updated",
       ]);
-      expect(receivedOn2[0]?.workspaceId).toBe("ws-bridge");
-      expect(receivedOn2[1]?.workspaceId).toBe("ws-bridge");
+      expect(receivedOn2[0]?.factoryId).toBe("ws-bridge");
+      expect(receivedOn2[1]?.factoryId).toBe("ws-bridge");
       expect(receivedOn2[1]?.payload).toEqual({ truncated: true });
       for (const p of publishedPayloads) {
         expect(Buffer.byteLength(p, "utf8")).toBeLessThanOrEqual(7_500);

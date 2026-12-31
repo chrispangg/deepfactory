@@ -4,12 +4,13 @@ import { PanelLeftOpen } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useControlPlane } from "@/app/provider";
-import { NewWorkspaceDialog } from "@/components/new-workspace-dialog";
+import { NewFactoryDialog } from "@/components/new-factory-dialog";
 import { Button } from "@/components/ui/button";
 import { BlueprintGraph } from "@/features/blueprints/components/blueprint-graph";
 import { RequestSidebar } from "@/features/requests/components/request-sidebar";
 import { RequestsHome } from "@/features/requests/components/requests-home";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
+import { authCapabilities } from "@/lib/auth-roles";
 import { browserStorage } from "@/lib/browser-storage";
 import { buildRequests } from "@/lib/requests";
 import { managerRoute, resolveLegacyRoute } from "@/lib/control-plane-routes";
@@ -108,7 +109,8 @@ export function HomePageClient() {
 
   if (legacyTarget || !factoryData) return null;
 
-  const canWrite = authState?.role !== "viewer";
+  const capabilities = authCapabilities(authState);
+  const canWrite = capabilities.canWrite;
   const showWorkspaces = coordinatorEnabled && !process.env.NEXT_PUBLIC_DEMO_REQUEST;
   const toggleSidebar = (open: boolean) => {
     setIsSidebarOpen(open);
@@ -123,7 +125,7 @@ export function HomePageClient() {
           currentId={null}
           workspaces={workspaces}
           showWorkspaces={showWorkspaces}
-          canCreateWorkspace={canWrite && showWorkspaces}
+          canCreateWorkspace={capabilities.canCreateFactory && showWorkspaces}
           onNewWorkspace={() => setNewWorkspaceOpen(true)}
           isSampleMode={isSampleMode}
           user={authState?.authenticated ? authState.user : null}
@@ -144,7 +146,7 @@ export function HomePageClient() {
             currentId={null}
             workspaces={workspaces}
             showWorkspaces={showWorkspaces}
-            canCreateWorkspace={canWrite && showWorkspaces}
+            canCreateWorkspace={capabilities.canCreateFactory && showWorkspaces}
             onNewWorkspace={() => setNewWorkspaceOpen(true)}
             isSampleMode={isSampleMode}
             user={authState?.authenticated ? authState.user : null}
@@ -178,6 +180,7 @@ export function HomePageClient() {
             providerDefaults={providerDefaults}
             isSampleMode={isSampleMode}
             canWrite={canWrite}
+            canApprove={capabilities.canApproveGate}
             approvingGateIds={answering}
             search={searchParams.get("q")}
             onSearchChange={handleSearchChange}
@@ -187,7 +190,7 @@ export function HomePageClient() {
           />
         </div>
       </div>
-      <NewWorkspaceDialog
+      <NewFactoryDialog
         open={newWorkspaceOpen}
         onOpenChange={setNewWorkspaceOpen}
         factory={factoryData.factory}

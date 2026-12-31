@@ -3,24 +3,24 @@
 import { Layers } from "lucide-react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
-import type { TaskSessionSummary } from "@/types/api";
+import type { BlueprintRunSessionSummary } from "@/types/api";
 
 /**
  * A Blueprint task's worker conversations: the Factory Foreman's root session first, then each worker's
  * session. The task overview stays one click away, and each session opens its own transcript.
  */
 export function SessionStrip({
-  taskId,
+  blueprintRunId,
   sessions,
   activeSessionId,
 }: {
-  taskId: string;
-  sessions: TaskSessionSummary[];
+  blueprintRunId: string;
+  sessions: BlueprintRunSessionSummary[];
   activeSessionId?: string;
 }) {
   if (sessions.length === 0) return null;
   const ordered = orderSessions(sessions);
-  const overviewHref = `/chat?id=${encodeURIComponent(taskId)}`;
+  const overviewHref = `/chat?id=${encodeURIComponent(blueprintRunId)}`;
   const hrefOf = (sessionId: string) => `${overviewHref}&session=${encodeURIComponent(sessionId)}`;
 
   return (
@@ -99,9 +99,9 @@ export function SessionStrip({
 
 /** Parents first, each child indented beneath its parent, oldest first within a level. */
 function orderSessions(
-  sessions: TaskSessionSummary[],
-): Array<{ session: TaskSessionSummary; depth: number }> {
-  const byParent = new Map<string, TaskSessionSummary[]>();
+  sessions: BlueprintRunSessionSummary[],
+): Array<{ session: BlueprintRunSessionSummary; depth: number }> {
+  const byParent = new Map<string, BlueprintRunSessionSummary[]>();
   const ids = new Set(sessions.map((session) => session.id));
   for (const session of sessions) {
     const parent =
@@ -113,7 +113,7 @@ function orderSessions(
       (a, b) => Number(Boolean(b.isRoot)) - Number(Boolean(a.isRoot)) || a.startedAt.localeCompare(b.startedAt),
     );
   }
-  const ordered: Array<{ session: TaskSessionSummary; depth: number }> = [];
+  const ordered: Array<{ session: BlueprintRunSessionSummary; depth: number }> = [];
   const seen = new Set<string>();
   const visit = (key: string, depth: number) => {
     for (const session of byParent.get(key) ?? []) {

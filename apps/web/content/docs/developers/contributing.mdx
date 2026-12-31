@@ -55,7 +55,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Explicit `--factory <dir>`, `--dir <dir>`, positional `[dir]`, `DEEPFACTORY_FACTORY_DIR`, `SPECFOUNDRY_FACTORY_DIR`, and host `/factory` container mounts always override the default `factory/`.
+Explicit `--factory-dir <dir>` (or its alias `--dir <dir>`), positional `[dir]`, `DEEPFACTORY_FACTORY_DIR`, `SPECFOUNDRY_FACTORY_DIR`, and host `/factory` container mounts always override the default `factory/`. Legacy path-style `--factory <dir>` warns; `--factory <id|name>` is reserved for Factory commands.
 
 ## Full Verification Gate
 
@@ -182,9 +182,11 @@ bun run build:site
 bun run test:web
 ```
 
-To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executable. Tests run in parallel (`fullyParallel: true`) with `3` workers in CI (`CI=1`) by default; override the worker count with `PLAYWRIGHT_WORKERS`.
+To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executable. Tests run in parallel (`fullyParallel: true`) with `3` workers in CI (`CI=1`) by default; override the worker count with `PLAYWRIGHT_WORKERS`. Committed screenshots for UI changes belonging to a ticket live under `docs/assets/factory-cli-refinement/` (light and dark desktop views), alongside Playwright e2e coverage.
 
 ### Browser Demo
+
+The offline browser demo replays recorded API responses and emits canonical SSE `blueprint_run_updated` events (schema 2) so the Control Plane's `/api/events/stream?schema=2` listeners update recorded runs.
 
 `demo/` makes a public demo of the web app that needs no server, agent or key. It plays back a recording of real API answers in the visitor's browser, and keeps what they do in their own tab. Normal builds and Docker images don't contain it.
 
@@ -282,6 +284,14 @@ The build also collects the licenses of the npm packages in the command and the 
 After raising the version of Bun, save its new `LICENSE.md` there under the new version. `build:cli --all` stops until you do.
 
 `bun run build:cli -- --all` cross-compiles and packages all release targets (`darwin-arm64`, `linux-arm64`, `linux-x64`) concurrently in isolated staging and temp directories, then writes deterministic `dist/SHA256SUMS`.
+
+### Coordinator Skill & Agent Setup
+
+The CLI-first coordinator skill lives at `.agents/skills/deepfactory-coordinator/SKILL.md`. `apps/cli/src/skill-content.ts` imports it as text so Bun bundles the exact content into the single-file binary (no runtime path reads). Keep every example and flag in sync with the shipped CLI; `apps/cli/test/agent-cli.test.ts`, `apps/cli/test/factory-cli.test.ts`, and `apps/cli/test/one-file.test.ts` cover the skill text, setup target matrix/dry-run/force/conflict/hint, canonical skill examples against a local server, and the bundled binary from a temp directory.
+
+- `deepfactory setup` installs the embedded `SKILL.md` for Claude Code, Cursor, Codex, and Pi/DeepFactory project agents in project or global locations; it is atomic, idempotent, refuses differing files without `--force`, and never writes keys/config or `AGENTS.md`.
+- `deepfactory docs agents` is generated from `COMMAND_HELP` in `apps/cli/src/help.ts`, `AGENT_EXIT_CODES` in `apps/cli/src/cli-error.ts`, `SETUP_AGENTS` in `apps/cli/src/setup.ts`, and `package.json`. Update those shared metadata sources (and `COMMAND_FLAGS`/global help) when adding CLI commands or flags so help, docs agents, and tests stay in sync.
+- The runtime setup hint on stderr is suppressed in JSON output and via `DEEPFACTORY_NO_SETUP_HINT=1`; `test/setup.ts` sets that variable by default so ambient coding-agent environments do not leak into existing tests. See `.cursor/skills/verify/agent-cli.md` for coverage notes.
 
 ### Other Checks
 

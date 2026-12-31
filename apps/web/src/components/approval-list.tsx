@@ -15,6 +15,9 @@ export function ApprovalList({
   approvals,
   note,
   alwaysShowLabels = false,
+  canApprove = true,
+  canAskForChanges = true,
+  readOnlyNote,
   onApprove,
   onAskForChanges,
   onToggleChanges,
@@ -24,6 +27,12 @@ export function ApprovalList({
   note?: string;
   /** Always show each approval's label heading and "Ask for changes" button even when only one gate is open. */
   alwaysShowLabels?: boolean;
+  /** False for roles that can read gates but not answer them. */
+  canApprove?: boolean;
+  /** False when the account cannot send a revision note from the composer. */
+  canAskForChanges?: boolean;
+  /** Shown above the gates when this account's role cannot approve them. */
+  readOnlyNote?: string;
   onApprove: (gate: GateRecord) => void;
   onAskForChanges: (gate: GateRecord) => void;
   onToggleChanges: (gate: GateRecord) => void;
@@ -32,6 +41,11 @@ export function ApprovalList({
   const showLabels = areSeveral || alwaysShowLabels;
   return (
     <div className="max-h-[45dvh] overflow-y-auto bg-signal-surface">
+      {readOnlyNote && (
+        <p className="border-b border-border px-4 py-2 font-mono text-xs text-muted-foreground">
+          {readOnlyNote}
+        </p>
+      )}
       {areSeveral && note && (
         <p className="border-b border-border px-4 py-2 font-mono text-xs text-muted-foreground">
           {note}
@@ -63,7 +77,7 @@ export function ApprovalList({
               >
                 {areChangesShown ? "Hide changes" : "See changes"}
               </Button>
-              {showLabels && (
+              {showLabels && canAskForChanges && (
                 <Button
                   variant="outline"
                   className="px-3 text-xs"
@@ -73,14 +87,16 @@ export function ApprovalList({
                   Ask for changes
                 </Button>
               )}
-              <Button
-                variant="signal"
-                className="px-3 text-xs font-semibold"
-                aria-label={areSeveral ? `Approve: ${label}` : undefined}
-                onClick={() => onApprove(gate)}
-              >
-                Approve
-              </Button>
+              {canApprove && (
+                <Button
+                  variant="signal"
+                  className="px-3 text-xs font-semibold"
+                  aria-label={areSeveral ? `Approve: ${label}` : undefined}
+                  onClick={() => onApprove(gate)}
+                >
+                  Approve
+                </Button>
+              )}
             </div>
           </li>
         ))}

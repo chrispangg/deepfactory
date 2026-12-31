@@ -12,30 +12,30 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import type { WorkspaceSummaryItem } from "@/types/api";
+import type { FactorySummaryItem } from "@/types/api";
 
-export function MoveToWorkspaceDialog({
+export function MoveToFactoryDialog({
   open,
   onOpenChange,
-  workspaces,
-  currentWorkspaceId,
+  factories,
+  currentFactoryId,
   itemLabel,
   onMove,
-  onNewWorkspace,
+  onNewFactory,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  workspaces: WorkspaceSummaryItem[];
-  currentWorkspaceId?: string;
+  factories: FactorySummaryItem[];
+  currentFactoryId?: string;
   itemLabel: string;
-  onMove: (workspaceId: string) => Promise<boolean>;
-  onNewWorkspace?: () => void;
+  onMove: (factoryId: string) => Promise<boolean>;
+  onNewFactory?: () => void;
 }) {
-  const activeWorkspaces = workspaces.filter((item) => item.workspace.status !== "archived");
+  const activeFactories = factories.filter((item) => item.factory.status !== "archived");
   const [selectedId, setSelectedId] = useState<string>(
     () =>
-      activeWorkspaces.find((item) => item.workspace.id !== currentWorkspaceId)?.workspace.id ??
-      activeWorkspaces[0]?.workspace.id ??
+      activeFactories.find((item) => item.factory.id !== currentFactoryId)?.factory.id ??
+      activeFactories[0]?.factory.id ??
       "",
   );
   const [submitting, setSubmitting] = useState(false);
@@ -49,16 +49,16 @@ export function MoveToWorkspaceDialog({
     }
     setError(null);
     setSelectedId((prev) => {
-      if (prev && prev !== currentWorkspaceId && activeWorkspaces.some((item) => item.workspace.id === prev)) {
+      if (prev && prev !== currentFactoryId && activeFactories.some((item) => item.factory.id === prev)) {
         return prev;
       }
       return (
-        activeWorkspaces.find((item) => item.workspace.id !== currentWorkspaceId)?.workspace.id ??
-        activeWorkspaces[0]?.workspace.id ??
+        activeFactories.find((item) => item.factory.id !== currentFactoryId)?.factory.id ??
+        activeFactories[0]?.factory.id ??
         ""
       );
     });
-  }, [open, currentWorkspaceId, workspaces]);
+  }, [open, currentFactoryId, factories]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -79,28 +79,28 @@ export function MoveToWorkspaceDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Move run to workspace</DialogTitle>
+          <DialogTitle>Move run to factory</DialogTitle>
           <DialogDescription>
-            Attach &ldquo;{itemLabel}&rdquo; to a Factory Manager workspace so its status, approvals, and completion wakes appear there.
+            Attach &ldquo;{itemLabel}&rdquo; to a Factory Manager factory so its status, approvals, and completion wakes appear there.
           </DialogDescription>
         </DialogHeader>
 
-        {activeWorkspaces.length === 0 ? (
+        {activeFactories.length === 0 ? (
           <div className="space-y-3 py-2">
             <p className="font-mono text-xs text-muted-foreground">
-              No active workspaces yet. Create one first to attach this run.
+              No active factories yet. Create one first to attach this run.
             </p>
-            {onNewWorkspace && (
+            {onNewFactory && (
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => {
                   onOpenChange(false);
-                  onNewWorkspace();
+                  onNewFactory();
                 }}
               >
                 <Plus className="size-3.5" aria-hidden />
-                New workspace
+                New factory
               </Button>
             )}
           </div>
@@ -108,16 +108,16 @@ export function MoveToWorkspaceDialog({
           <form onSubmit={handleSubmit} className="space-y-4">
             <fieldset className="space-y-1.5">
               <legend className="mb-1.5 font-mono text-xs text-muted-foreground">
-                Target workspace
+                Target factory
               </legend>
               <div className="max-h-60 space-y-1.5 overflow-y-auto">
-                {activeWorkspaces.map(({ workspace, activeRunsCount, activeTasksCount }) => {
-                  const isCurrent = workspace.id === currentWorkspaceId;
-                  const isSelected = workspace.id === selectedId;
-                  const activeCount = activeRunsCount + activeTasksCount;
+                {activeFactories.map(({ factory, activeRunsCount, activeBlueprintRunsCount }) => {
+                  const isCurrent = factory.id === currentFactoryId;
+                  const isSelected = factory.id === selectedId;
+                  const activeCount = activeRunsCount + activeBlueprintRunsCount;
                   return (
                     <label
-                      key={workspace.id}
+                      key={factory.id}
                       className={cn(
                         "flex cursor-pointer items-center gap-2.5 rounded-md border px-3 py-2 transition-colors",
                         isSelected
@@ -127,21 +127,21 @@ export function MoveToWorkspaceDialog({
                     >
                       <input
                         type="radio"
-                        name="target-workspace"
-                        value={workspace.id}
+                        name="target-factory"
+                        value={factory.id}
                         checked={isSelected}
-                        onChange={() => setSelectedId(workspace.id)}
+                        onChange={() => setSelectedId(factory.id)}
                         disabled={submitting}
                         className="sr-only"
                       />
                       <FolderKanban className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-sans text-sm font-medium">
-                          {workspace.name}
+                          {factory.name}
                         </span>
                         <span className="block truncate font-mono text-[11px] text-muted-foreground">
-                          {workspace.repos.length > 0
-                            ? workspace.repos
+                          {factory.repos.length > 0
+                            ? factory.repos
                                 .map((r) => (r.owner && r.name ? `${r.owner}/${r.name}` : r.cloneUrl))
                                 .filter(Boolean)
                                 .join(", ")
@@ -181,9 +181,9 @@ export function MoveToWorkspaceDialog({
               </Button>
               <Button
                 type="submit"
-                disabled={!selectedId || selectedId === currentWorkspaceId || submitting}
+                disabled={!selectedId || selectedId === currentFactoryId || submitting}
               >
-                {submitting ? "Moving..." : "Move to workspace"}
+                {submitting ? "Moving..." : "Move to factory"}
               </Button>
             </DialogFooter>
           </form>

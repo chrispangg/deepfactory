@@ -212,7 +212,7 @@ describe("LocalSandboxProvider", () => {
     const provider = new LocalSandboxProvider();
     const target = await provider.resolveRunner(SAMPLE_RUNNER);
     const handle = await provider.allocate({
-      taskId: "t-egress",
+      blueprintRunId: "t-egress",
       runId: "r-egress",
       target,
       env: {},
@@ -318,7 +318,7 @@ describe("DockerSandboxProvider", () => {
     // Allocating with networkPolicy creates an --internal network and wires HTTP_PROXY
     const target = await provider.resolveRunner(SAMPLE_RUNNER);
     const handle = await provider.allocate({
-      taskId: "t-net",
+      blueprintRunId: "t-net",
       runId: "r-net",
       target,
       env: { MY_VAR: "1" },
@@ -391,7 +391,7 @@ describe("DockerSandboxProvider", () => {
 
     const target = await provider.resolveRunner(SAMPLE_RUNNER);
     const handle = await provider.allocate({
-      taskId: "t-compose",
+      blueprintRunId: "t-compose",
       runId: "r-compose",
       target,
       env: {},
@@ -460,7 +460,7 @@ describe("DockerSandboxProvider", () => {
 
     const target = await provider.resolveRunner({ ...SAMPLE_RUNNER, setupCommands: [] });
     const handle = await provider.allocate({
-      taskId: "t-dind",
+      blueprintRunId: "t-dind",
       runId: "r-dind",
       target,
       env: {},
