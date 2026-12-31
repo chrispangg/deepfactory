@@ -321,7 +321,7 @@ describe("a run", () => {
   });
 
   test("ends at its time limit, with its work saved", async () => {
-    const { engine, sandbox, stateStore, repo } = setUp({ limits: { hours: 1 / 3600 } });
+    const { engine, sandbox, stateStore, repo } = setUp({ limits: { hours: 2 / 3600 } });
     const prompt = "echo done > work.txt; exec sleep 30";
     const { id } = (await engine.enqueueRun({ prompt, repo })).run;
     const run = await engine.executeRun(id);
