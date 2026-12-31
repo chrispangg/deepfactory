@@ -33,7 +33,7 @@ import {
   type ModelAccess,
   type RunTaskOutcome,
 } from "@deepagentsdk/factory-core";
-import { DEFAULT_SANDBOX_IMAGE, sandboxImageNames } from "@deepagentsdk/factory-protocol";
+import { decodePageCursor, DEFAULT_SANDBOX_IMAGE, encodePageCursor, sandboxImageNames } from "@deepagentsdk/factory-protocol";
 import type {
   HarnessAdapter,
   MissingScoreRecord,
@@ -56,14 +56,22 @@ import {
 } from "@deepagentsdk/factory-spec";
 import packageJson from "../package.json";
 import { checkRepoFactory } from "./check-repo.ts";
-import { CliError } from "./cli-error.ts";
+import { CliError, classifyFetchError, exitCodeFor, type ExitMode, type FailureKind } from "./cli-error.ts";
+import { runApiCommand } from "./api-command.ts";
+import { didYouMeanSuffix } from "./did-you-mean.ts";
 import { findUnusedEnvFiles, loadEnvFile, useBothSettingNames } from "./env-file.ts";
 import { resolveFactoryDir } from "./factory-dir.ts";
+import { printCommandHelp, printGlobalHelp } from "./help.ts";
+import { compileJq, JqError, type CompiledJq } from "./jq.ts";
+import { emitMoreResultsNotice, parseCursorFlags } from "./pagination.ts";
 import { findWebApp, readLicenses } from "./included-files.ts";
 import { COMMAND, ENV_PREFIX } from "./names.ts";
+import { isJsonOutput, normalizeOutputFlags, secretValuesFrom, warnDeprecation, writeCliError, writeJson } from "./output.ts";
 import { manageRepoSecrets, readSecret } from "./repo-secrets.ts";
 import { resolveServer, runRemoteCommand } from "./remotes.ts";
 import { bootstrapRuntime, createHarnessesFromConfig } from "./runtime.ts";
+import { ambiguousFailureHint, idempotencyHeaders, idempotencyKeyForCreate, providedIdempotencyKey } from "./safety.ts";
+import { requestRemoteServer, type RequestOptions } from "./server-api.ts";
 import { requestServer } from "./server-request.ts";
 import { runWorkCommand, WORK_COMMANDS } from "./work.ts";
 
@@ -86,8 +94,17 @@ const VALUE_FLAGS = new Set([
   "harness",
   "sandbox",
   "secrets-file",
+  "factory-dir",
   "dir",
   "factory",
+  "format",
+  "jq",
+  "exit-codes",
+  "idempotency-key",
+  "cursor",
+  "body",
+  "query",
+  "header",
   "db",
   "artifacts",
   "task",
@@ -120,9 +137,12 @@ const VALUE_FLAGS = new Set([
   "max-task-cost-usd",
 ]);
 
+const REPEATABLE_FLAGS = new Set(["query", "header"]);
+
 function getExplicitFactoryFlag(flags: Record<string, string | boolean>): string | undefined {
-  if (typeof flags.factory === "string") return flags.factory;
+  if (typeof flags["factory-dir"] === "string") return flags["factory-dir"];
   if (typeof flags.dir === "string") return flags.dir;
+  if (typeof flags.factory === "string") return flags.factory;
   return undefined;
 }
 
@@ -209,25 +229,52 @@ function formatBlueprintStages(
   return lines;
 }
 
-function parseFlags(args: string[]): { positional: string[]; flags: Record<string, string | boolean> } {
+function parseFlags(args: string[]): {
+  positional: string[];
+  flags: Record<string, string | boolean>;
+  repeated: Record<string, string[]>;
+} {
   const positional: string[] = [];
   const flags: Record<string, string | boolean> = {};
+  const repeated: Record<string, string[]> = {};
   for (let i = 0; i < args.length; i++) {
     const token = args[i]!;
-    const [, name, value] = /^--([^=]+)=(.*)$/s.exec(token) ?? [];
-    if (name && VALUE_FLAGS.has(name)) {
-      flags[name] = value!;
-    } else if (token === "--json" || token === "--help" || token === "-h" || token === "--no-resume") {
-      flags[token.replace(/^-+/, "")] = true;
-    } else if (token.startsWith("--") && VALUE_FLAGS.has(token.slice(2)) && i + 1 < args.length) {
-      flags[token.slice(2)] = args[++i]!;
-    } else if (token.startsWith("--")) {
-      flags[token.slice(2)] = true;
-    } else {
-      positional.push(token);
+    if (token === "--") {
+      positional.push(...args.slice(i + 1));
+      break;
     }
+    if (token.startsWith("--")) {
+      const eq = token.indexOf("=");
+      const name = eq === -1 ? token.slice(2) : token.slice(2, eq);
+      if (!name) {
+        positional.push(token);
+        continue;
+      }
+      let value: string | undefined;
+      if (eq !== -1) {
+        value = token.slice(eq + 1);
+      } else if (VALUE_FLAGS.has(name)) {
+        if (i + 1 < args.length) value = args[++i]!;
+      }
+      if (REPEATABLE_FLAGS.has(name)) {
+        if (value === undefined) {
+          flags[name] = true;
+        } else {
+          flags[name] = value;
+          (repeated[name] ??= []).push(value);
+        }
+        continue;
+      }
+      flags[name] = value === undefined ? true : value;
+      continue;
+    }
+    if (token === "-h") {
+      flags.h = true;
+      continue;
+    }
+    positional.push(token);
   }
-  return { positional, flags };
+  return { positional, flags, repeated };
 }
 
 function buildRuntimeOverrides(flags: Record<string, string | boolean>) {
@@ -363,52 +410,6 @@ function describeSignIn({ auth, newKey, usesSavedKey, notSetUp }: SignIn): strin
   return auth.enabled ? "on" : "off";
 }
 
-function printHelp(io: CliIo): void {
-  io.stdout(
-    [
-      `${COMMAND} — Open Factory Spec (v0.2.0) runtime CLI`,
-      "",
-      "Send work to a server:",
-      `  ${COMMAND} remote   [add|use|login|remove] ...      Connect to servers`,
-      `  ${COMMAND} send     "<what to do>" [--branch <name>] [--no-pr] [--pushed-only] [--detach] [--wait]  Send work on this repo, and watch it`,
-      `  ${COMMAND} follow   [id] [--wait]                   Watch work that was already sent`,
-      `  ${COMMAND} approve  [id] [--stage <name>] [--note "<text>"]  Approve what's waiting for you`,
-      `  ${COMMAND} revise   "<what to change>" [id] [--stage <name>]  Ask for changes instead`,
-      `  ${COMMAND} reply    "<message>" [id] [--stage <name>]  Tell the agent something while it works`,
-      `  ${COMMAND} stop     [id]                            Stop the work`,
-      `  ${COMMAND} list     [--all] [--limit <n>]           List this repo's work`,
-      `  ${COMMAND} open     [id]                            Open the chat in a browser`,
-      "  All of them take --remote <name> and --json.",
-      "",
-      "Work on this machine:",
-      `  ${COMMAND} validate [dir] [--json]                    Validate a Factory tree against v0.2.0 schemas & SPEC.md`,
-      `  ${COMMAND} validate [server-dir] --repo <owner/name> [--branch <name>] [--forge github|gitlab|azure-devops] [--runtime <runtime.yaml>] [--json]  Check a repo's own factory against the limits, without running it`,
-      `  ${COMMAND} secrets  <set|list|remove> <owner/name> [NAME] [--forge github|gitlab|azure-devops] [--dir <server-dir>] [--runtime <runtime.yaml>] [--json]  Give a repo's own factory a secret, or take it away. Reads the value from a prompt or a pipe`,
-      `  ${COMMAND} inspect  [dir] [--worker <name>] [--json]  Print resolved effective Factory IR`,
-      `  ${COMMAND} run      <prompt> [dir] [--worker <name>] [--start-stage <name>] [--runtime <runtime.yaml>] [--harness auto|claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox docker|local|azure-aca-sessions] [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--db <path>] [--artifacts <dir>] [--json]`,
-      `  ${COMMAND} agent    <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...  Launch & manage Cloud Agent Runs`,
-      `  ${COMMAND} benchmark <list|run> [suite] [dir] [--harness ...] [--sandbox ...] [--json]  Run Open Factory Benchmark Suites`,
-      `  ${COMMAND} task cancel <task-id> [--server <url>] [--token <key>] [--dir <dir>] [--json]  Stop a task and all its runs`,
-      `  ${COMMAND} task retry  <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]  Retry a failed or stopped task from where it ended`,
-      `  ${COMMAND} gate list [dir] [--runtime <runtime.yaml>] [--db <path>] [--json]     List open human gates`,
-      `  ${COMMAND} gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--no-resume] [--runtime <runtime.yaml>] [--harness ...] [--sandbox ...] [--dir <dir>] [--db <path>] [--artifacts <dir>] [--json]`,
-      `  ${COMMAND} runs     [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted tasks and stage runs`,
-      `  ${COMMAND} scores   [dir] [--task <id>] [--runtime <runtime.yaml>] [--db <path>] [--json]  Inspect persisted scorer evaluations`,
-      `  ${COMMAND} trigger  <automation> [dir] [--payload <json>] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--json]`,
-      `  ${COMMAND} runners  build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]`,
-      `  ${COMMAND} serve    [dir] [--factory <dir>] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]`,
-      `  ${COMMAND} admin-key [dir] [--runtime <runtime.yaml>] [--db <path>]  Show the admin key the server made on its first start`,
-      `  ${COMMAND} doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile`,
-      `  ${COMMAND} --version                               Print the version`,
-      `  ${COMMAND} --licenses                              Print the licenses of this command and what's inside it`,
-      "",
-      "When [dir] is omitted, commands check --factory/--dir, DEEPFACTORY_FACTORY_DIR, ./factory.yaml, then ./factory/factory.yaml.",
-      "Any command takes --env-file <file> to read variables from a file. A .env file isn't read by itself.",
-      "",
-    ].join("\n"),
-  );
-}
-
 function createHarnessAdapter(type: string): HarnessAdapter {
   const harnesses = createHarnessesFromConfig();
   const harness = harnesses[type];
@@ -439,6 +440,11 @@ function checkCommandExists(cmd: string, args: string[]): { ok: boolean; detail:
   } catch (err) {
     return { ok: false, detail: err instanceof Error ? err.message : String(err) };
   }
+}
+
+function asCliError(err: unknown, legacyCode = 1, kind: FailureKind = "unexpected"): CliError {
+  if (err instanceof CliError) return err;
+  return new CliError(err instanceof Error ? err.message : String(err), legacyCode, kind);
 }
 
 function readDotenvKeys(path: string): Set<string> {
@@ -534,10 +540,10 @@ const LOCAL_WORK_COMMANDS = new Set([...LOCAL_RECORD_COMMANDS, "run", "trigger",
 
 /** Reads --env-file, and refuses what the command would otherwise ignore. Returns an error to show, if any. */
 function prepareCommand(command: string, flags: Record<string, string | boolean>, io: CliIo): string | undefined {
-  for (const flag of ["server", "token", "remote", "env-file"]) {
+  for (const flag of ["server", "token", "remote", "env-file", "format", "jq", "exit-codes", "idempotency-key"]) {
     if (flags[flag] === true || flags[flag] === "") return `--${flag} needs a value.`;
   }
-  const usesServer = SERVER_COMMANDS.has(command) || WORK_COMMANDS.has(command);
+  const usesServer = SERVER_COMMANDS.has(command) || WORK_COMMANDS.has(command) || command === "api";
   if (command === "remote" && flags.token) {
     return "A key on the command line stays in your shell's history. Leave it out to be asked for it, or use --key-stdin.";
   }
@@ -565,16 +571,323 @@ function prepareCommand(command: string, flags: Record<string, string | boolean>
   return undefined;
 }
 
-export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<number> {
-  try {
-    return await runCommand(argv, io);
-  } catch (err) {
-    io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-    return err instanceof CliError ? err.exitCode : 1;
+const KNOWN_COMMANDS = [
+  "remote",
+  "send",
+  "follow",
+  "approve",
+  "revise",
+  "reply",
+  "stop",
+  "list",
+  "open",
+  "api",
+  "validate",
+  "inspect",
+  "doctor",
+  "secrets",
+  "run",
+  "agent",
+  "task",
+  "benchmark",
+  "gate",
+  "runs",
+  "scores",
+  "trigger",
+  "runners",
+  "serve",
+  "admin-key",
+  "help",
+] as const;
+
+const GLOBAL_FLAGS = [
+  "env-file",
+  "format",
+  "json",
+  "jq",
+  "exit-codes",
+  "help",
+  "h",
+  "yes",
+  "idempotency-key",
+  "factory",
+  "factory-dir",
+  "dir",
+  "if-not-exists",
+  "runtime",
+  "db",
+  "artifacts",
+  "secrets-file",
+  "harness",
+  "sandbox",
+] as const;
+
+const COMMAND_FLAGS: Record<string, readonly string[]> = {
+  remote: ["global", "local", "key-stdin", "allow-http", "forget-key", "json"],
+  validate: ["repo", "forge", "branch", "runtime", "json", "db", "artifacts", "secrets-file", "harness", "sandbox"],
+  inspect: ["worker", "runtime", "json"],
+  doctor: ["runtime"],
+  secrets: ["forge", "runtime", "json"],
+  run: ["worker", "start-stage", "runtime", "harness", "sandbox", "max-task-tokens", "max-task-cost-usd", "db", "artifacts", "secrets-file", "json"],
+  agent: [
+    "repo", "branch", "working-branch", "pr", "pr-ready", "title", "worker", "harness", "model",
+    "runner", "detach", "status", "limit", "scorer", "to", "by", "no-resume", "server", "token",
+    "remote", "db", "artifacts", "runtime", "cursor", "json", "sandbox",
+  ],
+  task: [
+    "max-task-tokens", "max-task-cost-usd", "no-resume", "server", "token", "remote",
+    "runtime", "db", "artifacts", "harness", "sandbox", "json",
+  ],
+  benchmark: ["harness", "sandbox", "runtime", "db", "artifacts", "json"],
+  gate: ["answer", "note", "by", "no-resume", "runtime", "harness", "sandbox", "db", "artifacts", "json"],
+  runs: ["task", "runtime", "db", "artifacts", "json"],
+  scores: ["task", "runtime", "db", "artifacts", "json"],
+  trigger: ["payload", "runtime", "harness", "sandbox", "db", "artifacts", "json"],
+  runners: ["registry", "push", "dry-run", "json"],
+  serve: ["host", "port", "web-dir", "runtime", "harness", "sandbox", "db", "artifacts", "secrets-file", "json"],
+  "admin-key": ["runtime", "db", "artifacts", "json"],
+  api: ["body", "query", "header", "remote", "server", "token", "idempotency-key", "format", "json", "jq", "exit-codes", "yes", "env-file"],
+};
+
+const PRESCAN_VALUE_FLAGS = new Set([
+  "format", "jq", "exit-codes", "token", "remote", "server", "body", "factory-dir", "dir", "factory", "env-file",
+]);
+
+function preScanFlags(argv: string[]): Record<string, string | boolean> {
+  const flags: Record<string, string | boolean> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (token === "--") break;
+    if (token === "--json") {
+      flags.json = true;
+      continue;
+    }
+    if (token === "--help" || token === "-h") {
+      flags.help = true;
+      continue;
+    }
+    if (!token.startsWith("--")) continue;
+    const eq = token.indexOf("=");
+    const name = eq === -1 ? token.slice(2) : token.slice(2, eq);
+    if (eq !== -1) {
+      flags[name] = token.slice(eq + 1);
+      continue;
+    }
+    if (PRESCAN_VALUE_FLAGS.has(name) && i + 1 < argv.length) {
+      flags[name] = argv[++i]!;
+      continue;
+    }
+    flags[name] = true;
+  }
+  return flags;
+}
+
+function looksLikeFactoryPath(value: string): boolean {
+  if (!value) return false;
+  if (value.startsWith(".") || value.startsWith("~") || value.includes("/") || value.includes("\\")) {
+    return true;
+  }
+  return existsSync(resolve(process.cwd(), value));
+}
+
+function validateKnownFlags(command: string, flags: Record<string, string | boolean>): void {
+  const allowed = new Set<string>([...GLOBAL_FLAGS, ...(COMMAND_FLAGS[command] ?? [])]);
+  for (const flag of Object.keys(flags)) {
+    if (allowed.has(flag)) continue;
+    const candidates = [...allowed].map((name) => `--${name}`);
+    throw new CliError(
+      `'${COMMAND} ${command}' has no --${flag}.${didYouMeanSuffix(`--${flag}`, candidates)}\nRun '${COMMAND} ${command} --help' for usage.`,
+      1,
+      "bad_input",
+    );
   }
 }
 
-async function runCommand(argv: string[], io: CliIo): Promise<number> {
+function prepareFactoryFlags(
+  io: CliIo,
+  command: string,
+  flags: Record<string, string | boolean>,
+): void {
+  const factoryDirRaw = flags["factory-dir"];
+  if (factoryDirRaw === true || factoryDirRaw === "") {
+    throw new CliError("--factory-dir needs a path value.", 1, "bad_input");
+  }
+  const dirRaw = flags.dir;
+  if (dirRaw === true || dirRaw === "") {
+    throw new CliError("--dir needs a path value.", 1, "bad_input");
+  }
+  if (
+    typeof factoryDirRaw === "string" &&
+    typeof dirRaw === "string" &&
+    factoryDirRaw.trim() !== dirRaw.trim()
+  ) {
+    throw new CliError(
+      "Use either --factory-dir or its alias --dir, not two different directories.",
+      1,
+      "bad_input",
+    );
+  }
+  const legacy = flags.factory;
+  if (legacy === undefined) return;
+  if (typeof legacy !== "string" || !legacy.trim()) {
+    throw new CliError(
+      "--factory needs a value. --factory <id|name> is reserved for Factory commands; use --factory-dir <path> (or --dir <path>) for a Factory definition directory.",
+      1,
+      "bad_input",
+    );
+  }
+  let isRuntimeCommand = !WORK_COMMANDS.has(command) && command !== "remote" && command !== "api";
+  if (SERVER_COMMANDS.has(command)) {
+    try {
+      isRuntimeCommand = !resolveServer(flags).serverUrl;
+    } catch {
+      isRuntimeCommand = false;
+    }
+  }
+  if (!isRuntimeCommand) {
+    throw new CliError(
+      "--factory is reserved for a Factory ID or name and isn't available on this command yet. Use --factory-dir <path> on local/runtime commands for a definition directory.",
+      1,
+      "bad_input",
+    );
+  }
+  if (!looksLikeFactoryPath(legacy)) {
+    throw new CliError(
+      `--factory is reserved for a Factory ID or name; '${legacy}' doesn't look like a directory or file path. Use --factory-dir <path> (or --dir <path>) for a Factory definition directory.`,
+      1,
+      "bad_input",
+    );
+  }
+  if (typeof factoryDirRaw === "string" || typeof dirRaw === "string") {
+    throw new CliError(
+      "Use either --factory-dir/--dir or the deprecated --factory <path>, not both.",
+      1,
+      "bad_input",
+    );
+  }
+  warnDeprecation(io, flags, {
+    deprecated: "--factory <path>",
+    replacement: "--factory-dir <path>",
+    removeIn: "next major",
+  });
+  flags["factory-dir"] = legacy;
+  delete flags.factory;
+}
+
+function applyJqOutput(text: string, compiled: CompiledJq): string {
+  let values: unknown[];
+  try {
+    values = [JSON.parse(text)];
+  } catch {
+    const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
+    values = [];
+    for (const line of lines) {
+      try {
+        values.push(JSON.parse(line));
+      } catch {
+        throw new CliError("The command's output isn't JSON, so --jq can't be applied.", 1, "bad_input");
+      }
+    }
+  }
+  const results: unknown[] = [];
+  for (const value of values) results.push(...compiled.run(value));
+  if (results.length === 0) return "";
+  return `${results.map((value) => JSON.stringify(value, null, 2)).join("\n")}\n`;
+}
+
+export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<number> {
+  const pre = preScanFlags(argv);
+  const helpRequested =
+    argv.length === 0 ||
+    argv[0] === "--help" ||
+    argv[0] === "-h" ||
+    argv[0] === "help" ||
+    pre.help === true;
+  const secrets = secretValuesFrom(pre);
+  const errorFlags: Record<string, string | boolean> =
+    pre.format === "text"
+      ? { format: "text" }
+      : pre.json === true || pre.format === "json" || typeof pre.jq === "string"
+        ? { format: "json", json: true }
+        : {};
+  let exitMode: ExitMode;
+  try {
+    exitMode = resolveExitModeLocal(pre["exit-codes"]);
+  } catch (err) {
+    writeCliError(io, errorFlags, err, { mode: "legacy", exitCode: 1, secrets });
+    return 1;
+  }
+  let compiledJq: CompiledJq | undefined;
+  if (typeof pre.jq !== "undefined" && !helpRequested) {
+    if (pre.jq === true || String(pre.jq).trim() === "") {
+      const err = new CliError("--jq needs a filter expression.", 1, "bad_input");
+      writeCliError(io, errorFlags, err, { mode: exitMode, exitCode: exitCodeFor(err.kind, 1, exitMode), secrets });
+      return exitCodeFor(err.kind, 1, exitMode);
+    }
+    try {
+      compiledJq = compileJq(String(pre.jq));
+    } catch (err) {
+      const cli =
+        err instanceof JqError
+          ? new CliError(`Invalid --jq expression: ${err.message}`, 1, "bad_input")
+          : err;
+      const mapped = cli instanceof CliError ? exitCodeFor(cli.kind, cli.exitCode, exitMode) : 1;
+      writeCliError(io, errorFlags, cli, { mode: exitMode, exitCode: mapped, secrets });
+      return mapped;
+    }
+  }
+  let buffered = "";
+  const commandIo: CliIo = compiledJq
+    ? {
+        ...io,
+        stdout: (text: string) => {
+          buffered += text;
+        },
+      }
+    : io;
+  try {
+    const code = await runCommand(argv, commandIo, exitMode);
+    if (compiledJq && buffered.length > 0) {
+      try {
+        io.stdout(applyJqOutput(buffered, compiledJq));
+      } catch (err) {
+        const mapped = err instanceof CliError ? exitCodeFor(err.kind, err.exitCode, exitMode) : 1;
+        writeCliError(io, errorFlags, err, { mode: exitMode, exitCode: mapped, secrets });
+        return mapped;
+      }
+    }
+    return code;
+  } catch (err) {
+    const mapped =
+      err instanceof CliError
+        ? exitCodeFor(err.kind, err.exitCode, exitMode)
+        : exitCodeFor("unexpected", 1, exitMode);
+    writeCliError(io, errorFlags, err, { mode: exitMode, exitCode: mapped, secrets });
+    return mapped;
+  }
+}
+
+function resolveExitModeLocal(flagValue: string | boolean | undefined): ExitMode {
+  // Imported lazily would create a cycle in some bundlers; keep the small wrapper here.
+  const parsed = typeof flagValue === "string" ? flagValue.trim().toLowerCase() : undefined;
+  if (flagValue !== undefined) {
+    if (typeof flagValue !== "string" || !parsed) {
+      throw new CliError("--exit-codes needs a value: legacy or agent.", 1, "bad_input");
+    }
+    if (parsed !== "legacy" && parsed !== "agent") {
+      throw new CliError("--exit-codes must be 'legacy' or 'agent'.", 1, "bad_input");
+    }
+    return parsed;
+  }
+  const env = process.env.DEEPFACTORY_EXIT_CODES?.trim().toLowerCase();
+  if (env && env !== "legacy" && env !== "agent") {
+    throw new CliError("DEEPFACTORY_EXIT_CODES must be 'legacy' or 'agent'.", 1, "bad_input");
+  }
+  return env === "agent" ? "agent" : "legacy";
+}
+
+async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promise<number> {
+  const exitFor = (kind: FailureKind, legacyCode: number) => exitCodeFor(kind, legacyCode, exitMode);
   const [command, ...rest] = argv;
   if (command === "--version") {
     io.stdout(`${COMMAND} ${packageJson.version}\n`);
@@ -584,30 +897,61 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     io.stdout(readLicenses());
     return 0;
   }
-  if (!command || command === "--help" || command === "-h" || command === "help") {
-    printHelp(io);
+  if (command === "help") {
+    const target = rest[0];
+    if (target && (KNOWN_COMMANDS as readonly string[]).includes(target)) {
+      printCommandHelp(io, target, ["help", ...rest.slice(1)]);
+    } else {
+      printGlobalHelp(io);
+    }
+    return 0;
+  }
+  if (!command || command === "--help" || command === "-h") {
+    printGlobalHelp(io);
     return 0;
   }
 
-  const { positional, flags } = parseFlags(rest);
+  const { positional, flags, repeated } = parseFlags(rest);
   if (flags.help || flags.h) {
-    printHelp(io);
+    printCommandHelp(io, command, positional);
     return 0;
+  }
+  normalizeOutputFlags(flags);
+  if (!(KNOWN_COMMANDS as readonly string[]).includes(command)) {
+    throw new CliError(
+      `Unknown command '${command}'.${didYouMeanSuffix(command, KNOWN_COMMANDS)}\nRun '${COMMAND} --help' for usage.`,
+      1,
+      "bad_input",
+    );
   }
 
   const problem = prepareCommand(command, flags, io);
   if (problem) {
-    io.stderr(`${problem}\n`);
-    return WORK_COMMANDS.has(command) ? 2 : 1;
+    throw new CliError(problem, WORK_COMMANDS.has(command) ? 2 : 1, "bad_input");
   }
+  if (!WORK_COMMANDS.has(command)) validateKnownFlags(command, flags);
+  prepareFactoryFlags(io, command, flags);
 
-  if (command === "remote") return runRemoteCommand(io, positional, flags);
-  if (WORK_COMMANDS.has(command)) return runWorkCommand(io, command, positional, flags);
+  if (command === "remote") {
+    const code = await runRemoteCommand(io, positional, flags);
+    return code === 0 ? 0 : exitCodeFor("bad_input", code, exitMode);
+  }
+  if (command === "api") return runApiCommand(io, positional, flags, repeated, exitMode);
+  if (WORK_COMMANDS.has(command)) return runWorkCommand(io, command, positional, flags, repeated, exitMode);
 
   // === agent <run|list|logs|diff|followup|cancel> ===
   if (command === "agent") {
     const subcommand = positional[0];
     const { serverUrl, serverHeaders } = resolveServer(flags);
+    const remoteTarget = () => ({
+      serverUrl: serverUrl!,
+      serverHeaders,
+      name: typeof flags.remote === "string" ? flags.remote : new URL(serverUrl!).host,
+      isRemote: typeof flags.remote === "string",
+    });
+    const remoteRequest = (path: string, options: RequestOptions = {}) =>
+      requestRemoteServer(remoteTarget(), path, { legacyExitCode: 1, ...options });
+    const exitFor = (kind: FailureKind, legacyCode: number) => exitCodeFor(kind, legacyCode, exitMode);
 
     const parseRepoFlag = (raw: string): RunRepoSpec => {
       const baseBranch = typeof flags.branch === "string" ? flags.branch : undefined;
@@ -649,10 +993,11 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "run") {
       const prompt = positional[1];
       if (!prompt) {
-        io.stderr(
-          `Usage: ${COMMAND} agent run "<prompt>" [dir] [--repo owner/name|url|path] [--branch main] [--pr] [--harness claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox local|docker] [--server <url>] [--detach] [--json]\n`,
+        throw new CliError(
+          `Usage: ${COMMAND} agent run "<prompt>" [dir] [--repo owner/name|url|path] [--branch main] [--pr] [--harness claude-code|codex|opencode|gemini-cli|pi|mock] [--sandbox local|docker] [--server <url>] [--detach] [--json]`,
+          1,
+          "bad_input",
         );
-        return 1;
       }
 
       const repoSpec = typeof flags.repo === "string" ? parseRepoFlag(flags.repo) : undefined;
@@ -668,31 +1013,39 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       };
 
       if (serverUrl) {
+        const { key: idempotencyKey } = idempotencyKeyForCreate(flags);
+        let response;
         try {
           const syncQuery = flags.detach ? "" : "?sync=true";
-          const res = await requestServer(`${serverUrl}/api/v1/runs${syncQuery}`, {
+          response = await remoteRequest(`/api/v1/runs${syncQuery}`, {
             method: "POST",
-            headers: serverHeaders(true),
-            body: JSON.stringify(payload),
+            body: payload,
+            idempotencyKey,
+            timeoutMs: flags.detach ? 30_000 : 10 * 60_000,
+            nextCommand: `${COMMAND} agent list`,
           });
-          const data = (await res.json()) as { run?: { id: string; status: string; title?: string; gitOutcome?: { prUrl?: string } }; error?: string };
-          if (!res.ok) {
-            io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
-            return 1;
-          }
-          if (flags.json) {
-            io.stdout(JSON.stringify(data, null, 2) + "\n");
-          } else if (data.run) {
-            io.stdout(`Run ${data.run.id} [${data.run.status}] — ${data.run.title ?? prompt}\n`);
-            if (data.run.gitOutcome?.prUrl) {
-              io.stdout(`  PR: ${data.run.gitOutcome.prUrl}\n`);
-            }
-          }
-          return data.run?.status === "failed" ? 1 : 0;
         } catch (err) {
-          io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-          return 1;
+          if (err instanceof CliError && (err.kind === "unavailable" || err.kind === "timeout")) {
+            const retryCommand = `${COMMAND} agent run ${JSON.stringify(prompt)} --idempotency-key ${idempotencyKey}`;
+            throw new CliError(
+              ambiguousFailureHint(err.message, {
+                checkCommand: `${COMMAND} agent list`,
+                retryCommand,
+                idempotencyKey,
+              }),
+              1,
+              err.kind,
+            );
+          }
+          throw asCliError(err, 1, "unexpected");
         }
+        const data = response.json as { run?: { id: string; status: string; title?: string; gitOutcome?: { prUrl?: string } } };
+        if (flags.json) writeJson(io, data);
+        else if (data.run) {
+          io.stdout(`Run ${data.run.id} [${data.run.status}] — ${data.run.title ?? prompt}\n`);
+          if (data.run.gitOutcome?.prUrl) io.stdout(`  PR: ${data.run.gitOutcome.prUrl}\n`);
+        }
+        return data.run?.status === "failed" ? exitFor("work_failed", 1) : 0;
       }
 
       const factoryDir = resolveCliFactoryDir(flags, positional[2]);
@@ -706,8 +1059,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           overrides: buildRuntimeOverrides(flags),
         });
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
 
       try {
@@ -753,17 +1105,17 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
             );
           }
         }
-        return finalRun.status === "failed" ? 1 : 0;
+        return finalRun.status === "failed" ? exitFor("work_failed", 1) : 0;
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       } finally {
         await rt.close();
       }
     }
 
     if (subcommand === "list") {
-      const limit = typeof flags.limit === "string" ? Number(flags.limit) : 25;
+      const cursorFlags = parseCursorFlags(flags, 25, 200);
+      const limit = cursorFlags.limit ?? 25;
       const statusFilter =
         typeof flags.status === "string"
           ? (flags.status.split(",").map((s) => s.trim()).filter(Boolean) as RunStatus[])
@@ -772,23 +1124,21 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       if (serverUrl) {
         const qs = new URLSearchParams({ standalone: "true", limit: String(limit) });
         if (statusFilter?.length) qs.set("status", statusFilter.join(","));
-        const res = await requestServer(`${serverUrl}/api/v1/runs?${qs.toString()}`, {
-          headers: serverHeaders(false),
-        });
-        const data = (await res.json()) as { runs?: Array<{ id: string; status: string; harnessType: string; title?: string; createdAt?: string }>; error?: string };
-        if (!res.ok) {
-          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
-          return 1;
-        }
-        if (flags.json) {
-          io.stdout(JSON.stringify(data.runs ?? [], null, 2) + "\n");
-        } else if (!data.runs?.length) {
-          io.stdout("No cloud agent runs found.\n");
-        } else {
-          for (const r of data.runs) {
+        if (cursorFlags.cursor) qs.set("cursor", cursorFlags.cursor);
+        const response = await remoteRequest(`/api/v1/runs?${qs.toString()}`);
+        const data = response.json as {
+          runs?: Array<{ id: string; status: string; harnessType: string; title?: string; createdAt?: string }>;
+          nextCursor?: string;
+        };
+        const runs = data.runs ?? [];
+        if (flags.json) writeJson(io, runs);
+        else if (!runs.length) io.stdout("No cloud agent runs found.\n");
+        else {
+          for (const r of runs) {
             io.stdout(`${r.id} [${r.status}] harness=${r.harnessType} — ${r.title ?? ""}\n`);
           }
         }
+        emitMoreResultsNotice(io, flags, data.nextCursor, `${COMMAND} agent list`);
         return 0;
       }
 
@@ -802,24 +1152,32 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           overrides: buildRuntimeOverrides(flags),
         });
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
       try {
-        const runs = await rt.stateStore.listRuns({
+        const decodedCursor = cursorFlags.cursor ? decodePageCursor(cursorFlags.cursor) : undefined;
+        if (cursorFlags.cursor && !decodedCursor) {
+          throw new CliError("--cursor isn't a valid pagination cursor.", 1, "bad_input");
+        }
+        const rows = await rt.stateStore.listRuns({
           standaloneOnly: true,
           ...(statusFilter ? { status: statusFilter } : {}),
-          limit,
+          ...(decodedCursor ? { cursor: decodedCursor } : {}),
+          limit: limit + 1,
         });
-        if (flags.json) {
-          io.stdout(JSON.stringify(runs, null, 2) + "\n");
-        } else if (runs.length === 0) {
-          io.stdout("No cloud agent runs found.\n");
-        } else {
+        const runs = rows.slice(0, limit);
+        const last = runs.at(-1);
+        const nextCursor = rows.length > limit && last
+          ? encodePageCursor({ id: last.id, updatedAt: last.updatedAt ?? last.startedAt })
+          : undefined;
+        if (flags.json) writeJson(io, runs);
+        else if (runs.length === 0) io.stdout("No cloud agent runs found.\n");
+        else {
           for (const r of runs) {
             io.stdout(`${r.id} [${r.status}] harness=${r.harnessType} — ${r.title ?? ""}\n`);
           }
         }
+        emitMoreResultsNotice(io, flags, nextCursor, `${COMMAND} agent list`);
         return 0;
       } finally {
         await rt.close();
@@ -829,25 +1187,15 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "logs") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr(`Usage: ${COMMAND} agent logs <run-id> [dir] [--server <url>] [--json]\n`);
-        return 1;
+        throw new CliError(`Usage: ${COMMAND} agent logs <run-id> [dir] [--server <url>] [--json]`, 1, "bad_input");
       }
       if (serverUrl) {
-        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/events`, {
-          headers: serverHeaders(false),
+        const response = await remoteRequest(`/api/v1/runs/${encodeURIComponent(runId)}/events`, {
+          nextCommand: `${COMMAND} agent list`,
         });
-        const data = (await res.json()) as { events?: Array<{ seq: number; event: NormalizedEvent }>; error?: string };
-        if (!res.ok) {
-          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
-          return 1;
-        }
-        if (flags.json) {
-          io.stdout(JSON.stringify(data.events ?? [], null, 2) + "\n");
-        } else {
-          for (const ev of data.events ?? []) {
-            io.stdout(`${formatNormalizedEvent(ev.event)}\n`);
-          }
-        }
+        const data = response.json as { events?: Array<{ seq: number; event: NormalizedEvent }> };
+        if (flags.json) writeJson(io, data.events ?? []);
+        else for (const ev of data.events ?? []) io.stdout(`${formatNormalizedEvent(ev.event)}\n`);
         return 0;
       }
 
@@ -861,14 +1209,14 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           overrides: buildRuntimeOverrides(flags),
         });
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
       try {
         const run = await rt.stateStore.getRun(runId);
         if (!run) {
-          io.stderr(`Run '${runId}' not found.\n`);
-          return 1;
+          throw new CliError(`Run '${runId}' not found.`, 1, "not_found", {
+            nextCommand: `${COMMAND} agent list`,
+          });
         }
         const events = await rt.stateStore.listEvents({ runId });
         if (flags.json) {
@@ -887,21 +1235,15 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "diff") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr(`Usage: ${COMMAND} agent diff <run-id> [dir] [--server <url>] [--json]\n`);
-        return 1;
+        throw new CliError(`Usage: ${COMMAND} agent diff <run-id> [dir] [--server <url>] [--json]`, 1, "bad_input");
       }
       if (serverUrl) {
-        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/diff`, {
-          headers: serverHeaders(false),
+        const response = await remoteRequest(`/api/v1/runs/${encodeURIComponent(runId)}/diff`, {
+          nextCommand: `${COMMAND} agent list`,
         });
-        const data = (await res.json()) as { unifiedDiff?: string; untrackedFiles?: string[]; error?: string };
-        if (!res.ok) {
-          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
-          return 1;
-        }
-        if (flags.json) {
-          io.stdout(JSON.stringify(data, null, 2) + "\n");
-        } else {
+        const data = response.json as { unifiedDiff?: string; untrackedFiles?: string[] };
+        if (flags.json) writeJson(io, data);
+        else {
           io.stdout(data.unifiedDiff || "(no tracked diff)\n");
           if (data.untrackedFiles?.length) {
             io.stdout(`\nUntracked files:\n${data.untrackedFiles.map((f) => `  + ${f}`).join("\n")}\n`);
@@ -920,8 +1262,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           overrides: buildRuntimeOverrides(flags),
         });
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
       try {
         const engine = new CloudAgentRunEngine({
@@ -937,8 +1278,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         });
         const diff = await engine.getRunDiff(runId);
         if (!diff) {
-          io.stderr(`No workspace diff snapshot available for run '${runId}'.\n`);
-          return 1;
+          throw new CliError(`No workspace diff snapshot available for run '${runId}'.`, 1, "not_found");
         }
         if (flags.json) {
           io.stdout(JSON.stringify(diff, null, 2) + "\n");
@@ -958,28 +1298,39 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       const runId = positional[1];
       const content = positional[2];
       if (!runId || !content) {
-        io.stderr(`Usage: ${COMMAND} agent followup <run-id> "<message>" [dir] [--server <url>] [--detach] [--json]\n`);
-        return 1;
+        throw new CliError(`Usage: ${COMMAND} agent followup <run-id> "<message>" [dir] [--server <url>] [--detach] [--json]`, 1, "bad_input");
       }
 
       if (serverUrl) {
-        const syncQuery = flags.detach ? "" : "?sync=true";
-        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/followups${syncQuery}`, {
-          method: "POST",
-          headers: serverHeaders(true),
-          body: JSON.stringify({ content, author: typeof flags.by === "string" ? flags.by : undefined }),
-        });
-        const data = (await res.json()) as { run?: { id: string; status: string }; error?: string };
-        if (!res.ok) {
-          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
-          return 1;
+        const { key: idempotencyKey } = idempotencyKeyForCreate(flags);
+        let response;
+        try {
+          const syncQuery = flags.detach ? "" : "?sync=true";
+          response = await remoteRequest(`/api/v1/runs/${encodeURIComponent(runId)}/followups${syncQuery}`, {
+            method: "POST",
+            body: { content, author: typeof flags.by === "string" ? flags.by : undefined },
+            idempotencyKey,
+            timeoutMs: flags.detach ? 30_000 : 10 * 60_000,
+            nextCommand: `${COMMAND} agent logs ${runId}`,
+          });
+        } catch (err) {
+          if (err instanceof CliError && (err.kind === "unavailable" || err.kind === "timeout")) {
+            throw new CliError(
+              ambiguousFailureHint(err.message, {
+                checkCommand: `${COMMAND} agent logs ${runId}`,
+                retryCommand: `${COMMAND} agent followup ${runId} ${JSON.stringify(content)}`,
+                idempotencyKey,
+              }),
+              1,
+              err.kind,
+            );
+          }
+          throw asCliError(err, 1, "unexpected");
         }
-        if (flags.json) {
-          io.stdout(JSON.stringify(data, null, 2) + "\n");
-        } else {
-          io.stdout(`Follow-up submitted to ${runId} (status=${data.run?.status ?? "queued"})\n`);
-        }
-        return data.run?.status === "failed" ? 1 : 0;
+        const data = response.json as { run?: { id: string; status: string } };
+        if (flags.json) writeJson(io, data);
+        else io.stdout(`Follow-up submitted to ${runId} (status=${data.run?.status ?? "queued"})\n`);
+        return data.run?.status === "failed" ? exitFor("work_failed", 1) : 0;
       }
 
       const factoryDir = resolveCliFactoryDir(flags, positional[3]);
@@ -993,8 +1344,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           overrides: buildRuntimeOverrides(flags),
         });
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
       try {
         const engine = new CloudAgentRunEngine({
@@ -1030,10 +1380,9 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         } else {
           io.stdout(`\nRun ${finalRun.id} finished follow-up with status=${finalRun.status}\n`);
         }
-        return finalRun.status === "failed" ? 1 : 0;
+        return finalRun.status === "failed" ? exitFor("work_failed", 1) : 0;
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       } finally {
         await rt.close();
       }
@@ -1042,20 +1391,17 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "cancel") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr(`Usage: ${COMMAND} agent cancel <run-id> [dir] [--server <url>] [--json]\n`);
-        return 1;
+        throw new CliError(`Usage: ${COMMAND} agent cancel <run-id> [dir] [--server <url>] [--json]`, 1, "bad_input");
       }
       if (serverUrl) {
-        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
+        const idempotencyKey = providedIdempotencyKey(flags);
+        const response = await remoteRequest(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
           method: "POST",
-          headers: serverHeaders(false),
+          nextCommand: `${COMMAND} agent list`,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
         });
-        const data = (await res.json()) as { run?: { id: string; status: string }; error?: string };
-        if (!res.ok) {
-          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
-          return 1;
-        }
-        if (flags.json) io.stdout(JSON.stringify(data, null, 2) + "\n");
+        const data = response.json as { run?: { id: string; status: string } };
+        if (flags.json) writeJson(io, data);
         else io.stdout(`Run ${runId} cancellation recorded (status=${data.run?.status ?? "cancelled"})\n`);
         return 0;
       }
@@ -1070,8 +1416,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           overrides: buildRuntimeOverrides(flags),
         });
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
       try {
         const engine = new CloudAgentRunEngine({
@@ -1086,12 +1431,11 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           codeForges: rt.codeForges,
         });
         const run = await engine.cancelRun(runId);
-        if (flags.json) io.stdout(JSON.stringify({ run }, null, 2) + "\n");
+        if (flags.json) writeJson(io, { run });
         else io.stdout(`Run ${run.id} status=${run.status}\n`);
         return 0;
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       } finally {
         await rt.close();
       }
@@ -1100,38 +1444,27 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "score") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr(`Usage: ${COMMAND} agent score <run-id> [dir] [--scorer <slug>] [--server <url>] [--json]\n`);
-        return 1;
+        throw new CliError(`Usage: ${COMMAND} agent score <run-id> [dir] [--scorer <slug>] [--server <url>] [--json]`, 1, "bad_input");
       }
       const scorerSlug = typeof flags.scorer === "string" ? flags.scorer : undefined;
       if (serverUrl) {
-        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/score`, {
+        const idempotencyKey = providedIdempotencyKey(flags);
+        const response = await remoteRequest(`/api/v1/runs/${encodeURIComponent(runId)}/score`, {
           method: "POST",
-          headers: serverHeaders(true),
-          body: JSON.stringify(scorerSlug ? { scorerSlug } : {}),
+          body: scorerSlug ? { scorerSlug } : {},
+          nextCommand: `${COMMAND} agent list`,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
         });
-        const data = (await res.json()) as {
-          scores?: ScoreLine[];
-          missingScores?: MissingScoreRecord[];
-          error?: string;
-        };
-        if (!res.ok) {
-          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
-          return 1;
-        }
-        if (flags.json) {
-          io.stdout(JSON.stringify(data, null, 2) + "\n");
-        } else {
-          io.stdout(formatRunScores(data.scores, data.missingScores));
-        }
+        const data = response.json as { scores?: ScoreLine[]; missingScores?: MissingScoreRecord[] };
+        if (flags.json) writeJson(io, data);
+        else io.stdout(formatRunScores(data.scores, data.missingScores));
         return 0;
       }
 
       const factoryDir = resolveCliFactoryDir(flags, positional[2]);
       const compiled = compileFactory(factoryDir);
       if (!compiled.ok) {
-        io.stderr(`Cannot score run without a valid factory at ${factoryDir}.\n`);
-        return 1;
+        throw new CliError(`Cannot score run without a valid factory at ${factoryDir}.`, 1, "bad_input");
       }
       let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
@@ -1142,24 +1475,18 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           overrides: buildRuntimeOverrides(flags),
         });
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
       try {
         const { scores, missingScores } = await rt.scorerEngine.scoreRun(compiled.factory, runId, {
           ...(scorerSlug ? { scorerSlug } : {}),
         });
-        if (flags.json) {
-          io.stdout(JSON.stringify({ scores, missingScores }, null, 2) + "\n");
-        } else if (scores.length + missingScores.length === 0) {
-          io.stdout("No scorers configured in factory.\n");
-        } else {
-          io.stdout(formatRunScores(scores, missingScores));
-        }
+        if (flags.json) writeJson(io, { scores, missingScores });
+        else if (scores.length + missingScores.length === 0) io.stdout("No scorers configured in factory.\n");
+        else io.stdout(formatRunScores(scores, missingScores));
         return 0;
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       } finally {
         await rt.close();
       }
@@ -1169,10 +1496,11 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       const parentRunId = positional[1];
       const prompt = positional[2];
       if (!parentRunId || !prompt) {
-        io.stderr(
-          `Usage: ${COMMAND} agent spawn <parent-run-id> "<prompt>" [dir] [--worker <name>] [--harness <h>] [--detach] [--server <url>] [--json]\n`,
+        throw new CliError(
+          `Usage: ${COMMAND} agent spawn <parent-run-id> "<prompt>" [dir] [--worker <name>] [--harness <h>] [--detach] [--server <url>] [--json]`,
+          1,
+          "bad_input",
         );
-        return 1;
       }
       const payload = {
         prompt,
@@ -1182,23 +1510,38 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         ...(typeof flags.model === "string" ? { model: flags.model } : {}),
       };
       if (serverUrl) {
-        const syncQuery = flags.detach ? "" : "?sync=true";
-        const res = await requestServer(
-          `${serverUrl}/api/v1/runs/${encodeURIComponent(parentRunId)}/children${syncQuery}`,
-          {
-            method: "POST",
-            headers: serverHeaders(true),
-            body: JSON.stringify(payload),
-          },
-        );
-        const data = (await res.json()) as { run?: { id: string; status: string }; error?: string };
-        if (!res.ok) {
-          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
-          return 1;
+        const { key: idempotencyKey } = idempotencyKeyForCreate(flags);
+        let response;
+        try {
+          const syncQuery = flags.detach ? "" : "?sync=true";
+          response = await remoteRequest(
+            `/api/v1/runs/${encodeURIComponent(parentRunId)}/children${syncQuery}`,
+            {
+              method: "POST",
+              body: payload,
+              idempotencyKey,
+              timeoutMs: flags.detach ? 30_000 : 10 * 60_000,
+              nextCommand: `${COMMAND} agent logs ${parentRunId}`,
+            },
+          );
+        } catch (err) {
+          if (err instanceof CliError && (err.kind === "unavailable" || err.kind === "timeout")) {
+            throw new CliError(
+              ambiguousFailureHint(err.message, {
+                checkCommand: `${COMMAND} agent logs ${parentRunId}`,
+                retryCommand: `${COMMAND} agent spawn ${parentRunId} ${JSON.stringify(prompt)}`,
+                idempotencyKey,
+              }),
+              1,
+              err.kind,
+            );
+          }
+          throw asCliError(err, 1, "unexpected");
         }
-        if (flags.json) io.stdout(JSON.stringify(data, null, 2) + "\n");
+        const data = response.json as { run?: { id: string; status: string } };
+        if (flags.json) writeJson(io, data);
         else io.stdout(`Spawned child run ${data.run?.id} [${data.run?.status}] from ${parentRunId}\n`);
-        return data.run?.status === "failed" ? 1 : 0;
+        return data.run?.status === "failed" ? exitFor("work_failed", 1) : 0;
       }
 
       const factoryDir = resolveCliFactoryDir(flags, positional[3]);
@@ -1212,8 +1555,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           overrides: buildRuntimeOverrides(flags),
         });
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
       try {
         const engine = new CloudAgentRunEngine({
@@ -1239,10 +1581,9 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         const finalRun = await engine.executeRun(spawned.run.id);
         if (flags.json) io.stdout(JSON.stringify({ run: finalRun, mailbox: spawned.mailbox }, null, 2) + "\n");
         else io.stdout(`Child run ${finalRun.id} finished with status=${finalRun.status}\n`);
-        return finalRun.status === "failed" ? 1 : 0;
+        return finalRun.status === "failed" ? exitFor("work_failed", 1) : 0;
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       } finally {
         await rt.close();
       }
@@ -1251,8 +1592,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "mailbox") {
       const runId = positional[1];
       if (!runId) {
-        io.stderr(`Usage: ${COMMAND} agent mailbox <run-id> [dir] [--to <target-run-id> "<message>"] [--server <url>] [--json]\n`);
-        return 1;
+        throw new CliError(`Usage: ${COMMAND} agent mailbox <run-id> [dir] [--to <target-run-id> "<message>"] [--server <url>] [--json]`, 1, "bad_input");
       }
       const toRunId = typeof flags.to === "string" ? flags.to : undefined;
       const bodyText = toRunId ? positional[2] : undefined;
@@ -1260,44 +1600,29 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       if (serverUrl) {
         if (toRunId) {
           if (!bodyText) {
-            io.stderr("Provide a message body when using --to <target-run-id>.\n");
-            return 1;
+            throw new CliError("Provide a message body when using --to <target-run-id>.", 1, "bad_input");
           }
-          const res = await requestServer(
-            `${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/mailbox`,
-            {
-              method: "POST",
-              headers: serverHeaders(true),
-              body: JSON.stringify({ toRunId, body: bodyText, kind: "message" }),
-            },
-          );
-          const data = (await res.json()) as { message?: { id: string }; error?: string };
-          if (!res.ok) {
-            io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
-            return 1;
-          }
-          if (flags.json) io.stdout(JSON.stringify(data, null, 2) + "\n");
+          const idempotencyKey = providedIdempotencyKey(flags);
+          const response = await remoteRequest(`/api/v1/runs/${encodeURIComponent(runId)}/mailbox`, {
+            method: "POST",
+            body: { toRunId, body: bodyText, kind: "message" },
+            nextCommand: `${COMMAND} agent list`,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+          const data = response.json as { message?: { id: string } };
+          if (flags.json) writeJson(io, data);
           else io.stdout(`Sent mailbox message ${data.message?.id ?? ""}: ${runId} -> ${toRunId}\n`);
           return 0;
         }
-        const res = await requestServer(`${serverUrl}/api/v1/runs/${encodeURIComponent(runId)}/mailbox`, {
-          headers: serverHeaders(false),
+        const response = await remoteRequest(`/api/v1/runs/${encodeURIComponent(runId)}/mailbox`, {
+          nextCommand: `${COMMAND} agent list`,
         });
-        const data = (await res.json()) as {
+        const data = response.json as {
           messages?: Array<{ kind: string; fromRunId: string; toRunId: string; body: string }>;
-          error?: string;
         };
-        if (!res.ok) {
-          io.stderr(`${data.error ?? `HTTP ${res.status}`}\n`);
-          return 1;
-        }
-        if (flags.json) io.stdout(JSON.stringify(data, null, 2) + "\n");
+        if (flags.json) writeJson(io, data);
         else if (!data.messages?.length) io.stdout("No mailbox messages.\n");
-        else {
-          for (const m of data.messages) {
-            io.stdout(`[${m.kind}] ${m.fromRunId} -> ${m.toRunId}: ${m.body}\n`);
-          }
-        }
+        else for (const m of data.messages) io.stdout(`[${m.kind}] ${m.fromRunId} -> ${m.toRunId}: ${m.body}\n`);
         return 0;
       }
 
@@ -1311,14 +1636,12 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           overrides: buildRuntimeOverrides(flags),
         });
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
       try {
         if (toRunId) {
           if (!bodyText) {
-            io.stderr("Provide a message body when using --to <target-run-id>.\n");
-            return 1;
+            throw new CliError("Provide a message body when using --to <target-run-id>.", 1, "bad_input");
           }
           const msg = await rt.stateStore.postMailboxMessage({
             fromRunId: runId,
@@ -1345,8 +1668,11 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       }
     }
 
-    io.stderr(`Usage: ${COMMAND} agent <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...\n`);
-    return 1;
+    throw new CliError(
+      `Usage: ${COMMAND} agent <run|list|logs|diff|followup|cancel|score|spawn|mailbox> ...`,
+      1,
+      "bad_input",
+    );
   }
 
   // === benchmark <list|run> ===
@@ -1356,8 +1682,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       const factoryDir = resolveCliFactoryDir(flags, positional[1]);
       const compiled = compileFactory(factoryDir);
       if (!compiled.ok) {
-        io.stderr(`Cannot list benchmarks for invalid factory at ${factoryDir}.\n`);
-        return 1;
+        throw new CliError(`Cannot list benchmarks for invalid factory at ${factoryDir}.`, 1, "bad_input");
       }
       const suites = Object.values(compiled.factory.benchmarks);
       if (flags.json) {
@@ -1377,14 +1702,12 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (subcommand === "run") {
       const suiteSlug = positional[1];
       if (!suiteSlug) {
-        io.stderr(`Usage: ${COMMAND} benchmark run <suite-slug> [dir] [--harness mock|...] [--sandbox local|docker] [--json]\n`);
-        return 1;
+        throw new CliError(`Usage: ${COMMAND} benchmark run <suite-slug> [dir] [--harness mock|...] [--sandbox local|docker] [--json]`, 1, "bad_input");
       }
       const factoryDir = resolveCliFactoryDir(flags, positional[2]);
       const compiled = compileFactory(factoryDir);
       if (!compiled.ok) {
-        io.stderr(`Cannot run benchmarks for invalid factory at ${factoryDir}.\n`);
-        return 1;
+        throw new CliError(`Cannot run benchmarks for invalid factory at ${factoryDir}.`, 1, "bad_input");
       }
       let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
       try {
@@ -1395,8 +1718,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           overrides: buildRuntimeOverrides(flags),
         });
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
       try {
         const runEngine = new CloudAgentRunEngine({
@@ -1441,33 +1763,30 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         }
         return 0;
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       } finally {
         await rt.close();
       }
     }
 
-    io.stderr(`Usage: ${COMMAND} benchmark <list|run> ...\n`);
-    return 1;
+    throw new CliError(`Usage: ${COMMAND} benchmark <list|run> ...`, 1, "bad_input");
   }
 
   // === run (Blueprint durable mode by default; single-worker mode when --worker is specified) ===
   if (command === "run") {
     const prompt = positional[0];
     if (!prompt) {
-      io.stderr(`Missing required <prompt> argument. Example: ${COMMAND} run "Fix bug" examples/sample-factory\n`);
-      return 1;
+      throw new CliError(`Missing required <prompt> argument. Example: ${COMMAND} run "Fix bug" examples/sample-factory`, 1, "bad_input");
     }
 
     const factoryDir = resolveCliFactoryDir(flags, positional[1]);
     const compiled = compileFactory(factoryDir);
     if (!compiled.ok) {
-      io.stderr(`Cannot run invalid factory at ${factoryDir}:\n`);
-      for (const d of compiled.diagnostics) {
-        io.stderr(`${formatDiagnostic(d)}\n`);
-      }
-      return 1;
+      throw new CliError(
+        [`Cannot run invalid factory at ${factoryDir}:`, ...compiled.diagnostics.map(formatDiagnostic)].join("\n"),
+        1,
+        "bad_input",
+      );
     }
 
     const { factory } = compiled;
@@ -1478,10 +1797,11 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     if (typeof flags.worker === "string") {
       const worker = factory.workers[flags.worker];
       if (!worker) {
-        io.stderr(
-          `Unknown worker '${flags.worker}'. Available: ${Object.keys(factory.workers).join(", ")}\n`,
+        throw new CliError(
+          `Unknown worker '${flags.worker}'. Available: ${Object.keys(factory.workers).join(", ")}`,
+          1,
+          "bad_input",
         );
-        return 1;
       }
 
       const harnessType =
@@ -1497,8 +1817,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         harness = createHarnessAdapter(harnessType);
         sandbox = createSandboxProvider(sandboxKind);
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
 
       const runnerSpec: ResolvedRunner =
@@ -1534,8 +1853,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
             purpose: "worker",
           });
         } catch (err) {
-          io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-          return 1;
+          throw asCliError(err, 1, "unexpected");
         }
       }
 
@@ -1636,7 +1954,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
 
         if (lineBuf.trim()) printLine(lineBuf);
 
-        return exitCode || (agentFailed ? 1 : 0);
+        return exitCode || agentFailed ? exitFor("work_failed", 1) : 0;
       } finally {
         await sandbox.release(handle);
         await models?.close();
@@ -1653,8 +1971,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         overrides: buildRuntimeOverrides(flags),
       });
     } catch (err) {
-      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
+      throw asCliError(err, 1, "unexpected");
     }
 
     const streamedEvents: NormalizedEvent[] = [];
@@ -1695,10 +2012,9 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         io.stdout(formatOutcome(outcome));
       }
 
-      return outcome.task.status === "failed" ? 1 : 0;
+      return outcome.task.status === "failed" ? exitFor("work_failed", 1) : 0;
     } catch (err) {
-      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
+      throw asCliError(err, 1, "unexpected");
     } finally {
       await rt.close();
     }
@@ -1708,10 +2024,11 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   if (command === "task") {
     const [subcommand, blueprintRunId] = positional;
     if ((subcommand !== "cancel" && subcommand !== "retry") || !blueprintRunId) {
-      io.stderr(
-        `Usage: ${COMMAND} task <cancel|retry> <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]\n`,
+      throw new CliError(
+        `Usage: ${COMMAND} task <cancel|retry> <task-id> [--max-task-tokens <n>] [--max-task-cost-usd <n>] [--no-resume] [--server <url>] [--token <key>] [--dir <dir>] [--json]`,
+        1,
+        "bad_input",
       );
-      return 1;
     }
 
     const { serverUrl, serverHeaders } = resolveServer(flags);
@@ -1719,14 +2036,27 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     try {
       const budget = parseBudgetFlags(flags);
       if (serverUrl) {
-        const res = await requestServer(`${serverUrl}/api/tasks/${encodeURIComponent(blueprintRunId)}/${subcommand}`, {
-          method: "POST",
-          headers: serverHeaders(true),
-          body: JSON.stringify(subcommand === "retry" && budget ? { budget } : {}),
-        });
-        const data = (await res.json()) as { task?: BlueprintRunRecord; error?: string };
-        if (!data.task) throw new Error(data.error ?? `HTTP ${res.status}`);
-        io.stdout(flags.json ? `${JSON.stringify(data, null, 2)}\n` : `Task ${blueprintRunId} status=${data.task.status}\n`);
+        const idempotencyKey = typeof flags["idempotency-key"] === "string" ? flags["idempotency-key"].trim() : undefined;
+        const response = await requestRemoteServer(
+          {
+            serverUrl,
+            serverHeaders,
+            name: typeof flags.remote === "string" ? flags.remote : new URL(serverUrl).host,
+            isRemote: typeof flags.remote === "string",
+          },
+          `/api/tasks/${encodeURIComponent(blueprintRunId)}/${subcommand}`,
+          {
+            method: "POST",
+            body: subcommand === "retry" && budget ? { budget } : {},
+            legacyExitCode: 1,
+            nextCommand: `${COMMAND} runs`,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          },
+        );
+        const data = response.json as { task?: BlueprintRunRecord };
+        if (!data.task) throw new CliError(`The server didn't return the task after ${subcommand}.`, 1, "unavailable");
+        if (flags.json) writeJson(io, data);
+        else io.stdout(`Task ${blueprintRunId} status=${data.task.status}\n`);
         return 0;
       }
 
@@ -1747,11 +2077,11 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         subcommand === "cancel" || flags["no-resume"]
           ? { task, openGates: [], scores: [], missingScores: [] }
           : await orchestrator.runUntilBlocked(blueprintRunId);
-      io.stdout(flags.json ? `${JSON.stringify(outcome, null, 2)}\n` : formatOutcome(outcome));
-      return outcome.task.status === "failed" ? 1 : 0;
+      if (flags.json) writeJson(io, outcome);
+      else io.stdout(formatOutcome(outcome));
+      return outcome.task.status === "failed" ? exitFor("work_failed", 1) : 0;
     } catch (err) {
-      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
+      throw asCliError(err, 1, "unexpected");
     } finally {
       await rt?.close();
     }
@@ -1772,8 +2102,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           overrides: buildRuntimeOverrides(flags),
         });
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
       try {
         const gates = await rt.stateStore.listOpenGates();
@@ -1798,10 +2127,11 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       const gateId = positional[1];
       const answer = typeof flags.answer === "string" ? flags.answer : undefined;
       if (!gateId || !answer) {
-        io.stderr(
-          `Usage: ${COMMAND} gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--dir <dir>]\n`,
+        throw new CliError(
+          `Usage: ${COMMAND} gate respond <gate-id> --answer <val> [--note <text>] [--by <user>] [--dir <dir>]`,
+          1,
+          "bad_input",
         );
-        return 1;
       }
 
       const dirArg = resolveCliFactoryDir(flags, positional[2]);
@@ -1814,8 +2144,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           overrides: buildRuntimeOverrides(flags),
         });
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       }
 
       try {
@@ -1853,17 +2182,15 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         } else {
           io.stdout(formatOutcome(outcome));
         }
-        return outcome.task.status === "failed" ? 1 : 0;
+        return outcome.task.status === "failed" ? exitFor("work_failed", 1) : 0;
       } catch (err) {
-        io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-        return 1;
+        throw asCliError(err, 1, "unexpected");
       } finally {
         await rt.close();
       }
     }
 
-    io.stderr(`Usage: ${COMMAND} gate <list|respond> ...\n`);
-    return 1;
+    throw new CliError(`Usage: ${COMMAND} gate <list|respond> ...`, 1, "bad_input");
   }
 
   // === runs ===
@@ -1877,18 +2204,20 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         overrides: buildRuntimeOverrides(flags),
       });
     } catch (err) {
-      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
+      throw asCliError(err, 1, "unexpected");
     }
     try {
       if (resolveControlPlaneAuthConfig(rt.profile.auth).apiKeys.length > 0) {
-        io.stderr("The server uses the keys you set, not one it made.\n");
-        return 1;
+        throw new CliError("The server uses the keys you set, not one it made.", 1, "bad_input");
       }
       const key = await readAdminKey(rt.stateStore);
       if (!key) {
-        io.stderr("The server hasn't made an admin key. Set DEEPFACTORY_AUTH_ENABLED=true and restart it to get one.\n");
-        return 1;
+        throw new CliError(
+          "The server hasn't made an admin key. Set DEEPFACTORY_AUTH_ENABLED=true and restart it to get one.",
+          1,
+          "not_found",
+          { nextCommand: `set DEEPFACTORY_AUTH_ENABLED=true and restart the server, then run ${COMMAND} admin-key` },
+        );
       }
       io.stdout(`${key}\n`);
       return 0;
@@ -1908,15 +2237,15 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         overrides: buildRuntimeOverrides(flags),
       });
     } catch (err) {
-      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
+      throw asCliError(err, 1, "unexpected");
     }
     try {
       if (typeof flags.task === "string") {
         const task = await rt.stateStore.getBlueprintRun(flags.task);
         if (!task) {
-          io.stderr(`Task '${flags.task}' not found.\n`);
-          return 1;
+          throw new CliError(`Task '${flags.task}' not found.`, 1, "not_found", {
+            nextCommand: `${COMMAND} runs`,
+          });
         }
         const runs = await rt.stateStore.listRunsForBlueprintRun(task.id);
         if (flags.json) {
@@ -1957,16 +2286,17 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   if (command === "runners") {
     const sub = positional[0];
     if (sub !== "build") {
-      io.stderr(`Usage: ${COMMAND} runners build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]\n`);
-      return 1;
+      throw new CliError(`Usage: ${COMMAND} runners build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]`, 1, "bad_input");
     }
 
     const factoryDir = resolveCliFactoryDir(flags, positional[1]);
     const compiled = compileFactory(factoryDir);
     if (!compiled.ok) {
-      io.stderr(`Cannot build runners for invalid factory at ${factoryDir}:\n`);
-      for (const d of compiled.diagnostics) io.stderr(`${formatDiagnostic(d)}\n`);
-      return 1;
+      throw new CliError(
+        [`Cannot build runners for invalid factory at ${factoryDir}:`, ...compiled.diagnostics.map(formatDiagnostic)].join("\n"),
+        1,
+        "bad_input",
+      );
     }
 
     const registry =
@@ -2016,8 +2346,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
             (name) => Bun.spawnSync(["docker", "image", "inspect", name]).exitCode === 0,
           );
           if (!built) {
-            io.stderr(`${MISSING_DEFAULT_IMAGE}\n`);
-            return 1;
+            throw new CliError(MISSING_DEFAULT_IMAGE, 1, "bad_input");
           }
           dockerfile = dockerfile.replace(`FROM ${plan.baseImage}`, `FROM ${built}`);
         }
@@ -2027,10 +2356,11 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           stderr: "pipe",
         });
         if (buildProc.exitCode !== 0) {
-          io.stderr(
-            `docker build failed for runner '${plan.name}': ${new TextDecoder().decode(buildProc.stderr)}\n`,
+          throw new CliError(
+            `docker build failed for runner '${plan.name}': ${new TextDecoder().decode(buildProc.stderr)}`,
+            1,
+            "unexpected",
           );
-          return 1;
         }
         if (shouldPush) {
           const pushProc = Bun.spawnSync(["docker", "push", plan.tag], {
@@ -2038,10 +2368,11 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
             stderr: "pipe",
           });
           if (pushProc.exitCode !== 0) {
-            io.stderr(
-              `docker push failed for '${plan.tag}': ${new TextDecoder().decode(pushProc.stderr)}\n`,
+            throw new CliError(
+              `docker push failed for '${plan.tag}': ${new TextDecoder().decode(pushProc.stderr)}`,
+              1,
+              "unexpected",
             );
-            return 1;
           }
         }
       }
@@ -2067,15 +2398,16 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   if (command === "trigger") {
     const automationName = positional[0];
     if (!automationName) {
-      io.stderr(`Usage: ${COMMAND} trigger <automation-name> [dir] [--payload <json>]\n`);
-      return 1;
+      throw new CliError(`Usage: ${COMMAND} trigger <automation-name> [dir] [--payload <json>]`, 1, "bad_input");
     }
     const factoryDir = resolveCliFactoryDir(flags, positional[1]);
     const compiled = compileFactory(factoryDir);
     if (!compiled.ok) {
-      io.stderr(`Cannot trigger invalid factory at ${factoryDir}:\n`);
-      for (const d of compiled.diagnostics) io.stderr(`${formatDiagnostic(d)}\n`);
-      return 1;
+      throw new CliError(
+        [`Cannot trigger invalid factory at ${factoryDir}:`, ...compiled.diagnostics.map(formatDiagnostic)].join("\n"),
+        1,
+        "bad_input",
+      );
     }
 
     let payload: Record<string, unknown> = {};
@@ -2083,8 +2415,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       try {
         payload = JSON.parse(flags.payload) as Record<string, unknown>;
       } catch {
-        io.stderr("Invalid JSON passed to --payload.\n");
-        return 1;
+        throw new CliError("Invalid JSON passed to --payload.", 1, "bad_input");
       }
     }
 
@@ -2097,8 +2428,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         overrides: buildRuntimeOverrides(flags),
       });
     } catch (err) {
-      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
+      throw asCliError(err, 1, "unexpected");
     }
 
     try {
@@ -2123,10 +2453,9 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         );
       }
       const status = result.run?.status ?? result.task?.status;
-      return status === "failed" ? 1 : 0;
+      return status === "failed" ? exitFor("work_failed", 1) : 0;
     } catch (err) {
-      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
+      throw asCliError(err, 1, "unexpected");
     } finally {
       await rt.close();
     }
@@ -2137,11 +2466,11 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     const factoryDir = resolveCliFactoryDir(flags, positional[0]);
     const compiled = compileFactory(factoryDir);
     if (!compiled.ok) {
-      io.stderr(`Cannot serve invalid factory at ${factoryDir}:\n`);
-      for (const d of compiled.diagnostics) {
-        io.stderr(`${formatDiagnostic(d)}\n`);
-      }
-      return 1;
+      throw new CliError(
+        [`Cannot serve invalid factory at ${factoryDir}:`, ...compiled.diagnostics.map(formatDiagnostic)].join("\n"),
+        1,
+        "bad_input",
+      );
     }
 
     const isWebAppInFile = Bun.isStandaloneExecutable && typeof flags["web-dir"] !== "string";
@@ -2156,8 +2485,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         overrides: buildRuntimeOverrides(flags),
       });
     } catch (err) {
-      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
+      throw asCliError(err, 1, "unexpected");
     }
 
     const eventBus = new ControlPlaneEventBus();
@@ -2441,8 +2769,7 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
         overrides: buildRuntimeOverrides(flags),
       });
     } catch (err) {
-      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
+      throw asCliError(err, 1, "unexpected");
     }
     try {
       const taskIds =
@@ -2535,15 +2862,15 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
           2,
         ) + "\n",
       );
-      return result.ok ? 0 : 1;
+      return result.ok ? 0 : exitFor("bad_input", 1);
     }
 
     if (!result.ok) {
-      io.stderr(`Validation failed for ${targetDir}:\n`);
-      for (const d of result.diagnostics) {
-        io.stderr(`${formatDiagnostic(d)}\n`);
-      }
-      return 1;
+      throw new CliError(
+        [`Validation failed for ${targetDir}:`, ...result.diagnostics.map(formatDiagnostic)].join("\n"),
+        1,
+        "bad_input",
+      );
     }
 
     for (const d of result.diagnostics) {
@@ -2565,19 +2892,22 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   if (command === "inspect") {
     const result = compileFactory(targetDir);
     if (!result.ok) {
-      io.stderr(`Cannot inspect invalid factory at ${targetDir}:\n`);
-      for (const d of result.diagnostics) {
-        io.stderr(`${formatDiagnostic(d)}\n`);
-      }
-      return 1;
+      throw new CliError(
+        [`Cannot inspect invalid factory at ${targetDir}:`, ...result.diagnostics.map(formatDiagnostic)].join("\n"),
+        1,
+        "bad_input",
+      );
     }
 
     const workerFlag = typeof flags.worker === "string" ? flags.worker : undefined;
     if (workerFlag) {
       const worker = result.factory.workers[workerFlag];
       if (!worker) {
-        io.stderr(`Unknown worker '${workerFlag}'. Available: ${Object.keys(result.factory.workers).join(", ")}\n`);
-        return 1;
+        throw new CliError(
+          `Unknown worker '${workerFlag}'. Available: ${Object.keys(result.factory.workers).join(", ")}`,
+          1,
+          "bad_input",
+        );
       }
       if (flags.json) {
         io.stdout(JSON.stringify(worker, null, 2) + "\n");
@@ -2670,6 +3000,9 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
     return 0;
   }
 
-  io.stderr(`Unknown command '${command}'. Run '${COMMAND} --help' for usage.\n`);
-  return 1;
+  throw new CliError(
+    `Unknown command '${command}'.${didYouMeanSuffix(command, KNOWN_COMMANDS)}\nRun '${COMMAND} --help' for usage.`,
+    1,
+    "bad_input",
+  );
 }

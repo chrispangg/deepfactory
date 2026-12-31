@@ -7,6 +7,7 @@ import type {
   ResolvedSkill,
 } from "@deepagentsdk/factory-spec";
 import type { ExecStreamChunk, NormalizedEvent, UsageMetrics } from "./events.ts";
+import type { PageCursor } from "./pagination.ts";
 
 // ---------------------------------------------------------------------------
 // 1. SandboxProvider (Docker, Azure Container Apps Dynamic Sessions, K8s, Rust runnerd)
@@ -628,6 +629,8 @@ export interface RunListFilter {
   parentRunId?: string;
   externalRef?: string;
   limit?: number;
+  /** Keyset cursor from a previous page (`updated_at DESC, id DESC`). */
+  cursor?: PageCursor;
 }
 
 export type FactoryStatus = "active" | "paused" | "archived";
@@ -657,7 +660,11 @@ export interface FactoryRecord {
 
 export interface FactoryListFilter {
   status?: FactoryStatus | FactoryStatus[];
+  /** Exact, case-sensitive factory name match. */
+  name?: string;
   limit?: number;
+  /** Keyset cursor from a previous page (`updated_at DESC, id DESC`). */
+  cursor?: PageCursor;
 }
 
 export interface FactoryUpdatePatch {
@@ -798,6 +805,8 @@ export interface TaskListFilter {
   parentTaskId?: string | null;
   tag?: string;
   limit?: number;
+  /** Keyset cursor from a previous page (`updated_at DESC, id DESC`). */
+  cursor?: PageCursor;
 }
 
 export type LibraryDocumentAuthorKind = "human" | "manager" | "foreman" | "worker";
@@ -852,6 +861,8 @@ export interface LibraryDocumentUpsertInput {
 export interface LibraryDocumentListFilter {
   prefix?: string;
   limit?: number;
+  /** Keyset cursor from a previous page (`path ASC, id ASC`). */
+  cursor?: PageCursor;
 }
 
 export interface LibraryDocumentRollbackInput {
@@ -1055,6 +1066,22 @@ export interface WebhookDeliveryRecord {
   receivedAt: string;
 }
 
+export interface IdempotencyKeyRecord {
+  /** Scoped principal identity (auth user/role/factories or credential fingerprint). */
+  principal: string;
+  /** SHA-256 hex of the raw `Idempotency-Key` header; raw keys are never stored. */
+  keyHash: string;
+  method: string;
+  /** Request path including query string. */
+  path: string;
+  /** SHA-256 hex of the request body. */
+  requestHash: string;
+  responseStatus: number;
+  responseBody: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
 /** One move of a task, saved as a whole or not at all. */
 export interface BlueprintRunStep {
   blueprintRunId: string;
@@ -1093,7 +1120,7 @@ export interface StateStore {
 
   createBlueprintRun(task: Omit<BlueprintRunRecord, "version">): Promise<void>;
   getBlueprintRun(id: string): Promise<BlueprintRunRecord | null>;
-  listBlueprintRuns(limit?: number): Promise<BlueprintRunRecord[]>;
+  listBlueprintRuns(limit?: number, cursor?: PageCursor): Promise<BlueprintRunRecord[]>;
   updateBlueprintRun(id: string, patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>): Promise<void>;
   /**
    * Leases one unfinished task that nobody is working on: its lease has run out, or it has none, no
@@ -1262,6 +1289,13 @@ export interface StateStore {
    */
   recordWebhookDelivery(webhookName: string, deliveryId: string): Promise<boolean>;
 
+  /** Looks up a stored idempotent response scoped by principal and key hash. */
+  getIdempotencyKey(principal: string, keyHash: string): Promise<IdempotencyKeyRecord | null>;
+  /** Stores an idempotent response; ignores an existing row for the same principal and key hash. */
+  saveIdempotencyKey(record: IdempotencyKeyRecord): Promise<void>;
+  /** Deletes expired idempotency records and returns how many were removed. */
+  purgeExpiredIdempotencyKeys(nowIso: string): Promise<number>;
+
   /** Something the server decided for itself on an earlier start, or null. */
   getSetting(name: string): Promise<string | null>;
   /** Saves the value unless there is one already, and returns the one that's saved. */
@@ -1330,7 +1364,11 @@ export interface StateStore {
 
   attachRunToFactory(runId: string, factoryId: string | null): Promise<RunRecord | null>;
   attachBlueprintRunToFactory(blueprintRunId: string, factoryId: string | null): Promise<BlueprintRunRecord | null>;
-  listBlueprintRunsForFactory(factoryId: string, limit?: number): Promise<BlueprintRunRecord[]>;
+  listBlueprintRunsForFactory(
+    factoryId: string,
+    limit?: number,
+    cursor?: PageCursor,
+  ): Promise<BlueprintRunRecord[]>;
 
   createTask(input: TaskCreateInput): Promise<TaskRecord>;
   /** Looks up a task by `id` or `taskKey` (e.g. `DF-1`) within the factory. */

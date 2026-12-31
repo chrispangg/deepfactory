@@ -55,7 +55,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Explicit `--factory <dir>`, `--dir <dir>`, positional `[dir]`, `DEEPFACTORY_FACTORY_DIR`, `SPECFOUNDRY_FACTORY_DIR`, and host `/factory` container mounts always override the default `factory/`.
+Explicit `--factory-dir <dir>` (or its alias `--dir <dir>`), positional `[dir]`, `DEEPFACTORY_FACTORY_DIR`, `SPECFOUNDRY_FACTORY_DIR`, and host `/factory` container mounts always override the default `factory/`. Legacy path-style `--factory <dir>` warns; `--factory <id|name>` is reserved for Factory commands.
 
 ## Full Verification Gate
 

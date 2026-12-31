@@ -48,6 +48,8 @@ import type {
   UserQuestionAnswer,
   UserQuestionRecord,
   WebhookDeliveryRecord,
+  IdempotencyKeyRecord,
+  PageCursor,
   FactoryDefinitionMode,
   FactoryListFilter,
   FactoryMessageRecord,
@@ -232,6 +234,33 @@ function mapUserQuestionRow(row: Record<string, unknown>): UserQuestionRecord {
 function clampLimit(limit: number | undefined, defaultLimit: number, maxLimit = 200): number {
   if (limit === undefined || !Number.isFinite(limit)) return defaultLimit;
   return Math.max(1, Math.min(Math.floor(limit), maxLimit));
+}
+
+function pushDescCursor(
+  conds: string[],
+  params: unknown[],
+  nextIdx: () => number,
+  columns: Array<{ column: string; value: string | undefined; cast?: string }>,
+  idColumn: string,
+  id: string,
+): void {
+  const placeholders = columns.map(({ value, cast }) => {
+    const ph = `$${nextIdx()}${cast ? `::${cast}` : ""}`;
+    params.push(value ?? "");
+    return ph;
+  });
+  const idPh = `$${nextIdx()}`;
+  params.push(id);
+  const terms: string[] = [];
+  for (let i = 0; i < columns.length; i++) {
+    const parts = columns.slice(0, i).map((c, j) => `${c.column} = ${placeholders[j]}`);
+    parts.push(`${columns[i]!.column} < ${placeholders[i]}`);
+    terms.push(`(${parts.join(" AND ")})`);
+  }
+  const allEq = columns.map((c, j) => `${c.column} = ${placeholders[j]}`);
+  allEq.push(`${idColumn} < ${idPh}`);
+  terms.push(`(${allEq.join(" AND ")})`);
+  conds.push(`(${terms.join(" OR ")})`);
 }
 
 function mapFactoryRow(row: Record<string, unknown>): FactoryRecord {
@@ -460,10 +489,25 @@ export class PgStateStore implements StateStore {
     return res.rows[0] ? mapBlueprintRunRow(res.rows[0]) : null;
   }
 
-  async listBlueprintRuns(limit = 50): Promise<BlueprintRunRecord[]> {
+  async listBlueprintRuns(limit = 50, cursor?: PageCursor): Promise<BlueprintRunRecord[]> {
+    const conds: string[] = [];
+    const params: unknown[] = [];
+    let idx = 1;
+    if (cursor) {
+      pushDescCursor(
+        conds,
+        params,
+        () => idx++,
+        [{ column: "updated_at", value: cursor.updatedAt, cast: "timestamptz" }],
+        "id",
+        cursor.id,
+      );
+    }
+    const where = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
+    params.push(Math.max(1, Math.floor(limit)));
     const res = await this.pg.query(
-      `SELECT * FROM blueprint_runs ORDER BY updated_at DESC LIMIT $1`,
-      [limit],
+      `SELECT * FROM blueprint_runs ${where} ORDER BY updated_at DESC, id DESC LIMIT $${idx}`,
+      params,
     );
     return res.rows.map(mapBlueprintRunRow);
   }
@@ -823,11 +867,21 @@ export class PgStateStore implements StateStore {
       conds.push(`external_ref = $${idx++}`);
       params.push(filter.externalRef);
     }
+    if (filter.cursor) {
+      pushDescCursor(
+        conds,
+        params,
+        () => idx++,
+        [{ column: "updated_at", value: filter.cursor.updatedAt, cast: "timestamptz" }],
+        "id",
+        filter.cursor.id,
+      );
+    }
 
     const whereClause = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
     params.push(filter.limit ?? 50);
     const res = await this.pg.query(
-      `SELECT * FROM runs ${whereClause} ORDER BY updated_at DESC, started_at DESC LIMIT $${idx}`,
+      `SELECT * FROM runs ${whereClause} ORDER BY updated_at DESC, id DESC LIMIT $${idx}`,
       params,
     );
     return res.rows.map(mapRunRow);
@@ -1670,6 +1724,57 @@ export class PgStateStore implements StateStore {
     return res.rows.length > 0;
   }
 
+  async getIdempotencyKey(
+    principal: string,
+    keyHash: string,
+  ): Promise<IdempotencyKeyRecord | null> {
+    const res = await this.pg.query(
+      `SELECT * FROM idempotency_keys WHERE principal = $1 AND key_hash = $2 LIMIT 1`,
+      [principal, keyHash],
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      principal: String(row.principal),
+      keyHash: String(row.key_hash),
+      method: String(row.method),
+      path: String(row.path),
+      requestHash: String(row.request_hash),
+      responseStatus: Number(row.response_status),
+      responseBody: String(row.response_body),
+      createdAt: asIso(row.created_at),
+      expiresAt: asIso(row.expires_at),
+    };
+  }
+
+  async saveIdempotencyKey(record: IdempotencyKeyRecord): Promise<void> {
+    await this.pg.query(
+      `INSERT INTO idempotency_keys
+       (principal, key_hash, method, path, request_hash, response_status, response_body, created_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::timestamptz)
+       ON CONFLICT (principal, key_hash) DO NOTHING`,
+      [
+        record.principal,
+        record.keyHash,
+        record.method,
+        record.path,
+        record.requestHash,
+        record.responseStatus,
+        record.responseBody,
+        record.createdAt,
+        record.expiresAt,
+      ],
+    );
+  }
+
+  async purgeExpiredIdempotencyKeys(nowIso: string): Promise<number> {
+    const res = await this.pg.query(
+      `DELETE FROM idempotency_keys WHERE expires_at <= $1::timestamptz`,
+      [nowIso],
+    );
+    return res.rowCount ?? 0;
+  }
+
   async getSetting(name: string): Promise<string | null> {
     const res = await this.pg.query(`SELECT value FROM settings WHERE name = $1`, [name]);
     return res.rows[0] ? String(res.rows[0].value) : null;
@@ -1786,10 +1891,24 @@ export class PgStateStore implements StateStore {
       }
     }
 
+    if (filter.name !== undefined) {
+      conds.push(`name = $${idx++}`);
+      params.push(filter.name);
+    }
+    if (filter.cursor) {
+      pushDescCursor(
+        conds,
+        params,
+        () => idx++,
+        [{ column: "updated_at", value: filter.cursor.updatedAt, cast: "timestamptz" }],
+        "id",
+        filter.cursor.id,
+      );
+    }
     const whereClause = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
-    params.push(clampLimit(filter.limit, 50, 200));
+    params.push(clampLimit(filter.limit, 50, 201));
     const res = await this.pg.query(
-      `SELECT * FROM factories ${whereClause} ORDER BY updated_at DESC, created_at DESC LIMIT $${idx}`,
+      `SELECT * FROM factories ${whereClause} ORDER BY updated_at DESC, id DESC LIMIT $${idx}`,
       params,
     );
     return res.rows.map(mapFactoryRow);
@@ -2157,10 +2276,28 @@ export class PgStateStore implements StateStore {
     return res.rows[0] ? mapBlueprintRunRow(res.rows[0]) : null;
   }
 
-  async listBlueprintRunsForFactory(factoryId: string, limit = 50): Promise<BlueprintRunRecord[]> {
+  async listBlueprintRunsForFactory(
+    factoryId: string,
+    limit = 50,
+    cursor?: PageCursor,
+  ): Promise<BlueprintRunRecord[]> {
+    const conds = ["factory_id = $1"];
+    const params: unknown[] = [factoryId];
+    let idx = 2;
+    if (cursor) {
+      pushDescCursor(
+        conds,
+        params,
+        () => idx++,
+        [{ column: "updated_at", value: cursor.updatedAt, cast: "timestamptz" }],
+        "id",
+        cursor.id,
+      );
+    }
+    params.push(Math.max(1, Math.floor(limit)));
     const res = await this.pg.query(
-      `SELECT * FROM blueprint_runs WHERE factory_id = $1 ORDER BY updated_at DESC LIMIT $2`,
-      [factoryId, clampLimit(limit, 50, 200)],
+      `SELECT * FROM blueprint_runs WHERE ${conds.join(" AND ")} ORDER BY updated_at DESC, id DESC LIMIT $${idx}`,
+      params,
     );
     return res.rows.map(mapBlueprintRunRow);
   }
@@ -2279,12 +2416,22 @@ export class PgStateStore implements StateStore {
       );
       params.push(filter.tag);
     }
+    if (filter.cursor) {
+      pushDescCursor(
+        conds,
+        params,
+        () => idx++,
+        [{ column: "updated_at", value: filter.cursor.updatedAt, cast: "timestamptz" }],
+        "id",
+        filter.cursor.id,
+      );
+    }
 
-    params.push(clampLimit(filter.limit, 50, 200));
+    params.push(clampLimit(filter.limit, 50, 201));
     const res = await this.pg.query(
       `SELECT * FROM tasks
        WHERE ${conds.join(" AND ")}
-       ORDER BY updated_at DESC, created_at DESC, id DESC
+       ORDER BY updated_at DESC, id DESC
        LIMIT $${idx}`,
       params,
     );
@@ -2640,25 +2787,45 @@ export class PgStateStore implements StateStore {
     factoryId: string,
     filter: LibraryDocumentListFilter = {},
   ): Promise<LibraryDocumentRecord[]> {
-    const limit = clampLimit(filter.limit, 100, 200);
+    const limit = clampLimit(filter.limit, 100, 201);
     if (filter.prefix && filter.prefix.length > 0) {
       const pattern = `${escapeLikePattern(filter.prefix)}%`;
+      const params: unknown[] = [factoryId, pattern];
+      let cursorCond = "";
+      if (filter.cursor) {
+        const path = filter.cursor.path ?? "";
+        const p1 = `$${params.push(path)}`;
+        const p2 = `$${params.push(path)}`;
+        const p3 = `$${params.push(filter.cursor.id)}`;
+        cursorCond = ` AND (path > ${p1} OR (path = ${p2} AND id > ${p3}))`;
+      }
+      const limitPh = `$${params.push(limit)}`;
       const res = await this.pg.query(
         `SELECT * FROM library_documents
-         WHERE factory_id = $1 AND path LIKE $2 ESCAPE '\\'
-         ORDER BY path ASC
-         LIMIT $3`,
-        [factoryId, pattern, limit],
+         WHERE factory_id = $1 AND path LIKE $2 ESCAPE '\\'${cursorCond}
+         ORDER BY path ASC, id ASC
+         LIMIT ${limitPh}`,
+        params,
       );
       return res.rows.map(mapLibraryDocumentRow);
     }
 
+    const params: unknown[] = [factoryId];
+    let cursorCond = "";
+    if (filter.cursor) {
+      const path = filter.cursor.path ?? "";
+      const p1 = `$${params.push(path)}`;
+      const p2 = `$${params.push(path)}`;
+      const p3 = `$${params.push(filter.cursor.id)}`;
+      cursorCond = ` AND (path > ${p1} OR (path = ${p2} AND id > ${p3}))`;
+    }
+    const limitPh = `$${params.push(limit)}`;
     const res = await this.pg.query(
       `SELECT * FROM library_documents
-       WHERE factory_id = $1
-       ORDER BY path ASC
-       LIMIT $2`,
-      [factoryId, limit],
+       WHERE factory_id = $1${cursorCond}
+       ORDER BY path ASC, id ASC
+       LIMIT ${limitPh}`,
+      params,
     );
     return res.rows.map(mapLibraryDocumentRow);
   }

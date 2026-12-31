@@ -753,6 +753,7 @@ describe("packages/adapter-store-drizzle", () => {
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS run_mailbox"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS benchmark_runs"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS benchmark_trials"))).toBe(true);
+    expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS idempotency_keys"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS workspaces"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS workspace_messages"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS coordinator_events"))).toBe(true);
@@ -1277,7 +1278,7 @@ describe.each(DATABASES)("Factory vocabulary schema upgrade (%s)", (database) =>
     await migratePgStateStore(executor);
     await migratePgStateStore(executor);
     // Replay 0021 and 0022 directly to prove the SQL itself is idempotent even without the fast-path skip.
-    for (const file of ["0021_factory_vocabulary_pg.sql", "0022_unify_task_linked_runs_pg.sql"]) {
+    for (const file of ["0021_factory_vocabulary_pg.sql", "0022_unify_task_linked_runs_pg.sql", "0023_idempotency_keys_pg.sql"]) {
       const migration = readFileSync(join(drizzleDir, file), "utf8");
       for (const stmt of splitSqlStatements(migration)) {
         await executor.query(stmt);
@@ -2222,5 +2223,174 @@ describe.each(DATABASES)("Foreman Task Board & Workspace Library persistence (%s
       nowIso: now,
     });
     expect(doc.document.version).toBe(1);
+  });
+});
+
+describe.each(DATABASES)("Ticket 4 idempotency keys and cursor pagination (%s)", (database) => {
+  test("stores idempotent responses scoped by principal, ignores duplicate writes, and purges expired rows", async () => {
+    const store = await openWorkspaceTestStore(database);
+    const now = "2026-12-26T00:00:00.000Z";
+    const base = {
+      principal: "alice:operator:*:fp1",
+      keyHash: "hash-key-1",
+      method: "POST",
+      path: "/api/v1/runs",
+      requestHash: "body-hash-1",
+      createdAt: now,
+      expiresAt: "2026-12-27T00:00:00.000Z",
+    };
+    await store.saveIdempotencyKey({ ...base, responseStatus: 201, responseBody: '{"run":{"id":"run-1"}}' });
+    expect(await store.getIdempotencyKey(base.principal, base.keyHash)).toMatchObject({
+      principal: base.principal,
+      keyHash: base.keyHash,
+      method: "POST",
+      path: "/api/v1/runs",
+      requestHash: "body-hash-1",
+      responseStatus: 201,
+      responseBody: '{"run":{"id":"run-1"}}',
+      createdAt: now,
+      expiresAt: base.expiresAt,
+    });
+    // Same principal + key hash is write-once (no duplicate side effects on replay).
+    await store.saveIdempotencyKey({ ...base, responseStatus: 500, responseBody: '{"error":"different"}' });
+    expect((await store.getIdempotencyKey(base.principal, base.keyHash))?.responseBody).toContain("run-1");
+    // Another principal/key never collides with the first.
+    expect(await store.getIdempotencyKey("bob:operator:*:fp2", base.keyHash)).toBeNull();
+    await store.saveIdempotencyKey({
+      ...base,
+      principal: "bob:operator:*:fp2",
+      responseStatus: 202,
+      responseBody: '{"run":{"id":"run-2"}}',
+    });
+    expect((await store.getIdempotencyKey("bob:operator:*:fp2", base.keyHash))?.responseStatus).toBe(202);
+    // Expired records are purged.
+    await store.saveIdempotencyKey({
+      ...base,
+      keyHash: "hash-expired",
+      expiresAt: "2026-12-25T00:00:00.000Z",
+      responseStatus: 200,
+      responseBody: "{}",
+    });
+    expect(await store.purgeExpiredIdempotencyKeys(now)).toBe(1);
+    expect(await store.getIdempotencyKey(base.principal, "hash-expired")).toBeNull();
+    expect(await store.getIdempotencyKey(base.principal, base.keyHash)).not.toBeNull();
+  });
+
+  test("factory, task, run, blueprint-run, and library list cursors use stable keyset ordering", async () => {
+    const store = await openWorkspaceTestStore(database);
+    const t = (n: number) => `2026-12-26T00:0${n}:00.000Z`;
+    for (const [index, id] of ["ws-a", "ws-b", "ws-c"].entries()) {
+      await store.createFactory({
+        id,
+        name: `Factory ${id}`,
+        definitionMode: "auto",
+        repos: [],
+        status: "active",
+        createdAt: t(index),
+        updatedAt: t(index),
+      });
+    }
+    // Newest first: ws-c, ws-b, ws-a
+    const firstFactories = await store.listFactories({ limit: 2 });
+    expect(firstFactories.map((f) => f.id)).toEqual(["ws-c", "ws-b"]);
+    const nextFactories = await store.listFactories({
+      limit: 2,
+      cursor: { id: firstFactories.at(-1)!.id, updatedAt: firstFactories.at(-1)!.updatedAt },
+    });
+    expect(nextFactories.map((f) => f.id)).toEqual(["ws-a"]);
+    expect((await store.listFactories({ name: "Factory ws-b" })).map((f) => f.id)).toEqual(["ws-b"]);
+
+    for (const [index, title] of ["Task one", "Task two", "Task three"].entries()) {
+      const task = await store.createTask({
+        factoryId: "ws-c",
+        title,
+        createdAt: t(index),
+        updatedAt: t(index),
+      });
+      expect(task.taskKey).toBe(`DF-${index + 1}`);
+    }
+    const firstTasks = await store.listTasks("ws-c", { limit: 2 });
+    const nextTasks = await store.listTasks("ws-c", {
+      limit: 2,
+      cursor: { id: firstTasks.at(-1)!.id, updatedAt: firstTasks.at(-1)!.updatedAt },
+    });
+    expect(nextTasks).toHaveLength(1);
+    expect(nextTasks[0]!.title).toBe("Task one");
+
+    for (const [index, id] of ["run-a", "run-b", "run-c"].entries()) {
+      await store.createRun({
+        id,
+        scopePath: [],
+        workerName: "w",
+        harnessType: "mock",
+        status: "succeeded",
+        createdAt: t(index),
+        startedAt: t(index),
+        updatedAt: t(index),
+      });
+    }
+    const firstRuns = await store.listRuns({ limit: 2 });
+    expect(firstRuns.map((r) => r.id)).toEqual(["run-c", "run-b"]);
+    const nextRuns = await store.listRuns({
+      limit: 2,
+      cursor: { id: firstRuns.at(-1)!.id, updatedAt: firstRuns.at(-1)!.updatedAt },
+    });
+    expect(nextRuns.map((r) => r.id)).toEqual(["run-a"]);
+
+    const compiled = compileFactory(SAMPLE_FACTORY);
+    if (!compiled.ok) throw new Error("The sample factory doesn't compile");
+    await store.saveSnapshot({
+      id: "snap-cursor",
+      factoryName: compiled.factory.name,
+      compiledIr: compiled.factory,
+      createdAt: t(0),
+    });
+    for (const [index, id] of ["task-a", "task-b", "task-c"].entries()) {
+      await store.createBlueprintRun({
+        id,
+        snapshotId: "snap-cursor",
+        triggerSource: "api",
+        prompt: id,
+        status: "completed",
+        scopeStack: [],
+        factoryId: "ws-c",
+        createdAt: t(index),
+        updatedAt: t(index),
+      });
+    }
+    const firstBlueprint = await store.listBlueprintRuns(2);
+    expect(firstBlueprint.map((r) => r.id)).toEqual(["task-c", "task-b"]);
+    const nextBlueprint = await store.listBlueprintRuns(2, {
+      id: firstBlueprint.at(-1)!.id,
+      updatedAt: firstBlueprint.at(-1)!.updatedAt,
+    });
+    expect(nextBlueprint.map((r) => r.id)).toEqual(["task-a"]);
+    const byFactory = await store.listBlueprintRunsForFactory("ws-c", 2);
+    const nextByFactory = await store.listBlueprintRunsForFactory("ws-c", 2, {
+      id: byFactory.at(-1)!.id,
+      updatedAt: byFactory.at(-1)!.updatedAt,
+    });
+    expect(byFactory.map((r) => r.id)).toEqual(["task-c", "task-b"]);
+    expect(nextByFactory.map((r) => r.id)).toEqual(["task-a"]);
+
+    for (const [version, path] of ["MEMORY.md", "docs/a.md", "docs/b.md"].entries()) {
+      await store.upsertLibraryDocument({
+        factoryId: "ws-c",
+        path,
+        contentType: "text/markdown; charset=utf-8",
+        blobKey: `blob-${version}`,
+        sizeBytes: 1,
+        etag: `etag-${version}`,
+        authorKind: "human",
+        nowIso: t(version),
+      });
+    }
+    const firstDocs = await store.listLibraryDocuments("ws-c", { limit: 2 });
+    expect(firstDocs.map((d) => d.path)).toEqual(["MEMORY.md", "docs/a.md"]);
+    const nextDocs = await store.listLibraryDocuments("ws-c", {
+      limit: 2,
+      cursor: { id: firstDocs.at(-1)!.id, path: firstDocs.at(-1)!.path },
+    });
+    expect(nextDocs.map((d) => d.path)).toEqual(["docs/b.md"]);
   });
 });

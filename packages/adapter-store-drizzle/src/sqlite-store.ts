@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { and, asc, desc, eq, gt, inArray, isNull, max, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lt, max, or } from "drizzle-orm";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import type {
   BenchmarkRunRecord,
@@ -53,6 +53,8 @@ import type {
   UserQuestionAnswer,
   UserQuestionRecord,
   WebhookDeliveryRecord,
+  IdempotencyKeyRecord,
+  PageCursor,
   FactoryDefinitionMode,
   FactoryListFilter,
   FactoryMessageRecord,
@@ -415,6 +417,20 @@ CREATE TABLE IF NOT EXISTS settings (
   name TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  principal TEXT NOT NULL,
+  key_hash TEXT NOT NULL,
+  method TEXT NOT NULL,
+  path TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  response_status INTEGER NOT NULL,
+  response_body TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  PRIMARY KEY (principal, key_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires ON idempotency_keys (expires_at);
 
 CREATE TABLE IF NOT EXISTS repo_spending (
   repo TEXT NOT NULL,
@@ -1094,12 +1110,25 @@ export class SqliteStateStore implements StateStore {
     return row ? mapBlueprintRunRow(row) : null;
   }
 
-  async listBlueprintRuns(limit = 50): Promise<BlueprintRunRecord[]> {
-    const rows = this.db
-      .select()
-      .from(schema.blueprintRuns)
-      .orderBy(desc(schema.blueprintRuns.createdAt))
-      .limit(limit)
+  async listBlueprintRuns(limit = 50, cursor?: PageCursor): Promise<BlueprintRunRecord[]> {
+    const conditions = [];
+    if (cursor) {
+      const updatedAt = cursor.updatedAt ?? "";
+      conditions.push(
+        or(
+          lt(schema.blueprintRuns.updatedAt, updatedAt),
+          and(
+            eq(schema.blueprintRuns.updatedAt, updatedAt),
+            lt(schema.blueprintRuns.id, cursor.id),
+          ),
+        ),
+      );
+    }
+    const query = this.db.select().from(schema.blueprintRuns);
+    const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
+    const rows = filtered
+      .orderBy(desc(schema.blueprintRuns.updatedAt), desc(schema.blueprintRuns.id))
+      .limit(Math.max(1, Math.floor(limit)))
       .all();
     return rows.map(mapBlueprintRunRow);
   }
@@ -1427,11 +1456,20 @@ export class SqliteStateStore implements StateStore {
     if (filter.factoryId) conditions.push(eq(schema.runs.factoryId, filter.factoryId));
     if (filter.parentRunId) conditions.push(eq(schema.runs.parentRunId, filter.parentRunId));
     if (filter.externalRef) conditions.push(eq(schema.runs.externalRef, filter.externalRef));
+    if (filter.cursor) {
+      const updatedAt = filter.cursor.updatedAt ?? "";
+      conditions.push(
+        or(
+          lt(schema.runs.updatedAt, updatedAt),
+          and(eq(schema.runs.updatedAt, updatedAt), lt(schema.runs.id, filter.cursor.id)),
+        ),
+      );
+    }
 
     const query = this.db.select().from(schema.runs);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
     const rows = filtered
-      .orderBy(desc(schema.runs.updatedAt), desc(schema.runs.startedAt))
+      .orderBy(desc(schema.runs.updatedAt), desc(schema.runs.id))
       .limit(filter.limit ?? 50)
       .all();
     return rows.map(mapRunRow);
@@ -2221,6 +2259,57 @@ export class SqliteStateStore implements StateStore {
     return res.changes > 0;
   }
 
+  async getIdempotencyKey(
+    principal: string,
+    keyHash: string,
+  ): Promise<IdempotencyKeyRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string, string]>(
+        `SELECT * FROM idempotency_keys WHERE principal = ? AND key_hash = ? LIMIT 1`,
+      )
+      .get(principal, keyHash);
+    if (!row) return null;
+    return {
+      principal: String(row.principal),
+      keyHash: String(row.key_hash),
+      method: String(row.method),
+      path: String(row.path),
+      requestHash: String(row.request_hash),
+      responseStatus: Number(row.response_status),
+      responseBody: String(row.response_body),
+      createdAt: String(row.created_at),
+      expiresAt: String(row.expires_at),
+    };
+  }
+
+  async saveIdempotencyKey(record: IdempotencyKeyRecord): Promise<void> {
+    this.sqlite
+      .query(
+        `INSERT INTO idempotency_keys
+         (principal, key_hash, method, path, request_hash, response_status, response_body, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (principal, key_hash) DO NOTHING`,
+      )
+      .run(
+        record.principal,
+        record.keyHash,
+        record.method,
+        record.path,
+        record.requestHash,
+        record.responseStatus,
+        record.responseBody,
+        record.createdAt,
+        record.expiresAt,
+      );
+  }
+
+  async purgeExpiredIdempotencyKeys(nowIso: string): Promise<number> {
+    const res = this.sqlite
+      .query(`DELETE FROM idempotency_keys WHERE expires_at <= ?`)
+      .run(nowIso);
+    return res.changes;
+  }
+
   async getSetting(name: string): Promise<string | null> {
     const [row] = await this.db
       .select()
@@ -2329,11 +2418,21 @@ export class SqliteStateStore implements StateStore {
         conditions.push(eq(schema.factories.status, filter.status));
       }
     }
+    if (filter.name !== undefined) conditions.push(eq(schema.factories.name, filter.name));
+    if (filter.cursor) {
+      const updatedAt = filter.cursor.updatedAt ?? "";
+      conditions.push(
+        or(
+          lt(schema.factories.updatedAt, updatedAt),
+          and(eq(schema.factories.updatedAt, updatedAt), lt(schema.factories.id, filter.cursor.id)),
+        ),
+      );
+    }
     const query = this.db.select().from(schema.factories);
     const filtered = conditions.length > 0 ? query.where(and(...conditions)) : query;
     const rows = filtered
-      .orderBy(desc(schema.factories.updatedAt), desc(schema.factories.createdAt))
-      .limit(clampLimit(filter.limit, 50, 200))
+      .orderBy(desc(schema.factories.updatedAt), desc(schema.factories.id))
+      .limit(clampLimit(filter.limit, 50, 201))
       .all();
     return rows.map(mapFactoryRow);
   }
@@ -2735,13 +2834,30 @@ export class SqliteStateStore implements StateStore {
     return row ? mapBlueprintRunRow(row) : null;
   }
 
-  async listBlueprintRunsForFactory(factoryId: string, limit = 50): Promise<BlueprintRunRecord[]> {
+  async listBlueprintRunsForFactory(
+    factoryId: string,
+    limit = 50,
+    cursor?: PageCursor,
+  ): Promise<BlueprintRunRecord[]> {
+    const conditions = [eq(schema.blueprintRuns.factoryId, factoryId)];
+    if (cursor) {
+      const updatedAt = cursor.updatedAt ?? "";
+      conditions.push(
+        or(
+          lt(schema.blueprintRuns.updatedAt, updatedAt),
+          and(
+            eq(schema.blueprintRuns.updatedAt, updatedAt),
+            lt(schema.blueprintRuns.id, cursor.id),
+          ),
+        )!,
+      );
+    }
     const rows = this.db
       .select()
       .from(schema.blueprintRuns)
-      .where(eq(schema.blueprintRuns.factoryId, factoryId))
-      .orderBy(desc(schema.blueprintRuns.updatedAt))
-      .limit(clampLimit(limit, 50, 200))
+      .where(and(...conditions))
+      .orderBy(desc(schema.blueprintRuns.updatedAt), desc(schema.blueprintRuns.id))
+      .limit(Math.max(1, Math.floor(limit)))
       .all();
     return rows.map(mapBlueprintRunRow);
   }
@@ -2848,14 +2964,20 @@ export class SqliteStateStore implements StateStore {
       params.push(filter.tag);
     }
 
-    const limit = clampLimit(filter.limit, 50, 200);
+    if (filter.cursor) {
+      const updatedAt = filter.cursor.updatedAt ?? "";
+      conds.push("(updated_at < ? OR (updated_at = ? AND id < ?))");
+      params.push(updatedAt, updatedAt, filter.cursor.id);
+    }
+
+    const limit = clampLimit(filter.limit, 50, 201);
     params.push(limit);
 
     const rows = this.sqlite
       .query<Record<string, unknown>, Array<string | number>>(
         `SELECT * FROM tasks
          WHERE ${conds.join(" AND ")}
-         ORDER BY updated_at DESC, created_at DESC, id DESC
+         ORDER BY updated_at DESC, id DESC
          LIMIT ?`,
       )
       .all(...params);
@@ -3183,28 +3305,44 @@ export class SqliteStateStore implements StateStore {
     factoryId: string,
     filter: LibraryDocumentListFilter = {},
   ): Promise<LibraryDocumentRecord[]> {
-    const limit = clampLimit(filter.limit, 100, 200);
+    const limit = clampLimit(filter.limit, 100, 201);
     if (filter.prefix && filter.prefix.length > 0) {
       const pattern = `${escapeLikePattern(filter.prefix)}%`;
+      const params: Array<string | number> = [factoryId, pattern];
+      let cursorCond = "";
+      if (filter.cursor) {
+        const path = filter.cursor.path ?? "";
+        cursorCond = " AND (path > ? OR (path = ? AND id > ?))";
+        params.push(path, path, filter.cursor.id);
+      }
+      params.push(limit);
       const rows = this.sqlite
-        .query<Record<string, unknown>, [string, string, number]>(
+        .query<Record<string, unknown>, Array<string | number>>(
           `SELECT * FROM library_documents
-           WHERE factory_id = ? AND path LIKE ? ESCAPE '\\'
-           ORDER BY path ASC
+           WHERE factory_id = ? AND path LIKE ? ESCAPE '\\'${cursorCond}
+           ORDER BY path ASC, id ASC
            LIMIT ?`,
         )
-        .all(factoryId, pattern, limit);
+        .all(...params);
       return rows.map(mapRawLibraryDocumentRow);
     }
 
+    const params: Array<string | number> = [factoryId];
+    let cursorCond = "";
+    if (filter.cursor) {
+      const path = filter.cursor.path ?? "";
+      cursorCond = " AND (path > ? OR (path = ? AND id > ?))";
+      params.push(path, path, filter.cursor.id);
+    }
+    params.push(limit);
     const rows = this.sqlite
-      .query<Record<string, unknown>, [string, number]>(
+      .query<Record<string, unknown>, Array<string | number>>(
         `SELECT * FROM library_documents
-         WHERE factory_id = ?
-         ORDER BY path ASC
+         WHERE factory_id = ?${cursorCond}
+         ORDER BY path ASC, id ASC
          LIMIT ?`,
       )
-      .all(factoryId, limit);
+      .all(...params);
     return rows.map(mapRawLibraryDocumentRow);
   }
 

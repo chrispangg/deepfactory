@@ -153,7 +153,7 @@ bun run build:web
 bun run serve -- --sandbox local
 ```
 
-Running `deepfactory serve` (or `bun run serve`) from a repository checkout automatically loads the root [`factory/`](./factory/factory.yaml) and [`factory/runtime.yaml`](./factory/runtime.yaml) with the Factory Manager enabled and `chrispangg/deepfactory` ready to select in the repo picker. Explicit `--factory <dir>`, `--dir <dir>`, positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` overrides always take precedence (and `bun run serve:sample` continues to run `examples/sample-factory`).
+Running `deepfactory serve` (or `bun run serve`) from a repository checkout automatically loads the root [`factory/`](./factory/factory.yaml) and [`factory/runtime.yaml`](./factory/runtime.yaml) with the Factory Manager enabled and `chrispangg/deepfactory` ready to select in the repo picker. Explicit `--factory-dir <dir>` (or its alias `--dir <dir>`), positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` overrides always take precedence (and `bun run serve:sample` continues to run `examples/sample-factory`).
 
 To build a single self-contained `deepfactory` binary (no Bun or Node.js required on target machines) and send work directly from any repository on your machine:
 

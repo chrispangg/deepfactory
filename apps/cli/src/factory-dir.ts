@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export interface ResolveFactoryDirOptions {
-  /** Explicit path from `--factory`, `--dir`, or a positional `[dir]` argument. */
+  /** Explicit path from `--factory-dir`, `--dir`, or a positional `[dir]` argument. */
   explicit?: string;
   /** Environment variables (defaults to `process.env`). */
   env?: Record<string, string | undefined>;
@@ -12,7 +12,7 @@ export interface ResolveFactoryDirOptions {
 
 /**
  * Resolves the target Open Factory Spec directory with predictable precedence:
- * 1. Explicit CLI flag (`--factory` / `--dir`) or positional `[dir]` argument
+ * 1. Explicit CLI flag (`--factory-dir` / `--dir`) or positional `[dir]` argument
  * 2. Environment variable (`DEEPFACTORY_FACTORY_DIR`, then `SPECFOUNDRY_FACTORY_DIR`)
  * 3. Current working directory if it contains `factory.yaml`
  * 4. `<cwd>/factory` if it contains `factory.yaml` (e.g. root `factory/` in a repo checkout)

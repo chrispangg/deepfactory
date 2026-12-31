@@ -301,6 +301,32 @@ describe("following work", () => {
     expect(stdout).toContain("\nFailed");
   }, 30_000);
 
+  test("agent exit mode maps an approval with no TTY to 8, from flag or env", async () => {
+    const { server } = await connect(WITH_APPROVAL);
+    const sent = await run(["send", "Fix it", "--exit-codes=agent"]);
+    expect(sent.code).toBe(8);
+    expect(sent.stdout).toContain("Needs approval: Is it good?");
+    const id = readId(sent.stdout);
+    const followed = await run(["follow", id], { env: { DEEPFACTORY_EXIT_CODES: "agent" } });
+    expect(followed.code).toBe(8);
+    expect(followed.stdout).toContain(`deepfactory approve ${id}`);
+    const asJson = await run(["follow", id, "--format", "json", "--exit-codes=agent"]);
+    expect(asJson.code).toBe(8);
+    expect(asJson.stderr).toBe("");
+    expect(JSON.parse(asJson.stdout)).toMatchObject({ id, state: "approval" });
+    expect(server.url).toContain("127.0.0.1");
+  }, 60_000);
+
+  test("agent exit mode maps failed or cancelled work to 9 while legacy stays 1", async () => {
+    const { host } = await connect();
+    host.fail("code");
+    const legacy = await run(["send", "Fix it"]);
+    expect(legacy.code).toBe(1);
+    const agent = await run(["send", "Fix it", "--exit-codes=agent"]);
+    expect(agent.code).toBe(9);
+    expect(agent.stdout).toContain("Failed");
+  }, 60_000);
+
   test.each([
     ["Ctrl-C", "SIGINT", 130],
     ["docker stop", "SIGTERM", 143],

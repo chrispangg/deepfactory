@@ -17,7 +17,8 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 | --- | --- | --- |
 | `DEEPFACTORY_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | HTTP server bind address |
 | `DEEPFACTORY_PORT` | `4310` | HTTP server listen port |
-| `DEEPFACTORY_FACTORY_DIR` | `./factory.yaml`, `./factory/factory.yaml`, or `.` (`/factory` in Docker) | Default factory directory for CLI commands and `deepfactory serve` (explicit `--factory`, `--dir`, or positional `[dir]` wins) |
+| `DEEPFACTORY_FACTORY_DIR` | `./factory.yaml`, `./factory/factory.yaml`, or `.` (`/factory` in Docker) | Default factory definition directory for CLI commands and `deepfactory serve` (explicit `--factory-dir`, its alias `--dir`, or positional `[dir]` wins; legacy path-style `--factory <path>` warns) |
+| `DEEPFACTORY_FACTORY` | — | Reserved for selecting a Factory grouping object (`--factory <id\|name>`); not read as a definition directory. Use `DEEPFACTORY_FACTORY_DIR` for that |
 | `DEEPFACTORY_FACTORY_HOST_DIR` | `./factory` | Host directory mounted at `/factory:ro` by `docker-compose.yml` |
 | `DEEPFACTORY_RUNTIME` | `<factory>/runtime.yaml` (when present and `DATABASE_URL` is unset) | Path to a `runtime.yaml` profile |
 | `CONTROL_PLANE_URL` | `http://localhost:4310` | Public Control Plane URL embedded in gate notification links |
@@ -34,7 +35,9 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 | `DEEPFACTORY_AUTH_ENABLED` | [Depends on the server](/docs/self-hosting/security-and-networking#when-no-keys-are-set) | Turns sign-in on (`true`) or off (`false`). When it's on without any keys, the server makes an admin key |
 | `DEEPFACTORY_SESSION_SECRET` | Derived from keys or random | HMAC secret for signing `sf_session` HttpOnly cookies |
 | `DEEPFACTORY_SERVER_URL` | — | Default `--server` URL for `deepfactory agent`, `task` and [the commands that send and follow work](/docs/reference/cli#sending-work-deepfactory-send). Wins over the default remote |
-| `DEEPFACTORY_API_TOKEN` | — | Default `--token` Bearer key for the same commands |
+| `DEEPFACTORY_API_TOKEN` | — | Default `--token` Bearer key for the same commands. Never printed; redacted from CLI errors/logs |
+| `DEEPFACTORY_EXIT_CODES` | `legacy` | CLI exit-code mode: `legacy` keeps existing `0/1/2/3/130/143` codes; `agent` maps typed failures to `1`-`9` (`1` bad input, `2` auth, `3` not found, `4` conflict, `5` timeout, `6` unavailable, `7` rate limited, `8` approval required, `9` work failed/cancelled). `--exit-codes` wins over this variable |
+| `DEEPFACTORY_IDEMPOTENCY_KEY` | — | Default `Idempotency-Key` value for mutating CLI requests (`--idempotency-key` wins). Create commands generate one if absent and include it in ambiguous-failure hints. The key is only printed when an ambiguous failure needs it for a safe retry |
 
 ## State, Artifacts & Secrets
 

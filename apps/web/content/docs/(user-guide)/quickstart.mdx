@@ -109,7 +109,7 @@ bun run validate:factory
 Valid Open Factory Spec v0.2.0: deepfactory (4 workers, 1 runners, 4 blueprint stages, 1 scorers)
 ```
 
-Commands without an explicit factory path automatically detect `./factory.yaml` or `./factory/factory.yaml`. Pass `--factory <path>`, `--dir <path>`, a positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` to target another factory (such as `examples/sample-factory`).
+Commands without an explicit factory path automatically detect `./factory.yaml` or `./factory/factory.yaml`. Pass `--factory-dir <path>` (or its alias `--dir <path>`), a positional `[dir]`, or `DEEPFACTORY_FACTORY_DIR` to target another factory (such as `examples/sample-factory`). Legacy `--factory <path>` still works on local/runtime commands with a deprecation warning; `--factory <id|name>` is reserved for Factory commands. Scripts can add `--format json` and `--exit-codes=agent` for the [machine interface and typed exit codes](/docs/reference/cli#agent-script-interface).
 </Step>
 
 <Step>

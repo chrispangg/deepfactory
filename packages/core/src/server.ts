@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import type {
@@ -34,8 +34,14 @@ import type {
   FactoryStatus,
   FactoryUpdatePatch,
   RunKind,
+  PageCursor,
 } from "@deepagentsdk/factory-protocol";
-import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
+import {
+  decodePageCursor,
+  encodePageCursor,
+  getRepoKey,
+  VersionConflictError,
+} from "@deepagentsdk/factory-protocol";
 import type { BlueprintEdge, CompiledFactory, ResolvedBlueprint } from "@deepagentsdk/factory-spec";
 import {
   authenticateCredentials,
@@ -136,6 +142,7 @@ import {
 } from "./task-sessions.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
 import {
+  normalizeFactoryLibraryPath,
   normalizeFactoryLibraryPrefix,
   parseIfMatchHeader,
   FactoryLibrary,
@@ -157,6 +164,8 @@ const BASE_API_FEATURES = [
   "repo-check",
   "repo-commit",
   "repo-filter",
+  "cursor-pagination",
+  "idempotency-keys",
 ] as const;
 
 const CODE_HOSTS = ["github", "gitlab", "azure-devops", "origin", "bitbucket"] as const;
@@ -964,6 +973,54 @@ function clampQueryLimit(raw: string | null, defaultLimit: number, maxLimit = 20
   const parsed = Number(raw);
   if (!Number.isFinite(parsed)) return defaultLimit;
   return Math.max(1, Math.min(Math.floor(parsed), maxLimit));
+}
+
+function parseListCursor(raw: string | null):
+  | { ok: true; cursor?: PageCursor }
+  | { ok: false; error: string } {
+  if (raw === null || raw.trim() === "") return { ok: true };
+  const cursor = decodePageCursor(raw.trim());
+  if (!cursor) {
+    return { ok: false, error: "Query parameter 'cursor' is not a valid pagination cursor." };
+  }
+  return { ok: true, cursor };
+}
+
+function cursorOfUpdated(item: { id: string; updatedAt?: string; createdAt?: string }): PageCursor {
+  return { id: item.id, updatedAt: item.updatedAt ?? item.createdAt ?? "" };
+}
+
+function cursorOfPath(item: { id: string; path: string }): PageCursor {
+  return { id: item.id, path: item.path };
+}
+
+function splitPage<T>(
+  rows: T[],
+  limit: number,
+  cursorFor: (item: T) => PageCursor,
+): { page: T[]; nextCursor?: string } {
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  return {
+    page,
+    ...(rows.length > limit && last ? { nextCursor: encodePageCursor(cursorFor(last)) } : {}),
+  };
+}
+
+function parseIfNotExistsFlag(rawBody: unknown, url: URL):
+  | { ok: true; value: boolean }
+  | { ok: false; error: string } {
+  if (rawBody !== undefined && typeof rawBody !== "boolean") {
+    return { ok: false, error: "Field 'ifNotExists' must be a boolean." };
+  }
+  const queryRaw = url.searchParams.get("ifNotExists");
+  let queryValue: boolean | undefined;
+  if (queryRaw !== null) {
+    if (queryRaw === "true" || queryRaw === "1") queryValue = true;
+    else if (queryRaw === "false" || queryRaw === "0") queryValue = false;
+    else return { ok: false, error: "Query parameter 'ifNotExists' must be true or false." };
+  }
+  return { ok: true, value: Boolean(rawBody ?? queryValue ?? false) };
 }
 
 function validateWorkspaceRepos(
@@ -3146,7 +3203,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     if (pathname === "/api/tasks" && req.method === "GET") {
       const limitParam = Number(url.searchParams.get("limit") ?? 50);
-      const limit = Number.isFinite(limitParam) ? limitParam : 50;
+      const limit = Number.isFinite(limitParam) ? Math.max(1, Math.floor(limitParam)) : 50;
+      const cursorCheck = parseListCursor(url.searchParams.get("cursor"));
+      if (!cursorCheck.ok) {
+        return legacyBlueprintRunResponse({ error: cursorCheck.error }, 400);
+      }
       const getRepo = (task: BlueprintRunRecord) => task.triggerPayload?._repo as RunRepoSpec | undefined;
       const taskFactoryFilter =
         url.searchParams.get("factoryId") ?? url.searchParams.get("workspaceId");
@@ -3155,9 +3216,18 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const decision = requireFactoryAccess(taskFactoryFilter, "read");
         if (!decision.ok) return authFailure(decision);
       }
+      const fetchLimit = repoParam
+        ? REPO_FILTER_DEPTH
+        : scoped
+          ? Math.max(limit + 1, 500)
+          : limit + 1;
       let tasks = repoParam
-        ? await keepWithRepo(repoParam, await deps.stateStore.listBlueprintRuns(REPO_FILTER_DEPTH), getRepo)
-        : await deps.stateStore.listBlueprintRuns(scoped ? Math.max(limit, 500) : limit);
+        ? await keepWithRepo(
+            repoParam,
+            await deps.stateStore.listBlueprintRuns(fetchLimit, cursorCheck.cursor),
+            getRepo,
+          )
+        : await deps.stateStore.listBlueprintRuns(fetchLimit, cursorCheck.cursor);
       if (scoped || taskFactoryFilter) {
         const cache = new Map<string, string | undefined>();
         const filtered: BlueprintRunRecord[] = [];
@@ -3171,18 +3241,22 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
         tasks = filtered;
       }
-      tasks = tasks.slice(0, limit);
+      const { page, nextCursor } = splitPage(tasks, limit, cursorOfUpdated);
       const items: BlueprintRunListItem[] = await Promise.all(
-        tasks.map((task) => buildBlueprintRunListItem(task)),
+        page.map((task) => buildBlueprintRunListItem(task)),
       );
       // Tasks that use the server's own factory are drawn with the Blueprint from /api/factory.
       const blueprints: Record<string, BlueprintGraphPayload> = {};
-      for (const { definitionSource, snapshotId } of tasks) {
+      for (const { definitionSource, snapshotId } of page) {
         if (!definitionSource || Object.hasOwn(blueprints, snapshotId)) continue;
         const graph = await getSavedGraph(snapshotId);
         if (graph) blueprints[snapshotId] = graph;
       }
-      return legacyBlueprintRunResponse({ tasks: items, blueprints });
+      return legacyBlueprintRunResponse({
+        tasks: items,
+        blueprints,
+        ...(nextCursor ? { nextCursor } : {}),
+      });
     }
 
     if (pathname === "/api/tasks" && req.method === "POST") {
@@ -3797,17 +3871,21 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           statuses = parsed as FactoryStatus[];
         }
         const limit = clampQueryLimit(url.searchParams.get("limit"), 50, 200);
+        const cursorCheck = parseListCursor(url.searchParams.get("cursor"));
+        if (!cursorCheck.ok) return sendFactory({ error: cursorCheck.error }, 400);
         const scoped = authConfig.enabled && isFactoryScopedPrincipal(principal);
         const [workspaces, allOpenGates] = await Promise.all([
           deps.stateStore.listFactories({
             ...(statuses ? { status: statuses } : {}),
-            limit: scoped ? 200 : limit,
+            ...(cursorCheck.cursor ? { cursor: cursorCheck.cursor } : {}),
+            limit: scoped ? Math.min(Math.max(limit + 1, 200), 201) : limit + 1,
           }),
           deps.stateStore.listOpenGates(),
         ]);
-        const visibleWorkspaces = scoped
-          ? workspaces.filter((workspace) => isFactoryInScope(principal, workspace.id)).slice(0, limit)
+        const visible = scoped
+          ? workspaces.filter((workspace) => isFactoryInScope(principal, workspace.id))
           : workspaces;
+        const { page: visibleWorkspaces, nextCursor } = splitPage(visible, limit, cursorOfUpdated);
 
         const items: FactorySummaryItem[] = await Promise.all(
           visibleWorkspaces.map(async (workspace) => {
@@ -3830,7 +3908,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             };
           }),
         );
-        return sendFactory({ factories: items });
+        return sendFactory({ factories: items, ...(nextCursor ? { nextCursor } : {}) });
       }
 
       if (factoryApiPath === "/api/v1/factories" && req.method === "POST") {
@@ -3853,6 +3931,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           definitionName?: unknown;
           factoryChoice?: unknown;
           factoryName?: unknown;
+          ifNotExists?: unknown;
         };
         try {
           body = (await req.json()) as typeof body;
@@ -3863,6 +3942,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if (typeof body.name !== "string" || !body.name.trim()) {
           return sendFactory({ error: "Field 'name' is required." }, 400);
         }
+        const requestedName = body.name.trim();
+        const ifNotExistsCheck = parseIfNotExistsFlag(body.ifNotExists, url);
+        if (!ifNotExistsCheck.ok) return sendFactory({ error: ifNotExistsCheck.error }, 400);
         if (body.goal !== undefined && typeof body.goal !== "string") {
           return sendFactory({ error: "Field 'goal' must be a string." }, 400);
         }
@@ -3899,6 +3981,27 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           repos = validated.repos;
         }
 
+        if (ifNotExistsCheck.value) {
+          const matching = await deps.stateStore.listFactories({
+            name: requestedName,
+            limit: 200,
+          });
+          const existing = matching.filter((factory) => factory.name === requestedName);
+          if (existing.length > 1) {
+            return sendFactory(
+              {
+                error: `Multiple ${entityLabel.toLowerCase()}s are named '${requestedName}'. Disambiguate by ID or rename one before creating another.`,
+                code: "FACTORY_NAME_CONFLICT",
+                factoryIds: existing.map((factory) => factory.id),
+              },
+              409,
+            );
+          }
+          if (existing.length === 1) {
+            return sendFactory({ factory: existing[0], existing: true }, 200);
+          }
+        }
+
         const now = new Date().toISOString();
         const goal =
           typeof body.goal === "string" && body.goal.trim()
@@ -3911,7 +4014,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
         const workspace = await deps.stateStore.createFactory({
           id: `ws-${randomUUID().slice(0, 8)}`,
-          name: body.name.trim(),
+          name: requestedName,
           ...(goal !== undefined ? { goal } : {}),
           ...(instructions !== undefined ? { instructions } : {}),
           definitionMode,
@@ -3930,7 +4033,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           factoryId: workspace.id,
           payload: workspace,
         });
-        return sendFactory({ factory: workspace }, 201);
+        return sendFactory({ factory: workspace, existing: false }, 201);
       }
 
       const workspaceMessagesMatch = factoryApiPath.match(/^\/api\/v1\/factories\/([^/]+)\/messages$/);
@@ -4701,14 +4804,18 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           parentRaw === null ? undefined : parentRaw === "" || parentRaw === "null" ? null : parentRaw;
         const tag = url.searchParams.get("tag")?.trim() || undefined;
         const limit = clampQueryLimit(url.searchParams.get("limit"), 50, 200);
+        const cursorCheck = parseListCursor(url.searchParams.get("cursor"));
+        if (!cursorCheck.ok) return sendFactory({ error: cursorCheck.error }, 400);
 
         const tasks = await deps.stateStore.listTasks(factoryId, {
           ...(statuses ? { status: statuses } : {}),
           ...(parentTaskId !== undefined ? { parentTaskId } : {}),
           ...(tag ? { tag } : {}),
-          limit,
+          ...(cursorCheck.cursor ? { cursor: cursorCheck.cursor } : {}),
+          limit: limit + 1,
         });
-        return sendFactory({ tasks });
+        const { page, nextCursor } = splitPage(tasks, limit, cursorOfUpdated);
+        return sendFactory({ tasks: page, ...(nextCursor ? { nextCursor } : {}) });
       }
 
       if (workspaceTasksMatch && req.method === "POST") {
@@ -5592,13 +5699,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
         const prefixRaw = url.searchParams.get("prefix") ?? undefined;
         const limit = clampQueryLimit(url.searchParams.get("limit"), 100, 200);
+        const cursorCheck = parseListCursor(url.searchParams.get("cursor"));
+        if (!cursorCheck.ok) return sendFactory({ error: cursorCheck.error }, 400);
         try {
           const prefix = normalizeFactoryLibraryPrefix(prefixRaw);
           const documents = await deps.stateStore.listLibraryDocuments(factoryId, {
             ...(prefix !== undefined ? { prefix } : {}),
-            limit,
+            ...(cursorCheck.cursor ? { cursor: cursorCheck.cursor } : {}),
+            limit: limit + 1,
           });
-          return sendFactory({ documents });
+          const { page, nextCursor } = splitPage(documents, limit, cursorOfPath);
+          return sendFactory({ documents: page, ...(nextCursor ? { nextCursor } : {}) });
         } catch (err) {
           if (err instanceof FactoryLibraryError) {
             return sendFactory(
@@ -5636,6 +5747,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           summary?: unknown;
           expectedVersion?: unknown;
           expectedEtag?: unknown;
+          ifNotExists?: unknown;
         };
         try {
           body = (await req.json()) as typeof body;
@@ -5649,6 +5761,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if (typeof body.content !== "string") {
           return sendFactory({ error: "Field 'content' must be a string." }, 400);
         }
+        const ifNotExistsCheck = parseIfNotExistsFlag(body.ifNotExists, url);
+        if (!ifNotExistsCheck.ok) return sendFactory({ error: ifNotExistsCheck.error }, 400);
         const encoding = body.encoding ?? "utf-8";
         if (encoding !== "utf-8" && encoding !== "base64") {
           return sendFactory(
@@ -5698,6 +5812,40 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const payloadContent: string | Uint8Array =
           encoding === "base64" ? new Uint8Array(Buffer.from(body.content, "base64")) : body.content;
 
+        if (ifNotExistsCheck.value) {
+          try {
+            const normalizedPath = normalizeFactoryLibraryPath(body.path);
+            const existing = await factoryLibrary.readDocument(factoryId, { path: normalizedPath });
+            if (existing) {
+              return sendFactory(
+                {
+                  document: existing.document,
+                  ...(existing.revision ? { revision: existing.revision } : {}),
+                  content: existing.isText
+                    ? existing.text!
+                    : Buffer.from(existing.content).toString("base64"),
+                  encoding: existing.isText ? "utf-8" : "base64",
+                  existing: true,
+                },
+                200,
+                { etag: `"${existing.document.etag}"` },
+              );
+            }
+          } catch (err) {
+            if (err instanceof FactoryLibraryError) {
+              return sendFactory(
+                {
+                  error: err.message,
+                  code: conflictCodeFor(err.code),
+                  ...(err.details ? { details: err.details } : {}),
+                },
+                err.status,
+              );
+            }
+            throw err;
+          }
+        }
+
         try {
           const redactors = await getWorkspaceRedactors();
           const result = await factoryLibrary.writeDocument({
@@ -5738,6 +5886,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               document: result.document,
               revision: result.revision,
               created: result.created,
+              existing: false,
             },
             result.created ? 201 : 200,
             { etag: `"${result.document.etag}"` },
@@ -5947,9 +6096,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         filterTask = resolvedTask.task;
       }
 
+      const cursorCheck = parseListCursor(url.searchParams.get("cursor"));
+      if (!cursorCheck.ok) return jsonResponse({ error: cursorCheck.error }, 400);
+      const cursor = cursorCheck.cursor;
+
       const agentRuns: Record<string, unknown>[] = [];
+      let agentNextCursor: string | undefined;
       if (kindFilter === "agent" || kindFilter === "all") {
         if (!(standaloneParam === "true" && kindFilter === "all")) {
+          const deepList = Boolean(repoParam || filterTask);
           let runs = await deps.stateStore.listRuns({
             ...(statuses
               ? { status: statuses as RunStatus[] }
@@ -5958,7 +6113,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             ...(parentRunIdParam ? { parentRunId: parentRunIdParam } : {}),
             ...(standaloneParam === "true" ? { standaloneOnly: true } : {}),
             ...(!scoped && factoryIdParam ? { factoryId: factoryIdParam } : {}),
-            limit: repoParam || filterTask ? REPO_FILTER_DEPTH : scoped ? Math.max(limit, 500) : limit,
+            ...(cursor ? { cursor } : {}),
+            limit: deepList ? REPO_FILTER_DEPTH : scoped ? Math.max(limit + 1, 500) : limit + 1,
           });
           if (scoped) {
             const cache = new Map<string, string | undefined>();
@@ -5983,25 +6139,35 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             );
           }
           if (repoParam) {
-            runs = (await keepWithRepo(repoParam, runs, (run) => run.repoSpec)).slice(0, limit);
-          } else if (filterTask || scoped) {
-            runs = runs.slice(0, limit);
+            runs = await keepWithRepo(repoParam, runs, (run) => run.repoSpec);
           }
-          for (const run of runs) agentRuns.push(agentRunSummary(run));
+          if (kindFilter === "all") {
+            for (const run of runs.slice(0, limit + 1)) agentRuns.push(agentRunSummary(run));
+          } else {
+            const { page, nextCursor } = splitPage(runs, limit, cursorOfUpdated);
+            agentNextCursor = nextCursor;
+            for (const run of page) agentRuns.push(agentRunSummary(run));
+          }
         }
       }
 
       const blueprintRuns: Record<string, unknown>[] = [];
+      let blueprintNextCursor: string | undefined;
       const blueprintGraphs: Record<string, BlueprintGraphPayload> = {};
       if (kindFilter === "blueprint" || kindFilter === "all") {
         const includeBlueprints = !(standaloneParam === "true");
         if (includeBlueprints) {
           const needDeepList = Boolean(repoParam || filterTask);
+          const fetchLimit = needDeepList
+            ? REPO_FILTER_DEPTH
+            : factoryIdParam
+              ? limit + 1
+              : scoped
+                ? Math.max(limit + 1, 500)
+                : limit + 1;
           let tasks = factoryIdParam && !needDeepList
-            ? await deps.stateStore.listBlueprintRunsForFactory(factoryIdParam, limit)
-            : await deps.stateStore.listBlueprintRuns(
-                needDeepList ? REPO_FILTER_DEPTH : scoped ? Math.max(limit, 500) : limit,
-              );
+            ? await deps.stateStore.listBlueprintRunsForFactory(factoryIdParam, fetchLimit, cursor)
+            : await deps.stateStore.listBlueprintRuns(fetchLimit, cursor);
           if (!scoped && (!factoryIdParam || needDeepList)) {
             if (factoryIdParam) {
               tasks = tasks.filter((task) => task.factoryId === factoryIdParam);
@@ -6038,7 +6204,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               task.triggerPayload?._repo as RunRepoSpec | undefined;
             tasks = await keepWithRepo(repoParam, tasks, getRepo);
           }
-          tasks = tasks.slice(0, limit);
+          if (kindFilter === "all") {
+            tasks = tasks.slice(0, limit + 1);
+          } else {
+            const { page, nextCursor } = splitPage(tasks, limit, cursorOfUpdated);
+            tasks = page;
+            blueprintNextCursor = nextCursor;
+          }
           const items = await Promise.all(tasks.map((task) => buildBlueprintRunListItem(task)));
           for (const item of items) blueprintRuns.push(blueprintRunSummaryFromItem(item));
           for (const task of tasks) {
@@ -6050,17 +6222,40 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
 
       if (kindFilter === "agent") {
-        return jsonResponse({ runs: agentRuns });
+        return jsonResponse({
+          runs: agentRuns,
+          ...(agentNextCursor ? { nextCursor: agentNextCursor } : {}),
+        });
       }
       if (kindFilter === "blueprint") {
-        return jsonResponse({ runs: blueprintRuns, blueprints: blueprintGraphs });
+        return jsonResponse({
+          runs: blueprintRuns,
+          blueprints: blueprintGraphs,
+          ...(blueprintNextCursor ? { nextCursor: blueprintNextCursor } : {}),
+        });
       }
       const combined = [...agentRuns, ...blueprintRuns].sort((a, b) => {
         const aTime = String(a.updatedAt ?? a.createdAt ?? "");
         const bTime = String(b.updatedAt ?? b.createdAt ?? "");
-        return bTime.localeCompare(aTime);
+        const timeCmp = bTime.localeCompare(aTime);
+        if (timeCmp !== 0) return timeCmp;
+        return String(b.id ?? "").localeCompare(String(a.id ?? ""));
       });
-      return jsonResponse({ runs: combined.slice(0, limit), blueprints: blueprintGraphs });
+      const { page: combinedPage, nextCursor: combinedNextCursor } = splitPage(
+        combined,
+        limit,
+        (item) =>
+          cursorOfUpdated({
+            id: String(item.id ?? ""),
+            ...(item.updatedAt !== undefined ? { updatedAt: String(item.updatedAt) } : {}),
+            ...(item.createdAt !== undefined ? { createdAt: String(item.createdAt) } : {}),
+          }),
+      );
+      return jsonResponse({
+        runs: combinedPage,
+        blueprints: blueprintGraphs,
+        ...(combinedNextCursor ? { nextCursor: combinedNextCursor } : {}),
+      });
     }
 
     if (pathname === "/api/v1/runs" && req.method === "POST") {
@@ -7249,8 +7444,111 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     );
   };
 
+  const IDEMPOTENT_HTTP_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+  const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+  const idempotencyPrincipal = (req: Request, principal: AuthenticatedPrincipal | null): string => {
+    if (!principal) return "anonymous";
+    const credential =
+      req.headers.get("authorization") ??
+      req.headers.get("x-api-key") ??
+      req.headers.get("cookie") ??
+      new URL(req.url).searchParams.get("token") ??
+      "";
+    const fingerprint = credential
+      ? createHash("sha256").update(credential).digest("hex")
+      : "none";
+    return [
+      principal.user,
+      principal.role,
+      principal.factories ? principal.factories.join("+") : "*",
+      fingerprint,
+    ].join("\u0000");
+  };
+
+  const handleIdempotentRequest = async (req: Request): Promise<Response> => {
+    const url = new URL(req.url);
+    const rawKey = req.headers.get("idempotency-key");
+    if (
+      !rawKey ||
+      !IDEMPOTENT_HTTP_METHODS.has(req.method.toUpperCase()) ||
+      !url.pathname.startsWith("/api/")
+    ) {
+      return handleRequest(req);
+    }
+    const key = rawKey.trim();
+    if (!key || key.length > 255 || /[\u0000-\u001f\u007f]/.test(key)) {
+      return jsonResponse(
+        {
+          error: "Idempotency-Key must be 1-255 printable characters.",
+          code: "INVALID_IDEMPOTENCY_KEY",
+        },
+        400,
+      );
+    }
+    // Invalid credentials are handled by the route's normal auth middleware.
+    const authResult = authenticateRequest(req, authConfig);
+    if (!authResult.ok) return handleRequest(req);
+
+    const method = req.method.toUpperCase();
+    const pathWithQuery = `${url.pathname}${url.search}`;
+    const requestHash = createHash("sha256")
+      .update(new Uint8Array(await req.clone().arrayBuffer()))
+      .digest("hex");
+    const keyHash = createHash("sha256").update(key, "utf8").digest("hex");
+    const principal = idempotencyPrincipal(req, authResult.principal);
+    const now = new Date();
+    const nowIso = now.toISOString();
+    await deps.stateStore.purgeExpiredIdempotencyKeys(nowIso).catch(() => {});
+    const previous = await deps.stateStore.getIdempotencyKey(principal, keyHash);
+    if (previous) {
+      if (Date.parse(previous.expiresAt) > now.getTime()) {
+        if (
+          previous.method === method &&
+          previous.path === pathWithQuery &&
+          previous.requestHash === requestHash
+        ) {
+          return new Response(previous.responseBody, {
+            status: previous.responseStatus,
+            headers: {
+              "content-type": "application/json; charset=utf-8",
+              "cache-control": "no-store",
+              "idempotency-replayed": "true",
+            },
+          });
+        }
+        return jsonResponse(
+          {
+            error: "Idempotency-Key was already used with a different request.",
+            code: "IDEMPOTENCY_KEY_CONFLICT",
+          },
+          409,
+        );
+      }
+      await deps.stateStore.purgeExpiredIdempotencyKeys(nowIso).catch(() => {});
+    }
+
+    const response = await handleRequest(req);
+    const responseBody = await response.text();
+    await deps.stateStore.saveIdempotencyKey({
+      principal,
+      keyHash,
+      method,
+      path: pathWithQuery,
+      requestHash,
+      responseStatus: response.status,
+      responseBody,
+      createdAt: nowIso,
+      expiresAt: new Date(now.getTime() + IDEMPOTENCY_TTL_MS).toISOString(),
+    });
+    return new Response(responseBody, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: new Headers(response.headers),
+    });
+  };
+
   return async (req: Request): Promise<Response> => {
-    const res = await handleRequest(req);
+    const res = await handleIdempotentRequest(req);
     if (res.headers.has("Deprecation")) return res;
     const pathname = new URL(req.url).pathname;
     if (pathname === "/api/v1/workspaces" || pathname.startsWith("/api/v1/workspaces/")) {

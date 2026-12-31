@@ -472,3 +472,22 @@ export const pgWebhookDeliveries = pgTable(
   },
   (t) => [primaryKey({ columns: [t.webhookName, t.deliveryId] })],
 );
+
+export const pgIdempotencyKeys = pgTable(
+  "idempotency_keys",
+  {
+    principal: text("principal").notNull(),
+    keyHash: text("key_hash").notNull(),
+    method: text("method").notNull(),
+    path: text("path").notNull(),
+    requestHash: text("request_hash").notNull(),
+    responseStatus: integer("response_status").notNull(),
+    responseBody: text("response_body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.principal, t.keyHash] }),
+    index("idx_idempotency_keys_expires").on(t.expiresAt),
+  ],
+);

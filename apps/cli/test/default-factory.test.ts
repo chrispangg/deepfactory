@@ -267,7 +267,7 @@ describe("self-hosting root factory/", () => {
     expect(resolveFactoryDir({ cwd: empty, env: {} })).toBe(empty);
   });
 
-  test("CLI defaults to root factory/ while --factory, --dir, positional, and env overrides still win", async () => {
+  test("CLI defaults to root factory/ while --factory-dir, --dir, positional, and env overrides still win", async () => {
     const prevNew = process.env.DEEPFACTORY_FACTORY_DIR;
     const prevOld = process.env.SPECFOUNDRY_FACTORY_DIR;
     delete process.env.DEEPFACTORY_FACTORY_DIR;
@@ -278,7 +278,7 @@ describe("self-hosting root factory/", () => {
       expect(def.code).toBe(0);
       expect(JSON.parse(def.stdout).factoryName).toBe("deepfactory");
 
-      const viaFactoryFlag = await captureCli(["validate", "--factory", SAMPLE_FACTORY, "--json"]);
+      const viaFactoryFlag = await captureCli(["validate", "--factory-dir", SAMPLE_FACTORY, "--json"]);
       expect(viaFactoryFlag.code).toBe(0);
       expect(JSON.parse(viaFactoryFlag.stdout).factoryName).toBe("acme-engineering");
 
@@ -300,8 +300,8 @@ describe("self-hosting root factory/", () => {
       expect(viaNewEnv.code).toBe(0);
       expect(JSON.parse(viaNewEnv.stdout).factoryName).toBe("deepfactory");
 
-      // Explicit --factory beats DEEPFACTORY_FACTORY_DIR
-      const explicitWins = await captureCli(["validate", "--factory", SAMPLE_FACTORY, "--json"]);
+      // Explicit --factory-dir beats DEEPFACTORY_FACTORY_DIR
+      const explicitWins = await captureCli(["validate", "--factory-dir", SAMPLE_FACTORY, "--json"]);
       expect(explicitWins.code).toBe(0);
       expect(JSON.parse(explicitWins.stdout).factoryName).toBe("acme-engineering");
     } finally {

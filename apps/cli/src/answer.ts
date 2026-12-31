@@ -6,6 +6,7 @@ import { describeAnswer, describeQuestion } from "./chat-lines.ts";
 import { CliError } from "./cli-error.ts";
 import { type Context, findWork, orNotFound } from "./find-work.ts";
 import { COMMAND } from "./names.ts";
+import { providedIdempotencyKey } from "./safety.ts";
 import { RefusedError, UnavailableError } from "./server-api.ts";
 import { cleanText } from "./servers.ts";
 
@@ -23,11 +24,18 @@ function report({ io, api, server, flags }: Context, chat: Chat, result: string,
 }
 
 /** Sends what must not get lost without a word when the connection drops. */
-async function post<T>({ api }: Context, path: string, body: object, ifUnsure: string): Promise<T> {
+async function post<T>(context: Context, path: string, body: object, ifUnsure: string): Promise<T> {
+  const { api, flags } = context;
+  const idempotencyKey = providedIdempotencyKey(flags);
   try {
-    return await api.request<T>(path, { body });
+    return await api.request<T>(path, {
+      body,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    });
   } catch (err) {
-    if (err instanceof UnavailableError) throw new CliError(`${err.message}\n${ifUnsure}`);
+    if (err instanceof UnavailableError) {
+      throw new CliError(`${err.message}\n${ifUnsure}`, 2, err.kind);
+    }
     throw err;
   }
 }
@@ -50,7 +58,7 @@ async function answer(context: Context, command: string, reply: { answer: string
   /** The same answer from someone else, or from an earlier try whose reply got lost, is as good as this one. */
   const acceptOther = (other: Answer, problem: string) => {
     if (other.answer !== reply.answer || (reply.note && other.note !== reply.note)) {
-      throw new CliError(`${problem} ${describeAnswer(other)}`);
+      throw new CliError(`${problem} ${describeAnswer(other)}`, 2, "conflict");
     }
     return report(context, chat, reply.answer, `Already answered. ${describeAnswer(other)}`);
   };
@@ -61,6 +69,8 @@ async function answer(context: Context, command: string, reply: { answer: string
   if (another) {
     throw new CliError(
       `${open.length} approvals are open on ${chat.id}. Say which with --stage:\n${describeHowToAnswer(chat, open, server.sameServer)}`,
+      2,
+      "bad_input",
     );
   }
   if (!gate) {
@@ -71,7 +81,7 @@ async function answer(context: Context, command: string, reply: { answer: string
       .filter((asked) => asked.status === "answered" && isWanted(asked))
       .sort((a, b) => Date.parse(a.answeredAt ?? "") - Date.parse(b.answeredAt ?? ""))
       .at(-1);
-    if (!last || chat.request.state === "stopped") throw new CliError(problem);
+    if (!last || chat.request.state === "stopped") throw new CliError(problem, 2, "bad_input");
     return acceptOther(toAnswer(last), `${problem} The last answer was:`);
   }
   // Someone who named no ID should still see what they answered.
@@ -109,9 +119,9 @@ export async function reply(context: Context, content: string, id?: string): Pro
   const open = getOpenGates(chat);
   // It could be meant as an answer, unless they named a stage that's still working.
   if (open.length > 0 && stage === undefined) {
-    throw new CliError(`${chat.id} is waiting for an approval. Answer it with:\n${describeHowToAnswer(chat, open, server.sameServer)}`);
+    throw new CliError(`${chat.id} is waiting for an approval. Answer it with:\n${describeHowToAnswer(chat, open, server.sameServer)}`, 2, "bad_input");
   }
-  if (chat.request.state === "stopping") throw new CliError(`${chat.id} is stopping, so it can't take a message.`);
+  if (chat.request.state === "stopping") throw new CliError(`${chat.id} is stopping, so it can't take a message.`, 2, "conflict");
   const working = chat.activeRuns.filter(({ status }) => status !== "cancelling");
   const [activeRun, another] = stage === undefined ? working : working.filter(({ stageName }) => stageName === stage);
   if (another || (stage !== undefined && !activeRun)) {
@@ -120,6 +130,8 @@ export async function reply(context: Context, content: string, id?: string): Pro
       another
         ? `Several agents are working on ${chat.id}. Say which with --stage: ${names}.`
         : `No agent is working on '${cleanText(stage)}' in ${chat.id}.${names ? ` These are: ${names}.` : ""}`,
+      2,
+      "bad_input",
     );
   }
   if (blueprintRunId && !activeRun) {
@@ -127,6 +139,8 @@ export async function reply(context: Context, content: string, id?: string): Pro
       canStopTask
         ? `No agent is working on ${chat.id} right now. Try again in a moment.`
         : `${chat.id} has ended, so it can't take a message. Send new work with '${COMMAND} send', or carry on from ${api.getChatUrl(chat.id)}`,
+      2,
+      "bad_input",
     );
   }
   await post(
@@ -146,10 +160,10 @@ export async function reply(context: Context, content: string, id?: string): Pro
 export async function stop(context: Context, id?: string): Promise<number> {
   const chat = await findChat(context, "stop", id);
   const { activeRun, blueprintRunId, canStopTask, request } = chat;
-  if (request.isOpeningPr) throw new CliError(`${chat.id} is opening its pull request, so it can't be stopped any more.`);
+  if (request.isOpeningPr) throw new CliError(`${chat.id} is opening its pull request, so it can't be stopped any more.`, 2, "conflict");
   if (request.state === "stopping") return report(context, chat, "stopping", "Already stopping.");
   if (request.state === "stopped") return report(context, chat, "stopped", "Already stopped.");
-  if (!canStopTask && !activeRun) throw new CliError(`${chat.id} has already ended.`);
+  if (!canStopTask && !activeRun) throw new CliError(`${chat.id} has already ended.`, 2, "conflict");
 
   const path = blueprintRunId && canStopTask ? `/api/tasks/${encodeURIComponent(blueprintRunId)}/cancel` : `/api/v1/runs/${encodeURIComponent(activeRun!.id)}/cancel`;
   const { task, run } = await post<{ task?: BlueprintRunRecord; run?: RunRecord }>(
@@ -159,6 +173,6 @@ export async function stop(context: Context, id?: string): Promise<number> {
     "It may be stopping. It's safe to run the same command again.",
   );
   const status = (task ?? run)?.status;
-  if (status === "succeeded" || status === "failed") throw new CliError(`${chat.id} has already ended.`);
+  if (status === "succeeded" || status === "failed") throw new CliError(`${chat.id} has already ended.`, 2, "conflict");
   return status === "cancelled" ? report(context, chat, "stopped", "Stopped.") : report(context, chat, "stopping", "Stopping.");
 }

@@ -17,7 +17,7 @@ deepfactory validate examples/sample-factory
 Valid Open Factory Spec v0.2.0: acme-engineering (3 workers, 1 runners, 4 blueprint stages, 1 scorers)
 ```
 
-Pass `--json` in CI pipelines to receive machine-readable counts and diagnostics (exits `1` on any error):
+Pass `--format json` (or the `--json` alias) in CI pipelines to receive machine-readable counts and diagnostics (exits `1` on any error, in both legacy and agent exit-code modes). `--jq <expr>` can filter the JSON without a system `jq` binary: `deepfactory validate examples/sample-factory --format json --jq '{ok, factoryName}'`.
 
 ```bash
 deepfactory validate examples/sample-factory --json
@@ -64,6 +64,8 @@ For a private repo, set the same git token the server uses, such as `GITHUB_TOKE
 ## `deepfactory inspect`
 
 Prints the fully flattened `CompiledFactory` IR after applying `workerDefaults`, `scorerDefaults`, skill inheritance, and `runnerHash` calculation:
+
+Use `--factory-dir <path>` to point at another definition directory (the legacy path-style `--factory <path>` warns and still works on local/runtime commands; `--dir <path>` is an alias).
 
 ```bash
 # Full factory summary

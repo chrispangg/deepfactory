@@ -17,6 +17,11 @@ export type * from "./events.ts";
 export { buildGitAuthArgs } from "./git-auth.ts";
 export type * from "./ports.ts";
 export {
+  decodePageCursor,
+  encodePageCursor,
+  type PageCursor,
+} from "./pagination.ts";
+export {
   DEFAULT_SANDBOX_IMAGE,
   getRepoKey,
   ModelRouteError,

@@ -124,6 +124,8 @@ describe("the server's version", () => {
           "repo-check",
           "repo-commit",
           "repo-filter",
+          "cursor-pagination",
+          "idempotency-keys",
           "manager",
           "foreman",
         ],

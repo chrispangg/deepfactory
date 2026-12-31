@@ -117,6 +117,17 @@ describe("approve and revise", () => {
     expect(await run(["approve"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^First\n/) });
   }, 60_000);
 
+  test("agent exit mode maps an answered-gate mismatch to conflict 4 while legacy stays 2", async () => {
+    const { server } = await connect(WITH_APPROVAL);
+    const id = await send("Fix it");
+    await server.waitForGate(id);
+    expect((await run(["approve", id])).code).toBe(0);
+    expect((await run(["revise", "Smaller", id])).code).toBe(2);
+    const agent = await run(["revise", "Smaller", id, "--exit-codes=agent"]);
+    expect(agent.code).toBe(4);
+    expect(agent.stderr).toContain("isn't waiting for an approval");
+  }, 30_000);
+
   test("when the reply gets lost, says so, and the same answer isn't used twice", async () => {
     const { server } = await connect(WITH_APPROVAL);
     const id = await send("Fix it");
