@@ -78,9 +78,8 @@ DECLARE
   owner_id TEXT;
   owner_name TEXT;
   has_legacy BOOLEAN;
-  u RECORD;
+  usr RECORD;
   personal_id TEXT;
-  f RECORD;
   now_ts TIMESTAMPTZ := NOW();
 BEGIN
   SELECT id, name INTO owner_id, owner_name
@@ -149,20 +148,20 @@ BEGIN
     ON CONFLICT (factory_id, user_id) DO NOTHING;
   END IF;
 
-  FOR u IN SELECT id, name, email FROM auth_users ORDER BY created_at ASC, id ASC LOOP
+  FOR usr IN SELECT id, name, email FROM auth_users ORDER BY created_at ASC, id ASC LOOP
     SELECT id INTO personal_id FROM factories
-    WHERE kind = 'personal' AND owner_user_id = u.id
+    WHERE kind = 'personal' AND owner_user_id = usr.id
     LIMIT 1;
     IF personal_id IS NULL THEN
-      personal_id := 'pf-' || substr(md5(u.id), 1, 8);
+      personal_id := 'pf-' || substr(md5(usr.id), 1, 8);
       INSERT INTO factories
         (id, name, definition_mode, repos_json, status, version, wake_count_window, next_task_seq, organization_id, team_id, owner_user_id, kind, created_at, updated_at)
       VALUES
-        (personal_id, COALESCE(NULLIF(u.name, ''), NULLIF(u.email, ''), 'Personal') || ' Personal Factory', 'auto', '[]', 'active', 0, 0, 1, NULL, NULL, u.id, 'personal', now_ts, now_ts)
+        (personal_id, COALESCE(NULLIF(usr.name, ''), NULLIF(usr.email, ''), 'Personal') || ' Personal Factory', 'auto', '[]', 'active', 0, 0, 1, NULL, NULL, usr.id, 'personal', now_ts, now_ts)
       ON CONFLICT (id) DO NOTHING;
     END IF;
     INSERT INTO factory_members (factory_id, user_id, role, created_at)
-    VALUES (personal_id, u.id, 'owner', now_ts)
+    VALUES (personal_id, usr.id, 'owner', now_ts)
     ON CONFLICT (factory_id, user_id) DO NOTHING;
   END LOOP;
 
