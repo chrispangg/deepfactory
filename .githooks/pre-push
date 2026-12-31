@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Rebuilds the deepfactory CLI bundled in .agents/skills/deepfactory-coordinator when a push
+# changes the CLI source or the coordinator skill (which is embedded into the CLI binary).
+# Install once per clone: git config core.hooksPath .githooks
+# Skip with DEEPFACTORY_SKIP_CLI_SKILL_BUILD=1.
+set -euo pipefail
+
+if [[ "${DEEPFACTORY_SKIP_CLI_SKILL_BUILD:-}" == "1" ]]; then
+  exit 0
+fi
+
+REPO="$(git rev-parse --show-toplevel)"
+REBUILD="$REPO/.agents/skills/deepfactory-coordinator/scripts/rebuild-cli.sh"
+if [[ ! -x "$REBUILD" ]]; then
+  exit 0
+fi
+
+ZERO="0000000000000000000000000000000000000000"
+changed=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [[ -z "${local_sha:-}" || "$local_sha" == "$ZERO" ]] && continue
+  if [[ -z "${remote_sha:-}" || "$remote_sha" == "$ZERO" ]]; then
+    base="$(git merge-base origin/main "$local_sha" 2>/dev/null || true)"
+    if [[ -z "$base" ]]; then
+      base="$(git rev-list --max-parents=0 "$local_sha" | head -1)"
+    fi
+  else
+    base="$remote_sha"
+  fi
+  if [[ -z "$base" ]] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    base="$(git merge-base origin/main "$local_sha" 2>/dev/null || true)"
+  fi
+  [[ -z "$base" ]] && continue
+  if git diff --name-only "$base" "$local_sha" | grep -Eq '^(apps/cli/|\.agents/skills/deepfactory-coordinator/)'; then
+    changed=1
+    break
+  fi
+done
+
+if [[ "$changed" == "1" ]]; then
+  echo "[pre-push] CLI changed — rebuilding deepfactory binary into .agents/skills/deepfactory-coordinator/bin..." >&2
+  if ! "$REBUILD" "$REPO" >&2; then
+    echo "[pre-push] CLI rebuild failed; push aborted. Re-run with DEEPFACTORY_SKIP_CLI_SKILL_BUILD=1 to push without updating the binary." >&2
+    exit 1
+  fi
+fi
+exit 0

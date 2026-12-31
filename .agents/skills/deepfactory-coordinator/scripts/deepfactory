@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Runs the compiled, single-file deepfactory CLI bundled in this skill when present,
+# falling back to the repo's CLI source via Bun so a fresh clone works too.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$HERE/../../.." && pwd)"
+BIN="$HERE/bin/deepfactory"
+if [[ -x "$BIN" ]]; then
+  exec "$BIN" "$@"
+fi
+if command -v bun >/dev/null 2>&1; then
+  exec bun "$REPO/apps/cli/src/index.ts" "$@"
+fi
+if command -v deepfactory >/dev/null 2>&1; then
+  exec deepfactory "$@"
+fi
+echo "deepfactory binary not built and bun not found; run 'bun run build:web && bun run build:cli'" >&2
+exit 1

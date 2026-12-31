@@ -9,6 +9,20 @@ Use this skill when acting as a coordinator for a Factory: you plan, create and 
 
 Run `deepfactory docs agents` for the installed command/flag reference. Server docs are at `/llms.txt` and `/llms-full.txt`; `deepfactory api info [operation]` lists REST operations when no named command exists.
 
+## Use the CLI From This Repo
+
+`deepfactory` is the primary control path everywhere in this skill. The CLI source lives in `apps/cli/`; the repo builds it as a standalone single-file binary with Bun:
+
+```bash
+bun run build:web && bun run build:cli   # → dist/deepfactory (embeds CLI + web UI + this skill)
+.agents/skills/deepfactory-coordinator/scripts/rebuild-cli.sh  # rebuilds into the skill's gitignored bin/
+.agents/skills/deepfactory-coordinator/scripts/deepfactory --help
+```
+
+- `scripts/deepfactory` runs the skill's compiled `bin/deepfactory` when built and falls back to `bun apps/cli/src/index.ts`, so it works from any directory in the repo.
+- `.githooks/pre-push` rebuilds the skill binary automatically when pushed commits touch `apps/cli/` or this skill. Enable it once per clone with `git config core.hooksPath .githooks`; skip a push with `DEEPFACTORY_SKIP_CLI_SKILL_BUILD=1`.
+- Keep this file as the single source of the coordinator skill: `deepfactory setup` installs it and `build:cli` embeds it. Do not maintain a separate personal copy.
+
 ## Vocabulary
 
 Use these terms in briefs, reports, and Library documents:
@@ -125,6 +139,12 @@ deepfactory task create "Audit retry handling" --factory docs --start --kind age
 
 Prefer a **Blueprint Run** for multi-stage feature work and an **Agent Run** for scoped fixes or investigations when the Factory definition supports them; respect the Factory's dispatch defaults and worker names. `--kind` defaults to `blueprint` unless `--worker` is passed (which implies `agent`). Incompatible flags are rejected before starting.
 
+`runs start` / `task create --start` expose `--repo <owner/name>` but not yet `baseBranch`, `workingBranch`, `autoCreatePr`, or `prDraft`. When a Run needs those repo-spec fields, use the CLI's REST fallback with an idempotency key (same CLI and auth):
+
+```bash
+deepfactory api POST /api/v1/runs --body @/tmp/run.json --idempotency-key <key> --format json
+```
+
 Always record and report the returned Task key/id, Run id/kind/status, and `nextCommands`. Include clickable UI links/IDs in reports: `<server>/chat?id=<run-id>` for a Run and `<server>/manager?id=<factory-id>` for the Factory/Tasks.
 
 ### 4. Track and Report
@@ -138,7 +158,7 @@ deepfactory runs events <run-id> --after-seq 0
 deepfactory runs diff <run-id>
 ```
 
-Poll every 15–30 seconds (or follow) until the Run is terminal or waits on a gate; do not busy-loop. Report status, cost, PR URL, failures, and the next action. On failure, inspect the error, events, and diff first:
+Poll until the Run is terminal or waits on a gate: **3–5 minutes** between checks while the Run is early/normal, then accelerate (2 min → 1 min → 30–60 s) as elapsed time, budget usage, or final stage/handoff indicates completion. (`runs follow` is fine when blocking is safe; avoid tight busy loops.) Report status, cost, PR URL, head SHA, failures, and the next action proactively. On failure, inspect the error, events, and diff first:
 
 - **Transient infrastructure failure:** retry once or twice. Blueprint Runs use `deepfactory runs retry <run-id>` (or `blueprint retry`). Agent Runs do not support `runs retry`; use `deepfactory runs followup <run-id> "<message>"` or start a new Agent Run linked to the Task (`deepfactory runs start --factory docs --task DF-1 --prompt "..." --kind agent --worker ...`).
 - **Genuine task/configuration error:** update the Task description/brief (`deepfactory task update DF-1 --factory docs --description-file -`) and start a new attempt; do not blind-retry.
@@ -166,8 +186,9 @@ In agent exit-code mode, `runs follow` with no TTY exits `8` and reports the ope
 ### 6. Review and Merge PRs
 
 - Inspect `deepfactory runs diff <run-id>` and the Task's `prRefs` (`deepfactory task show <key> --factory <f> --format json`). A Task can link many Runs and PRs; keep links current with `task link-run`, `task unlink-run`, `task add-pr`, and `task remove-pr`.
+- **PR bodies** use the repo `pr` skill (`.agents/skills/pr/SKILL.md`): `## Summary` with a small diagram/diff/tree, `## Evidence` with **Before:** / **After:** (screenshots or exact command output), `## Merge Danger` with **Door:** and **Blast Radius:**. Keep prose brief, use domain language from `GLOSSARY.md`, and skip preambles. Require dispatched agents to format their final message this way because it becomes the PR body.
 - Check the diff, tests, docs, and verification evidence. Never claim verification without the actual command output.
-- Fix failing checks by starting/linking a scoped Agent Run/followup or retrying the Blueprint Run with the exact failing test/check. If dispatching a fix agent, include the exact failure, branch/PR base, and verification command.
+- **Poll PR checks** until all checks are green before taking the next step or merging: check every 3–5 min early and faster near completion; use PR check/log tools (`pull_request_read`, `ci_logs`, etc.). On failure, fetch the failing logs and dispatch/apply a fix with the exact failure, branch/PR base, and verification command.
 - Merge in dependency/conflict order: independent foundation PRs first; when later PRs touch the same files, rebase/merge the latest base, resolve conflicts, check semantic interactions, rerun checks, then merge. Prefer squash merges unless the repo says otherwise.
 - After merging changes that affect a deployed server, wait for deployment and retest the affected workflow with small probes.
 
@@ -221,7 +242,7 @@ Each Task brief must be self-contained (dispatched agents do not see your contex
 - Install dependencies and run real checks: `bun install --frozen-lockfile`, targeted tests, `bun run typecheck`, builds/docs checks, and full `bun run verify` when feasible. If `~/.specfoundry-services.env` exists, source it for the PostgreSQL/Docker test flags; report any skipped tests and re-run flakes standalone. Keep scratch/tools under `/tmp`, never in the repo.
 - For UI or workflow changes, capture real before/after screenshots and/or a short video/GIF with Playwright Chromium, commit them in the branch, and include them in the PR body. Use clearly labelled mockups only if a browser genuinely cannot be installed.
 - Commit to the working branch with DCO sign-off (`git commit -s`). Dispatched agents do not push or merge; the coordinator/factory pushes branches and opens PRs when configured.
-- Include exact verification commands/output, changed files, and known risks in the final summary (it becomes the PR body).
+- Include exact verification commands/output, changed files, and known risks in the final summary. Format the final message as the PR body using the repo `pr` skill template (`.agents/skills/pr/SKILL.md`: Summary visual, Evidence Before/After, Merge Danger Door/Blast Radius).
 
 ## Copy-Pastable Examples
 
