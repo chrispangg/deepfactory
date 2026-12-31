@@ -4,11 +4,6 @@
  * Signing a commit can call a slow or interactive signer, so tests turn it off for git and for
  * every process they start, whatever the machine's own git config says.
  */
-import { setDefaultTimeout } from "bun:test";
-
-// Integration tests spawn CLI/server subprocesses and can run past Bun's 5s default under CI load.
-setDefaultTimeout(20_000);
-
 // Keep ambient coding-agent markers from adding the coordinator setup hint to existing CLI tests.
 // The agent CLI tests unsets this explicitly where they exercise the hint.
 process.env.DEEPFACTORY_NO_SETUP_HINT ??= "1";
