@@ -286,6 +286,90 @@ export function createAccountsService(options: {
   const resolved = resolveControlPlaneAuthConfig(options.config, env);
 
   let authPromise: Promise<Awaited<ReturnType<typeof betterAuth>>> | null = null;
+  const ensuredPersonalUsers = new Set<string>();
+  const ensurePersonalFactoryOnce = async (user: { id: string; name?: string; email?: string }) => {
+    if (!stateStore.tenancy) return;
+    if (ensuredPersonalUsers.has(user.id)) return;
+    ensuredPersonalUsers.add(user.id);
+    await stateStore.tenancy
+      .ensurePersonalFactory({
+        userId: user.id,
+        ...(user.name ? { userName: user.name } : {}),
+        ...(user.email ? { email: user.email } : {}),
+      })
+      .catch(() => {});
+  };
+
+  const loadTenancyRoles = async (userId: string) => {
+    const tenancy = stateStore.tenancy;
+    if (!tenancy) return {};
+    const [factoryMemberships, organizationMemberships, teamMemberships] = await Promise.all([
+      tenancy.listFactoryMembershipsForUser(userId),
+      tenancy.listOrganizationMembershipsForUser(userId),
+      tenancy.listTeamMembershipsForUser(userId),
+    ]);
+    const factoryRoles: Record<string, "owner" | "manager" | "approver" | "viewer"> = {};
+    for (const membership of factoryMemberships) factoryRoles[membership.factoryId] = membership.role;
+    const organizationRoles: Record<string, "owner" | "admin" | "member"> = {};
+    for (const membership of organizationMemberships) {
+      organizationRoles[membership.organizationId] = membership.role;
+    }
+    const teamRoles: Record<string, "admin" | "member"> = {};
+    for (const membership of teamMemberships) teamRoles[membership.teamId] = membership.role;
+    return {
+      ...(Object.keys(factoryRoles).length > 0 ? { factoryRoles } : {}),
+      ...(Object.keys(organizationRoles).length > 0 ? { organizationRoles } : {}),
+      ...(Object.keys(teamRoles).length > 0 ? { teamRoles } : {}),
+    };
+  };
+
+  const applyScopedInvitation = async (
+    invite: {
+      id: string;
+      tokenHash: string;
+      email: string;
+      targetType: "organization" | "team" | "factory";
+      targetId: string;
+      role: string;
+      expiresAt?: string;
+      acceptedAt?: string;
+      revokedAt?: string;
+    },
+    userId: string,
+  ): Promise<boolean> => {
+    const tenancy = stateStore.tenancy;
+    if (!tenancy) return false;
+    if (invite.acceptedAt || invite.revokedAt) return false;
+    if (invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now()) return false;
+    const now = new Date().toISOString();
+    const accepted = await tenancy.acceptScopedInvitation(invite.id, userId, now);
+    if (!accepted) return false;
+    if (invite.targetType === "organization") {
+      const role =
+        invite.role === "owner" || invite.role === "admin" ? invite.role : "member";
+      await tenancy.upsertOrganizationMember(invite.targetId, userId, role, now);
+    } else if (invite.targetType === "team") {
+      const role = invite.role === "admin" ? "admin" : "member";
+      await tenancy.upsertTeamMember(invite.targetId, userId, role, now);
+      const team = await tenancy.getTeam(invite.targetId);
+      if (team) {
+        const orgMember = await tenancy.getOrganizationMember(team.organizationId, userId);
+        if (!orgMember) {
+          await tenancy.upsertOrganizationMember(team.organizationId, userId, "member", now);
+        }
+      }
+    } else {
+      const role =
+        invite.role === "owner" ||
+        invite.role === "manager" ||
+        invite.role === "approver" ||
+        invite.role === "viewer"
+          ? invite.role
+          : "viewer";
+      await tenancy.upsertFactoryMember(invite.targetId, userId, role, now);
+    }
+    return true;
+  };
 
   const initAuth = async () => {
     let secret = resolved.sessionSecret;
@@ -305,17 +389,30 @@ export function createAccountsService(options: {
       email: string | undefined,
     ) => {
       if (!token || !email) return { ok: false as const, reason: "invitation_required" };
-      const invite = await authStore.getInvitationByTokenHash(sha256Hex(token));
-      if (!invite) return { ok: false as const, reason: "invitation_invalid" };
-      if (invite.acceptedAt) return { ok: false as const, reason: "invitation_used" };
-      if (invite.revokedAt) return { ok: false as const, reason: "invitation_revoked" };
-      if (invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now()) {
+      const tokenHash = sha256Hex(token);
+      const invite = await authStore.getInvitationByTokenHash(tokenHash);
+      if (invite) {
+        if (invite.acceptedAt) return { ok: false as const, reason: "invitation_used" };
+        if (invite.revokedAt) return { ok: false as const, reason: "invitation_revoked" };
+        if (invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now()) {
+          return { ok: false as const, reason: "invitation_expired" };
+        }
+        if (invite.email.toLowerCase() !== email.toLowerCase()) {
+          return { ok: false as const, reason: "invitation_email_mismatch" };
+        }
+        return { ok: true as const, kind: "instance" as const, invite };
+      }
+      const scoped = await stateStore.tenancy?.getScopedInvitationByTokenHash(tokenHash);
+      if (!scoped) return { ok: false as const, reason: "invitation_invalid" };
+      if (scoped.acceptedAt) return { ok: false as const, reason: "invitation_used" };
+      if (scoped.revokedAt) return { ok: false as const, reason: "invitation_revoked" };
+      if (scoped.expiresAt && Date.parse(scoped.expiresAt) <= Date.now()) {
         return { ok: false as const, reason: "invitation_expired" };
       }
-      if (invite.email.toLowerCase() !== email.toLowerCase()) {
+      if (scoped.email.toLowerCase() !== email.toLowerCase()) {
         return { ok: false as const, reason: "invitation_email_mismatch" };
       }
-      return { ok: true as const, invite };
+      return { ok: true as const, kind: "scoped" as const, invite: scoped };
     };
 
     const pendingInvites = new Map<string, string>();
@@ -426,7 +523,7 @@ export function createAccountsService(options: {
               if (users > 0) {
                 const invite = await inviteForContext(ctx, email);
                 if (!invite.ok) return false;
-                role = invite.invite.role;
+                role = invite.kind === "instance" ? invite.invite.role : "member";
                 const token = inviteTokenFromContext(ctx, email);
                 if (token) pendingInvites.set(email, token);
               }
@@ -442,12 +539,32 @@ export function createAccountsService(options: {
               const email = typeof user.email === "string" ? user.email.toLowerCase() : "";
               const token = inviteTokenFromContext(ctx, email) ?? pendingInvites.get(email);
               pendingInvites.delete(email);
-              if (!token) return;
-              const invite = await authStore.getInvitationByTokenHash(sha256Hex(token));
-              if (!invite) return;
-              if (invite.email.toLowerCase() !== email) return;
-              if (invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now()) return;
-              await authStore.acceptInvitation(invite.id, user.id, new Date().toISOString());
+              if (token) {
+                const tokenHash = sha256Hex(token);
+                const invite = await authStore.getInvitationByTokenHash(tokenHash);
+                if (
+                  invite &&
+                  invite.email.toLowerCase() === email &&
+                  (!invite.expiresAt || Date.parse(invite.expiresAt) > Date.now())
+                ) {
+                  await authStore.acceptInvitation(invite.id, user.id, new Date().toISOString());
+                } else {
+                  const scoped = await stateStore.tenancy?.getScopedInvitationByTokenHash(tokenHash);
+                  if (scoped && scoped.email.toLowerCase() === email) {
+                    await applyScopedInvitation(scoped, user.id);
+                  }
+                }
+              }
+              const userId = typeof user.id === "string" ? user.id : undefined;
+              if (userId) {
+                await stateStore.tenancy
+                  ?.ensurePersonalFactory({
+                    userId,
+                    userName: typeof user.name === "string" ? user.name : undefined,
+                    email,
+                  })
+                  .catch(() => {});
+              }
             },
           },
         },
@@ -555,6 +672,8 @@ export function createAccountsService(options: {
           if (!user || user.disabled) continue;
           await authStore.touchPersonalApiKey(record.id, new Date().toISOString()).catch(() => {});
           const role: AuthRole = user.role;
+          await ensurePersonalFactoryOnce(user);
+          const tenancy = await loadTenancyRoles(user.id).catch(() => ({}));
           return {
             user: user.name || user.email,
             userId: user.id,
@@ -563,18 +682,23 @@ export function createAccountsService(options: {
             role,
             isAdmin: role === "admin",
             method: candidate.method,
+            ...tenancy,
           };
         }
         // Static API keys (runtime.yaml auth.apiKeys or DEEPFACTORY_API_KEYS /
         // DEEPFACTORY_FACTORY_KEYS) coexist with personal keys and Better Auth sessions.
         const staticEntry = verifyApiKey(candidate.key, resolved);
         if (staticEntry) {
-          return principalFromStaticKey(staticEntry, candidate.method);
+          const principal = principalFromStaticKey(staticEntry, candidate.method);
+          const tenancy = await loadTenancyRoles(principal.userId).catch(() => ({}));
+          return { ...principal, ...tenancy };
         }
       }
       const session = await service.getSession(req);
       if (session) {
         const role: AuthRole = session.user.role;
+        await ensurePersonalFactoryOnce(session.user);
+        const tenancy = await loadTenancyRoles(session.user.id).catch(() => ({}));
         return {
           user: session.user.name || session.user.email,
           userId: session.user.id,
@@ -583,6 +707,7 @@ export function createAccountsService(options: {
           role,
           isAdmin: role === "admin",
           method: "session-cookie",
+          ...tenancy,
         };
       }
       // Factory-scoped static key session cookies issued by POST /api/auth/login.
@@ -592,15 +717,20 @@ export function createAccountsService(options: {
         if (sessionCookie) {
           const verified = verifySessionCookieValue(sessionCookie, resolved.sessionSecret);
           if (verified) {
+            const userId = `static-key:${verified.user}`;
+            const tenancy = verified.factories
+              ? {}
+              : await loadTenancyRoles(userId).catch(() => ({}));
             return {
               user: verified.user,
-              userId: `static-session:${verified.user}`,
+              userId,
               name: verified.user,
               email: verified.user,
               role: verified.role,
               isAdmin: verified.role === "admin" && !verified.factories,
               method: "session-cookie",
               ...(verified.factories ? { factories: [...verified.factories] } : {}),
+              ...tenancy,
             };
           }
         }

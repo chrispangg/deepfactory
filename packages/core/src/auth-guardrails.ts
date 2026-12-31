@@ -6,14 +6,22 @@ import type { NormalizedEvent, UsageMetrics } from "@deepagentsdk/factory-protoc
 // ---------------------------------------------------------------------------
 
 /**
- * Instance admins manage users, invitations, roles and server settings. Members are standard
- * signed-in users who can run tasks, answer gates and use benchmarks like the old operator role.
- * `operator` and `viewer` remain accepted for older runtime configs and tests, and static
- * factory-scoped keys use `owner`, `manager`, `approver`, or `viewer`.
+ * Instance admins manage users, invitations, roles, server settings and tenancy metadata, but have
+ * no implicit Factory content access. Members are standard signed-in users scoped to their personal
+ * Factory plus explicit Factory memberships (owner/manager/approver/viewer). `operator` and `viewer`
+ * remain accepted for older runtime configs/tests with the same membership rule (`viewer` read-only).
+ * Static factory-scoped keys use `owner`, `manager`, `approver`, or `viewer`.
  */
 export type AuthRole = "admin" | "member" | "operator" | "viewer";
 export type FactoryRole = "owner" | "manager" | "approver" | "viewer";
+export type OrganizationRole = "owner" | "admin" | "member";
+export type TeamRole = "admin" | "member";
 export type PrincipalRole = AuthRole | FactoryRole;
+
+export interface PrincipalFactoryMembership {
+  factoryId: string;
+  role: FactoryRole;
+}
 
 export interface OAuthProviderConfig {
   clientId?: string;
@@ -71,6 +79,12 @@ export interface AuthenticatedPrincipal {
   method: "bearer" | "api-key" | "query-token" | "session-cookie";
   /** Undefined = all factories (global key); non-empty = only these factory IDs. */
   factories?: string[];
+  /** Explicit Factory memberships (including personal Factory ownership) for the user. */
+  factoryRoles?: Record<string, FactoryRole>;
+  /** Explicit organization memberships for the user. */
+  organizationRoles?: Record<string, OrganizationRole>;
+  /** Explicit team memberships for the user. */
+  teamRoles?: Record<string, TeamRole>;
 }
 
 export type AuthCheckResult =
@@ -107,8 +121,9 @@ export function isFactoryInScope(
   factoryId: string | undefined,
 ): boolean {
   if (!principal) return true;
-  if (principal.factories === undefined) return true;
-  return Boolean(factoryId && principal.factories.includes(factoryId));
+  if (!factoryId) return false;
+  if (principal.factories !== undefined) return principal.factories.includes(factoryId);
+  return Boolean(principal.factoryRoles && principal.factoryRoles[factoryId]);
 }
 
 /** Normalizes a factory scope list, rejecting empty/invalid IDs. */
@@ -204,7 +219,7 @@ function parseRoleSegment(
     );
   }
   throw new Error(
-    `${context}: unknown role '${trimmed}'. Expected admin, operator, viewer, or a factory role (owner, manager, approver, viewer) with '@<factoryId>'.`,
+    `${context}: unknown role '${trimmed}'. Expected admin, member, operator, viewer, or a factory role (owner, manager, approver, viewer) with '@<factoryId>'.`,
   );
 }
 
@@ -268,7 +283,7 @@ function parseApiKeyEntriesEnv(
 /**
  * Parses comma-separated `DEEPFACTORY_API_KEYS` entries.
  * Supports bare `<key>` (defaults to user `admin`, role `admin`), `<user>:<role>:<key>`
- * where role is `admin` | `operator` | `viewer`, or an optional factory scope
+ * where role is `admin` | `member` | `operator` | `viewer`, or an optional factory scope
  * `<user>:<role>@<factoryId>[+<factoryId>...]:<key>`.
  */
 export function parseApiKeysEnv(raw: string | undefined): ControlPlaneApiKeyEntry[] {
@@ -334,7 +349,7 @@ export function normalizeControlPlaneApiKeyEntry(
     throw new Error(`${label}: factory role '${role}' requires a non-empty 'factories' list.`);
   }
   throw new Error(
-    `${label}: unknown role '${role}'. Expected admin, operator, viewer, or a factory role with 'factories'.`,
+    `${label}: unknown role '${role}'. Expected admin, member, operator, viewer, or a factory role with 'factories'.`,
   );
 }
 
@@ -771,6 +786,7 @@ export function requireAdminRole(
 export type FactoryCapability =
   | "read"
   | "manageFactory"
+  | "manageMembers"
   | "manageTasks"
   | "manageRuns"
   | "manageLibrary"
@@ -791,6 +807,7 @@ const FACTORY_ROLE_CAPABILITIES: Record<FactoryRole, ReadonlySet<FactoryCapabili
   owner: new Set([
     "read",
     "manageFactory",
+    "manageMembers",
     "manageTasks",
     "manageRuns",
     "manageLibrary",
@@ -833,7 +850,7 @@ function deniedAuthorization(
       ok: false,
       status: 403,
       code: "GATE_APPROVAL_REQUIRES_HUMAN",
-      error: `Forbidden: role '${role}' cannot answer approval gates. Use an owner, approver, or global operator/admin key, or answer in the web app.`,
+      error: `Forbidden: role '${role}' cannot answer approval gates. Use a Factory owner or approver (or an explicit member with that role), or answer in the web app.`,
     };
   }
   if (capability === "createFactory") {
@@ -853,9 +870,12 @@ function deniedAuthorization(
 }
 
 /**
- * Central factory-scope authorization helper. Auth-off allows everything; global admin/operator
- * can do everything, global viewer is read-only, and scoped keys must include the factory ID and
- * satisfy their factory role capability matrix.
+ * Central factory authorization helper. Auth-off allows everything. Factory-scoped static keys
+ * must include the factory ID and satisfy their factory role capability matrix. Unscoped
+ * principals (instance admin, member, legacy operator/viewer, personal API keys and sessions)
+ * only access factories where they have an explicit Factory membership (or own the personal
+ * Factory); instance admins get no implicit content access. Creating a Factory is allowed for
+ * standard unscoped users and instance admins, never for factory-scoped keys.
  */
 export function authorizeFactory(
   _req: Request | null | undefined,
@@ -875,52 +895,82 @@ export function authorizeFactory(
   }
 
   const scoped = principal.factories !== undefined;
-  if (!scoped) {
-    if (!isAuthRole(principal.role)) {
+  if (scoped) {
+    if (!isFactoryRole(principal.role)) {
       return {
         ok: false,
         status: 403,
         code: "FORBIDDEN_ROLE",
-        error: `Forbidden: role '${principal.role}' requires a factories scope.`,
+        error: `Forbidden: role '${principal.role}' cannot have a factory scope.`,
       };
     }
-    if (roleAllowsCapability(principal.role, false, capability)) return { ok: true };
-    return deniedAuthorization(principal.role, capability);
+    if (capability === "createFactory") {
+      return {
+        ok: false,
+        status: 403,
+        code: "FORBIDDEN_ROLE",
+        error: "Forbidden: factory-scoped keys cannot create factories.",
+      };
+    }
+    const allowedFactories = principal.factories ?? [];
+    if (!factoryId || !allowedFactories.includes(factoryId)) {
+      return {
+        ok: false,
+        status: 403,
+        code: "FORBIDDEN_SCOPE",
+        error: factoryId
+          ? `Forbidden: key is not scoped to factory '${factoryId}'.`
+          : "Forbidden: a factory ID is required for this factory-scoped key.",
+      };
+    }
+    if (roleAllowsCapability(principal.role, true, capability)) return { ok: true };
+    return deniedAuthorization(
+      principal.role,
+      capability,
+      `Forbidden: factory role '${principal.role}' cannot perform this action on factory '${factoryId}'.`,
+    );
   }
 
-  if (!isFactoryRole(principal.role)) {
+  if (!isAuthRole(principal.role)) {
     return {
       ok: false,
       status: 403,
       code: "FORBIDDEN_ROLE",
-      error: `Forbidden: role '${principal.role}' cannot have a factory scope.`,
+      error: `Forbidden: role '${principal.role}' requires a factories scope.`,
     };
   }
   if (capability === "createFactory") {
-    return {
-      ok: false,
-      status: 403,
-      code: "FORBIDDEN_ROLE",
-      error: "Forbidden: factory-scoped keys cannot create factories.",
-    };
+    if (roleAllowsCapability(principal.role, false, capability)) return { ok: true };
+    return deniedAuthorization(principal.role, capability);
   }
-  const allowedFactories = principal.factories ?? [];
-  if (!factoryId || !allowedFactories.includes(factoryId)) {
+  if (!factoryId) {
     return {
       ok: false,
       status: 403,
       code: "FORBIDDEN_SCOPE",
-      error: factoryId
-        ? `Forbidden: key is not scoped to factory '${factoryId}'.`
-        : "Forbidden: a factory ID is required for this factory-scoped key.",
+      error: "Forbidden: a factory ID is required to access Factory content.",
     };
   }
-  if (roleAllowsCapability(principal.role, true, capability)) return { ok: true };
-  return deniedAuthorization(
-    principal.role,
-    capability,
-    `Forbidden: factory role '${principal.role}' cannot perform this action on factory '${factoryId}'.`,
-  );
+  const memberRole = principal.factoryRoles?.[factoryId];
+  if (!memberRole) {
+    return {
+      ok: false,
+      status: 403,
+      code: "FORBIDDEN_SCOPE",
+      error: `Forbidden: you are not a member of factory '${factoryId}'.`,
+    };
+  }
+  if (principal.role === "viewer" && capability !== "read") {
+    return deniedAuthorization(principal.role, capability);
+  }
+  if (!FACTORY_ROLE_CAPABILITIES[memberRole].has(capability)) {
+    return deniedAuthorization(
+      memberRole,
+      capability,
+      `Forbidden: factory role '${memberRole}' cannot perform this action on factory '${factoryId}'.`,
+    );
+  }
+  return { ok: true };
 }
 
 /**

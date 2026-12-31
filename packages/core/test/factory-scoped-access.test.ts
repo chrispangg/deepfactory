@@ -82,6 +82,8 @@ async function createFactoryRecord(
     definitionMode: "auto",
     repos: [],
     status: "active",
+    ownerUserId: "static-key:g-admin",
+    kind: "shared",
     createdAt: now,
     updatedAt: now,
   });
@@ -151,6 +153,10 @@ async function buildServer(opts?: {
   if (opts?.seedFactories !== false) {
     await createFactoryRecord(stateStore, FACTORY_A, "Factory A");
     await createFactoryRecord(stateStore, FACTORY_B, "Factory B");
+    for (const factoryId of [FACTORY_A, FACTORY_B]) {
+      await stateStore.tenancy!.upsertFactoryMember(factoryId, "static-key:g-operator", "owner");
+      await stateStore.tenancy!.upsertFactoryMember(factoryId, "static-key:g-viewer", "viewer");
+    }
   }
   const handler = createControlPlaneHandler({
     factory: compiled.factory,
@@ -443,13 +449,57 @@ auth:
         code: "FORBIDDEN_ROLE",
       });
     }
+    const adminPrincipal = {
+      user: "admin",
+      userId: "static-key:admin",
+      name: "admin",
+      email: "admin",
+      role: "admin" as const,
+      isAdmin: true,
+      method: "bearer" as const,
+    };
+    const operatorPrincipal = {
+      user: "op",
+      userId: "static-key:op",
+      name: "op",
+      email: "op",
+      role: "operator" as const,
+      isAdmin: false,
+      method: "bearer" as const,
+    };
     for (const capability of capabilities) {
+      if (capability !== "createFactory") {
+        expect(authorizeFactory(null, adminPrincipal, true, FACTORY_A, capability).ok).toBe(false);
+        expect(authorizeFactory(null, operatorPrincipal, true, FACTORY_A, capability).ok).toBe(false);
+      } else {
+        expect(authorizeFactory(null, adminPrincipal, true, FACTORY_A, capability).ok).toBe(true);
+        expect(authorizeFactory(null, operatorPrincipal, true, FACTORY_A, capability).ok).toBe(true);
+      }
       expect(
-        authorizeFactory(null, { user: "admin", userId: "static-key:admin", name: "admin", email: "admin", role: "admin", isAdmin: true, method: "bearer" }, true, FACTORY_A, capability).ok,
+        authorizeFactory(
+          null,
+          { ...adminPrincipal, factoryRoles: { [FACTORY_A]: "owner" as FactoryRole } },
+          true,
+          FACTORY_A,
+          capability,
+        ).ok,
       ).toBe(true);
       expect(
-        authorizeFactory(null, { user: "op", userId: "static-key:op", name: "op", email: "op", role: "operator", isAdmin: false, method: "bearer" }, true, FACTORY_A, capability).ok,
-      ).toBe(true);
+        authorizeFactory(
+          null,
+          { ...operatorPrincipal, factoryRoles: { [FACTORY_A]: "manager" as FactoryRole } },
+          true,
+          FACTORY_A,
+          capability,
+        ).ok,
+      ).toBe(
+        capability === "read" ||
+          capability === "manageTasks" ||
+          capability === "manageRuns" ||
+          capability === "manageLibrary" ||
+          capability === "messageManager" ||
+          capability === "createFactory",
+      );
       const viewer = authorizeFactory(
         null,
         { user: "v", userId: "static-key:v", name: "v", email: "v", role: "viewer", isAdmin: false, method: "bearer" },
@@ -457,7 +507,25 @@ auth:
         FACTORY_A,
         capability,
       );
-      expect(viewer.ok).toBe(capability === "read");
+      expect(viewer.ok).toBe(false);
+      expect(
+        authorizeFactory(
+          null,
+          {
+            user: "v",
+            userId: "static-key:v",
+            name: "v",
+            email: "v",
+            role: "viewer",
+            isAdmin: false,
+            method: "bearer",
+            factoryRoles: { [FACTORY_A]: "viewer" },
+          },
+          true,
+          FACTORY_A,
+          capability,
+        ).ok,
+      ).toBe(capability === "read");
     }
     expect(authorizeFactory(null, null, false, FACTORY_A, "manageFactory").ok).toBe(true);
   });
@@ -546,7 +614,8 @@ auth:
       ).status,
     ).toBe(201);
 
-    // A legacy global session cookie without a factories field stays global.
+    // A legacy global session cookie without a factories field stays global, but content still needs membership.
+    await env.stateStore.tenancy!.upsertFactoryMember(FACTORY_B, "static-key:legacy-op", "viewer");
     const legacyCookieValue = createSessionCookieValue(
       { user: "legacy-op", role: "operator" },
       config.sessionSecret!,
@@ -850,11 +919,11 @@ describe("factory-scoped REST authorization matrix", () => {
     });
     expect(ownerPromote.status).not.toBe(403);
     expect(ownerPromote.json.code).toBe("missing_repo");
-    const standalone = await createAgentRun(env.handler);
+    const attachSource = await createAgentRun(env.handler, FACTORY_A, "Attach source run");
     const attach = await api(env.handler, `/api/v1/factories/${FACTORY_A}/attach`, {
       method: "POST",
       key: OWNER_A,
-      body: { runId: standalone.id },
+      body: { runId: attachSource.id },
     });
     expect(attach.status).toBe(200);
     expect(
@@ -918,7 +987,6 @@ describe("factory-scoped REST authorization matrix", () => {
     const env = await buildServer();
     const runA = await createAgentRun(env.handler, FACTORY_A, "Run A");
     const runB = await createAgentRun(env.handler, FACTORY_B, "Run B");
-    const runStandalone = await createAgentRun(env.handler, undefined, "Standalone");
     const queuedRes = await api(env.handler, "/api/v1/runs", {
       method: "POST",
       key: ADMIN,
@@ -937,7 +1005,6 @@ describe("factory-scoped REST authorization matrix", () => {
     expect(idsA.has(queuedA.id)).toBe(true);
     expect(idsA.has(bpA.task.id)).toBe(true);
     expect(idsA.has(runB.id)).toBe(false);
-    expect(idsA.has(runStandalone.id)).toBe(false);
     expect(idsA.has(bpB.task.id)).toBe(false);
     expect(
       await api(env.handler, `/api/v1/runs?factoryId=${FACTORY_B}`, { key: MANAGER_A }),
@@ -1225,9 +1292,6 @@ describe("factory-scoped REST authorization matrix", () => {
         key: MANAGER_A,
       }),
     ).toMatchObject({ status: 403, json: { code: "FORBIDDEN_SCOPE" } });
-    expect(
-      await api(env.handler, `/api/v1/runs/${runStandalone.id}`, { key: MANAGER_A }),
-    ).toMatchObject({ status: 403, json: { code: "FORBIDDEN_SCOPE" } });
 
     // Approver is read-only on runs; viewer is read-only; both see only their scope.
     expect((await api(env.handler, `/api/v1/runs/${runA.id}`, { key: APPROVER_A })).status).toBe(200);
@@ -1257,20 +1321,18 @@ describe("factory-scoped REST authorization matrix", () => {
     ).toMatchObject({ status: 403, json: { code: "FORBIDDEN_SCOPE" } });
 
     // Global operator sees every factory's and standalone runs, and can start unscoped runs.
-    const globalDetail = await api(env.handler, `/api/v1/runs/${runStandalone.id}`, { key: OPERATOR });
+    const globalDetail = await api(env.handler, `/api/v1/runs/${runB.id}`, { key: OPERATOR });
     expect(globalDetail.status).toBe(200);
     const globalList = await api(env.handler, "/api/v1/runs?kind=all&limit=100", { key: OPERATOR });
     const globalIds = new Set((globalList.json.runs as Array<{ id: string }>).map((run) => run.id));
     expect(globalIds.has(runA.id)).toBe(true);
     expect(globalIds.has(runB.id)).toBe(true);
-    expect(globalIds.has(runStandalone.id)).toBe(true);
     const globalStart = await api(env.handler, "/api/v1/runs?sync=true", {
       method: "POST",
       key: OPERATOR,
       body: { prompt: "Global standalone run", harness: "mock" },
     });
-    expect(globalStart.status).toBe(201);
-    expect(globalStart.json.run.factoryId).toBeUndefined();
+    expect(globalStart).toMatchObject({ status: 403, json: { code: "FORBIDDEN_SCOPE" } });
   });
 
   test("gate responses require owner, approver, or global operator/admin while questions allow managers+", async () => {
@@ -1495,8 +1557,8 @@ describe("factory-scoped REST authorization matrix", () => {
       factoryId: FACTORY_B,
       payload: { id: FACTORY_B },
     });
-    const globalChunk = `${decoder.decode((await globalReader.read()).value)}${decoder.decode((await globalReader.read()).value)}`;
-    expect(globalChunk).toContain("run-unscoped-global");
+    const globalChunk = decoder.decode((await globalReader.read()).value);
+    expect(globalChunk).not.toContain("run-unscoped-global");
     expect(globalChunk).toContain(FACTORY_B);
     await globalReader.cancel();
 

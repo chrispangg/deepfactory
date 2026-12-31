@@ -866,11 +866,13 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
 
   test("enforces RBAC (viewer read-only 403 on mutations) and CSRF across tasks and Library routes", async () => {
     const auth: ControlPlaneAuthConfig = { enabled: true };
-    const { handler } = createTestServer({ auth });
+    const { handler, stateStore } = createTestServer({ auth });
     const opAuth = "Bearer operator-key-secret-5678";
     const viewerAuth = "Bearer viewer-key-secret-1234";
 
     const ws = await createFactory(handler, "RBAC Workspace", opAuth);
+    const vera = await stateStore.auth!.getUserByEmail("vera@example.com");
+    await stateStore.tenancy!.upsertFactoryMember(ws.id, vera!.id, "viewer");
 
     // Operator creates task & document
     const taskRes = await handler(

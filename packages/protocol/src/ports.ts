@@ -635,10 +635,22 @@ export interface RunListFilter {
 
 export type FactoryStatus = "active" | "paused" | "archived";
 export type FactoryDefinitionMode = "auto" | "repo" | "server";
+export type FactoryKind = "personal" | "shared";
+export type FactoryMemberRole = "owner" | "manager" | "approver" | "viewer";
+export type OrganizationRole = "owner" | "admin" | "member";
+export type TeamRole = "admin" | "member";
+export type ScopedInvitationTargetType = "organization" | "team" | "factory";
 
 export interface FactoryRecord {
   id: string;
   name: string;
+  /** Owning organization. Absent for personal factories. */
+  organizationId?: string;
+  /** Owning team within the organization. Absent for personal factories. */
+  teamId?: string;
+  /** User who owns this factory (always set for personal factories). */
+  ownerUserId?: string;
+  kind?: FactoryKind;
   goal?: string;
   instructions?: string;
   definitionMode: FactoryDefinitionMode;
@@ -662,6 +674,10 @@ export interface FactoryListFilter {
   status?: FactoryStatus | FactoryStatus[];
   /** Exact, case-sensitive factory name match. */
   name?: string;
+  organizationId?: string;
+  teamId?: string;
+  ownerUserId?: string;
+  kind?: FactoryKind | FactoryKind[];
   limit?: number;
   /** Keyset cursor from a previous page (`updated_at DESC, id DESC`). */
   cursor?: PageCursor;
@@ -676,11 +692,68 @@ export interface FactoryUpdatePatch {
   definitionSource?: FactorySource | null;
   repos?: RunRepoSpec[];
   status?: FactoryStatus;
+  organizationId?: string | null;
+  teamId?: string | null;
+  ownerUserId?: string | null;
+  kind?: FactoryKind;
   sessionSummary?: string | null;
   lastWakeAt?: string | null;
   wakeCountWindow?: number;
   wakeWindowStartedAt?: string | null;
   updatedAt?: string;
+}
+
+export interface OrganizationRecord {
+  id: string;
+  name: string;
+  slug?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationMemberRecord {
+  organizationId: string;
+  userId: string;
+  role: OrganizationRole;
+  createdAt: string;
+}
+
+export interface TeamRecord {
+  id: string;
+  organizationId: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamMemberRecord {
+  teamId: string;
+  userId: string;
+  role: TeamRole;
+  createdAt: string;
+}
+
+export interface FactoryMemberRecord {
+  factoryId: string;
+  userId: string;
+  role: FactoryMemberRole;
+  createdAt: string;
+}
+
+export interface ScopedInvitationRecord {
+  id: string;
+  tokenHash: string;
+  email: string;
+  targetType: ScopedInvitationTargetType;
+  targetId: string;
+  role: string;
+  invitedBy?: string;
+  expiresAt?: string;
+  acceptedAt?: string;
+  acceptedBy?: string;
+  revokedAt?: string;
+  createdAt: string;
 }
 
 export type FactoryMessageRole = "user" | "assistant" | "system";
@@ -1183,6 +1256,106 @@ export interface PersonalApiKeyInput {
  * Account, invitation and personal API key storage. Implemented by both SQLite and PostgreSQL
  * StateStores so authentication behaves the same on every deployment.
  */
+export interface TenancyStore {
+  /** Ensures a private personal Factory exists for the user and returns it. */
+  ensurePersonalFactory(input: {
+    userId: string;
+    userName?: string;
+    email?: string;
+  }): Promise<FactoryRecord>;
+  /** Ensures a default organization + team owned by `ownerUserId`. */
+  ensureDefaultOrganization(input: {
+    ownerUserId: string;
+    ownerName?: string;
+  }): Promise<{ organization: OrganizationRecord; team: TeamRecord }>;
+
+  listOrganizations(): Promise<OrganizationRecord[]>;
+  getOrganization(id: string): Promise<OrganizationRecord | null>;
+  createOrganization(input: {
+    id?: string;
+    name: string;
+    slug?: string;
+    createdBy?: string;
+    createdAt?: string;
+  }): Promise<OrganizationRecord>;
+  updateOrganization(
+    id: string,
+    patch: { name?: string; slug?: string | null; updatedAt?: string },
+  ): Promise<OrganizationRecord | null>;
+  deleteOrganization(id: string): Promise<boolean>;
+
+  listOrganizationMembers(organizationId: string): Promise<OrganizationMemberRecord[]>;
+  getOrganizationMember(
+    organizationId: string,
+    userId: string,
+  ): Promise<OrganizationMemberRecord | null>;
+  upsertOrganizationMember(
+    organizationId: string,
+    userId: string,
+    role: OrganizationRole,
+    createdAt?: string,
+  ): Promise<OrganizationMemberRecord>;
+  removeOrganizationMember(organizationId: string, userId: string): Promise<boolean>;
+  listOrganizationMembershipsForUser(userId: string): Promise<OrganizationMemberRecord[]>;
+
+  listTeams(organizationId?: string): Promise<TeamRecord[]>;
+  getTeam(id: string): Promise<TeamRecord | null>;
+  createTeam(input: {
+    id?: string;
+    organizationId: string;
+    name: string;
+    createdAt?: string;
+  }): Promise<TeamRecord>;
+  updateTeam(
+    id: string,
+    patch: { name?: string; updatedAt?: string },
+  ): Promise<TeamRecord | null>;
+  deleteTeam(id: string): Promise<boolean>;
+
+  listTeamMembers(teamId: string): Promise<TeamMemberRecord[]>;
+  getTeamMember(teamId: string, userId: string): Promise<TeamMemberRecord | null>;
+  upsertTeamMember(
+    teamId: string,
+    userId: string,
+    role: TeamRole,
+    createdAt?: string,
+  ): Promise<TeamMemberRecord>;
+  removeTeamMember(teamId: string, userId: string): Promise<boolean>;
+  listTeamMembershipsForUser(userId: string): Promise<TeamMemberRecord[]>;
+
+  listFactoryMembers(factoryId: string): Promise<FactoryMemberRecord[]>;
+  getFactoryMember(factoryId: string, userId: string): Promise<FactoryMemberRecord | null>;
+  upsertFactoryMember(
+    factoryId: string,
+    userId: string,
+    role: FactoryMemberRole,
+    createdAt?: string,
+  ): Promise<FactoryMemberRecord>;
+  removeFactoryMember(factoryId: string, userId: string): Promise<boolean>;
+  listFactoryMembershipsForUser(userId: string): Promise<FactoryMemberRecord[]>;
+
+  createScopedInvitation(input: {
+    id?: string;
+    tokenHash: string;
+    email: string;
+    targetType: ScopedInvitationTargetType;
+    targetId: string;
+    role: string;
+    invitedBy?: string;
+    expiresAt?: string;
+    createdAt?: string;
+  }): Promise<ScopedInvitationRecord>;
+  listScopedInvitations(filter?: {
+    targetType?: ScopedInvitationTargetType;
+    targetId?: string;
+    email?: string;
+  }): Promise<ScopedInvitationRecord[]>;
+  getScopedInvitation(id: string): Promise<ScopedInvitationRecord | null>;
+  getScopedInvitationByTokenHash(tokenHash: string): Promise<ScopedInvitationRecord | null>;
+  acceptScopedInvitation(id: string, userId: string, acceptedAt: string): Promise<boolean>;
+  revokeScopedInvitation(id: string, revokedAt: string): Promise<boolean>;
+}
+
 export interface AuthStore {
   getBetterAuthDatabase(): BetterAuthDatabaseHandle;
   countUsers(): Promise<number>;
@@ -1550,6 +1723,8 @@ export interface StateStore {
   } | null>;
   /** Accounts, invitations and personal API keys (present on SQLite and PostgreSQL stores). */
   auth?: AuthStore;
+  /** Organizations, teams, factory memberships and scoped invitations (present on SQLite and PostgreSQL stores). */
+  tenancy?: TenancyStore;
 }
 
 // ---------------------------------------------------------------------------

@@ -19,7 +19,7 @@ import {
   RepoSecretStore,
   type RunTaskOutcome,
 } from "../src/index.ts";
-import { seedTestAccounts } from "./auth-helpers.ts";
+import { seedSharedFactory, seedTestAccounts } from "./auth-helpers.ts";
 import { BASE, commit, createForge, createRepo, FACTORY, git, LEAD, root, type Files } from "./repo-host.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
@@ -65,7 +65,10 @@ function createServer({
 
   const store = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => store.close());
-  seedTestAccounts(store, [{ name: "omar", role: "member", key: SIGN_IN_KEY }]);
+  const [omar] = seedTestAccounts(store, [{ name: "omar", role: "member", key: SIGN_IN_KEY }]);
+  const sharedFactoryId = seedSharedFactory(store, {
+    ownerUserId: omar!.userId,
+  });
   const forges = { github: createForge() };
   const secrets = new RepoSecretStore(join(dir, "repo-secrets"));
   const createRepoFactories = (reason?: string, size?: { vcpus: number }) =>
@@ -107,7 +110,20 @@ function createServer({
     auth: { enabled: isSignInOn },
     runtimeInfo: { state: "", artifacts: "", secrets: "", sandbox: "", harnesses: [] },
   });
-  const send = async (path: string, body?: unknown) => {
+  const send = async (path: string, rawBody?: unknown) => {
+    let body = rawBody;
+    if (
+      body &&
+      typeof body === "object" &&
+      !Array.isArray(body) &&
+      !("factoryId" in (body as Record<string, unknown>)) &&
+      (path === "/api/tasks" ||
+        path.startsWith("/api/tasks?") ||
+        path === "/api/v1/runs" ||
+        path.startsWith("/api/v1/runs?"))
+    ) {
+      body = { ...(body as Record<string, unknown>), factoryId: sharedFactoryId };
+    }
     const res = await handler(
       new Request(`http://127.0.0.1${path}`, {
         headers: { authorization: `Bearer ${SIGN_IN_KEY}` },

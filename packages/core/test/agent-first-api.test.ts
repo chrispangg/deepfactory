@@ -223,7 +223,15 @@ describe("server idempotency keys", () => {
     expect(bob.json.factory.id).not.toBe(alice.json.factory.id);
     const aliceReplay = await call("/api/v1/factories", { body, headers: headersFor("key-alice") });
     expect(aliceReplay.json.factory.id).toBe(alice.json.factory.id);
-    expect((await call("/api/v1/factories", { headers: headersFor("key-alice") })).json.factories).toHaveLength(2);
+    // Global keys follow the membership model: each user only sees their own accessible Factories.
+    const aliceList = await call("/api/v1/factories", { headers: headersFor("key-alice") });
+    expect(aliceList.json.factories.map((f: { factory: { id: string } }) => f.factory.id)).toEqual([
+      alice.json.factory.id,
+    ]);
+    const bobList = await call("/api/v1/factories", { headers: headersFor("key-bob") });
+    expect(bobList.json.factories.map((f: { factory: { id: string } }) => f.factory.id)).toEqual([
+      bob.json.factory.id,
+    ]);
     // Invalid idempotency keys are rejected before side effects.
     const bad = await call("/api/v1/factories", {
       body: { name: "Bad key" },

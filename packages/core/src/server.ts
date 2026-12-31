@@ -57,6 +57,7 @@ import {
   isFactoryScopedPrincipal,
   verifyApiKey,
   requireAdminRole,
+  sha256Hex,
   SecretRedactor,
   type AuthenticatedPrincipal,
   type AuthorizationDenied,
@@ -2946,6 +2947,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         method: current?.method ?? null,
         authEnabled: true,
         ...(current?.factories ? { factories: current.factories } : {}),
+        ...(current?.factoryRoles ? { factoryRoles: current.factoryRoles } : {}),
+        ...(current?.organizationRoles ? { organizationRoles: current.organizationRoles } : {}),
+        ...(current?.teamRoles ? { teamRoles: current.teamRoles } : {}),
         bootstrapRequired,
         providers: accounts.providers(),
         ...(deps.signInNotSetUp ? { signInNotSetUp: true } : {}),
@@ -2965,7 +2969,27 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       } else if (req.method !== "GET") {
         return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
       }
-      const inspection = await accounts.inspectInvitation(token);
+      let inspection = await accounts.inspectInvitation(token);
+      if (!inspection.valid && deps.stateStore.tenancy) {
+        const scoped = await deps.stateStore.tenancy.getScopedInvitationByTokenHash(sha256Hex(token));
+        if (scoped) {
+          if (scoped.acceptedAt) {
+            inspection = { valid: false, reason: "invitation_used" };
+          } else if (scoped.revokedAt) {
+            inspection = { valid: false, reason: "invitation_revoked" };
+          } else if (scoped.expiresAt && Date.parse(scoped.expiresAt) <= Date.now()) {
+            inspection = { valid: false, reason: "invitation_expired" };
+          } else {
+            inspection = {
+              valid: true,
+              email: scoped.email,
+              role: "member",
+              ...(scoped.targetType ? { targetType: scoped.targetType } : {}),
+              ...(scoped.targetId ? { targetId: scoped.targetId } : {}),
+            } as typeof inspection;
+          }
+        }
+      }
       if (!inspection.valid) return jsonResponse(inspection, 404);
       const secure =
         authConfig.secureCookie ??
@@ -3191,6 +3215,930 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       return jsonResponse({ ok: true });
     }
 
+    // === Organizations, teams, factory membership and scoped invitations ===
+    const tenancy = deps.stateStore.tenancy;
+    const tenancyUnavailable = () =>
+      jsonResponse(
+        { error: "This state store does not implement organization and team tenancy." },
+        501,
+      );
+    const isScopedKey = authConfig.enabled && isFactoryScopedPrincipal(principal);
+    const isInstanceAdmin = Boolean(
+      authConfig.enabled && principal && principal.isAdmin && !isScopedKey,
+    );
+    const actorId = principal?.userId ?? (authConfig.enabled ? undefined : "local-user");
+    const actorName = principal?.name ?? principal?.email ?? (authConfig.enabled ? undefined : "local-user");
+    const factoryMemberRole = (factoryId: string): string | undefined => {
+      if (!principal) return undefined;
+      if (principal.factories !== undefined) {
+        return principal.factories.includes(factoryId) &&
+          (principal.role === "owner" ||
+            principal.role === "manager" ||
+            principal.role === "approver" ||
+            principal.role === "viewer")
+          ? principal.role
+          : undefined;
+      }
+      return principal.factoryRoles?.[factoryId];
+    };
+    const orgRoleOf = (organizationId: string) =>
+      authConfig.enabled ? principal?.organizationRoles?.[organizationId] : "owner";
+    const teamRoleOf = (teamId: string) =>
+      authConfig.enabled ? principal?.teamRoles?.[teamId] : "admin";
+    const canReadOrganization = (organizationId: string) =>
+      !authConfig.enabled || isInstanceAdmin || Boolean(orgRoleOf(organizationId));
+    const canManageOrganization = (organizationId: string) => {
+      if (!authConfig.enabled) return true;
+      const role = orgRoleOf(organizationId);
+      return isInstanceAdmin || role === "owner" || role === "admin";
+    };
+    const canManageOrganizationOwners = (organizationId: string) => {
+      if (!authConfig.enabled) return true;
+      return isInstanceAdmin || orgRoleOf(organizationId) === "owner";
+    };
+    const canReadTeam = (team: { id: string; organizationId: string }) =>
+      !authConfig.enabled ||
+      isInstanceAdmin ||
+      Boolean(orgRoleOf(team.organizationId)) ||
+      Boolean(teamRoleOf(team.id));
+    const canManageTeam = (team: { id: string; organizationId: string }) => {
+      if (!authConfig.enabled) return true;
+      const orgRole = orgRoleOf(team.organizationId);
+      return (
+        isInstanceAdmin ||
+        orgRole === "owner" ||
+        orgRole === "admin" ||
+        teamRoleOf(team.id) === "admin"
+      );
+    };
+    const canManageFactoryMembers = async (
+      factoryId: string,
+    ): Promise<
+      | { ok: true; factory: FactoryRecord }
+      | { ok: false; status: number; error: string; code: string }
+    > => {
+      const factory = await deps.stateStore.getFactory(factoryId);
+      if (!factory) {
+        return { ok: false, status: 404, error: `Factory '${factoryId}' not found.`, code: "NOT_FOUND" };
+      }
+      if (!authConfig.enabled) return { ok: true, factory };
+      if (!principal) {
+        return { ok: false, status: 401, error: "Authentication required.", code: "FORBIDDEN_ROLE" };
+      }
+      if (isInstanceAdmin) return { ok: true, factory };
+      if (factoryMemberRole(factoryId) === "owner") return { ok: true, factory };
+      const orgRole = factory.organizationId ? orgRoleOf(factory.organizationId) : undefined;
+      if (orgRole === "owner" || orgRole === "admin") return { ok: true, factory };
+      const teamRole = factory.teamId ? teamRoleOf(factory.teamId) : undefined;
+      if (teamRole === "admin") return { ok: true, factory };
+      return {
+        ok: false,
+        status: 403,
+        error: "Forbidden: Factory owner, organization admin, team admin, or instance admin access is required.",
+        code: "FORBIDDEN_ROLE",
+      };
+    };
+    const requireTenantActor = (): Response | null => {
+      if (!authConfig.enabled) return null;
+      if (!principal) return jsonResponse({ error: "Authentication required." }, 401);
+      if (isScopedKey) {
+        return jsonResponse(
+          {
+            error: "Forbidden: factory-scoped keys cannot manage organizations or teams.",
+            code: "FORBIDDEN_ROLE",
+          },
+          403,
+        );
+      }
+      if (principal.role === "viewer") {
+        return jsonResponse(
+          { error: "Forbidden: role 'viewer' cannot manage organizations or teams.", code: "FORBIDDEN_ROLE" },
+          403,
+        );
+      }
+      return null;
+    };
+    const scopedInviteToken = () => `df_inv_${randomBytes(24).toString("base64url")}`;
+    const publicScopedInvitation = (record: {
+      id: string;
+      email: string;
+      targetType: "organization" | "team" | "factory";
+      targetId: string;
+      role: string;
+      invitedBy?: string;
+      expiresAt?: string;
+      acceptedAt?: string;
+      acceptedBy?: string;
+      revokedAt?: string;
+      createdAt: string;
+    }) => {
+      const expired = record.expiresAt ? Date.parse(record.expiresAt) <= Date.now() : false;
+      const status = record.acceptedAt
+        ? "accepted"
+        : record.revokedAt
+          ? "revoked"
+          : expired
+            ? "expired"
+            : "pending";
+      return {
+        id: record.id,
+        email: record.email,
+        targetType: record.targetType,
+        targetId: record.targetId,
+        role: record.role,
+        ...(record.invitedBy ? { invitedBy: record.invitedBy } : {}),
+        ...(record.expiresAt ? { expiresAt: record.expiresAt } : {}),
+        ...(record.acceptedAt ? { acceptedAt: record.acceptedAt } : {}),
+        ...(record.acceptedBy ? { acceptedBy: record.acceptedBy } : {}),
+        ...(record.revokedAt ? { revokedAt: record.revokedAt } : {}),
+        createdAt: record.createdAt,
+        status,
+      };
+    };
+    const createScopedInvitationRoute = async (input: {
+      targetType: "organization" | "team" | "factory";
+      targetId: string;
+      email: unknown;
+      role: unknown;
+      allowedRoles: string[];
+      expiresInHours?: unknown;
+      invitedBy?: string;
+      alreadyMember?: boolean;
+    }) => {
+      if (!tenancy) return tenancyUnavailable();
+      const email = typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return jsonResponse({ error: "A valid email address is required." }, 400);
+      }
+      if (typeof input.role !== "string" || !input.allowedRoles.includes(input.role)) {
+        return jsonResponse(
+          { error: `Field 'role' must be one of: ${input.allowedRoles.join(", ")}.` },
+          400,
+        );
+      }
+      if (input.alreadyMember) {
+        return jsonResponse(
+          { error: "That user is already a member.", code: "ALREADY_MEMBER" },
+          409,
+        );
+      }
+      let expiresAt: string | undefined;
+      if (
+        typeof input.expiresInHours === "number" &&
+        Number.isFinite(input.expiresInHours) &&
+        input.expiresInHours > 0
+      ) {
+        expiresAt = new Date(Date.now() + input.expiresInHours * 60 * 60 * 1000).toISOString();
+      }
+      const token = scopedInviteToken();
+      const record = await tenancy.createScopedInvitation({
+        tokenHash: sha256Hex(token),
+        email,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        role: input.role,
+        ...(input.invitedBy ? { invitedBy: input.invitedBy } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
+      });
+      return jsonResponse(
+        {
+          invitation: publicScopedInvitation(record),
+          token,
+          inviteUrl: `/invite/${encodeURIComponent(token)}`,
+        },
+        201,
+      );
+    };
+    const applyAcceptedScopedInvitation = async (input: {
+      id: string;
+      tokenHash: string;
+      email: string;
+      targetType: "organization" | "team" | "factory";
+      targetId: string;
+      role: string;
+      expiresAt?: string;
+      acceptedAt?: string;
+      revokedAt?: string;
+    }, userId: string) => {
+      if (!tenancy) return false;
+      const now = new Date().toISOString();
+      if (!(await tenancy.acceptScopedInvitation(input.id, userId, now))) return false;
+      if (input.targetType === "organization") {
+        const role = input.role === "owner" || input.role === "admin" ? input.role : "member";
+        const existing = await tenancy.getOrganizationMember(input.targetId, userId);
+        if (!existing) await tenancy.upsertOrganizationMember(input.targetId, userId, role, now);
+      } else if (input.targetType === "team") {
+        const role = input.role === "admin" ? "admin" : "member";
+        const existing = await tenancy.getTeamMember(input.targetId, userId);
+        if (!existing) await tenancy.upsertTeamMember(input.targetId, userId, role, now);
+        const team = await tenancy.getTeam(input.targetId);
+        if (team && !(await tenancy.getOrganizationMember(team.organizationId, userId))) {
+          await tenancy.upsertOrganizationMember(team.organizationId, userId, "member", now);
+        }
+      } else {
+        const role =
+          input.role === "owner" ||
+          input.role === "manager" ||
+          input.role === "approver" ||
+          input.role === "viewer"
+            ? input.role
+            : "viewer";
+        const existing = await tenancy.getFactoryMember(input.targetId, userId);
+        if (!existing) await tenancy.upsertFactoryMember(input.targetId, userId, role, now);
+      }
+      return true;
+    };
+
+    if (pathname === "/api/v1/me/factories" || pathname === "/api/v1/account/factories") {
+      if (req.method !== "GET") return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+      if (authConfig.enabled && !principal) return jsonResponse({ error: "Authentication required." }, 401);
+      const allFactories = await deps.stateStore.listFactories({ limit: 201 });
+      const accessible = authConfig.enabled
+        ? allFactories.filter((factory) => isFactoryInScope(principal, factory.id))
+        : allFactories;
+      return jsonResponse({
+        factories: accessible.map((factory) => ({
+          ...factory,
+          role: authConfig.enabled ? factoryMemberRole(factory.id) ?? null : "owner",
+        })),
+      });
+    }
+
+    if (pathname === "/api/v1/organizations" && req.method === "GET") {
+      if (!tenancy) return tenancyUnavailable();
+      if (authConfig.enabled && !principal) return jsonResponse({ error: "Authentication required." }, 401);
+      const organizations = await tenancy.listOrganizations();
+      const visible = authConfig.enabled
+        ? organizations.filter((org) => isInstanceAdmin || Boolean(orgRoleOf(org.id)))
+        : organizations;
+      return jsonResponse({
+        organizations: visible.map((org) => ({
+          ...org,
+          role: authConfig.enabled ? orgRoleOf(org.id) ?? null : "owner",
+        })),
+      });
+    }
+    if (pathname === "/api/v1/organizations" && req.method === "POST") {
+      const deniedActor = requireTenantActor();
+      if (deniedActor) return deniedActor;
+      if (!tenancy) return tenancyUnavailable();
+      let body: { name?: unknown; slug?: unknown };
+      try {
+        body = (await req.json()) as typeof body;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+      if (typeof body.name !== "string" || !body.name.trim()) {
+        return jsonResponse({ error: "Field 'name' is required." }, 400);
+      }
+      const name = body.name.trim();
+      const slug =
+        typeof body.slug === "string" && body.slug.trim() ? body.slug.trim() : undefined;
+      if (slug) {
+        const existing = await tenancy.listOrganizations();
+        if (existing.some((org) => org.slug === slug)) {
+          return jsonResponse({ error: `Organization slug '${slug}' is already in use.`, code: "SLUG_CONFLICT" }, 409);
+        }
+      }
+      const organization = await tenancy.createOrganization({
+        name,
+        ...(slug ? { slug } : {}),
+        ...(actorId ? { createdBy: actorId } : {}),
+      });
+      if (actorId) await tenancy.upsertOrganizationMember(organization.id, actorId, "owner");
+      return jsonResponse({ organization: { ...organization, role: "owner" } }, 201);
+    }
+
+    const orgMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)$/);
+    if (orgMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const orgId = decodeURIComponent(orgMatch[1]!);
+      const org = await tenancy.getOrganization(orgId);
+      if (!org) return jsonResponse({ error: `Organization '${orgId}' not found.` }, 404);
+      if (req.method === "GET") {
+        if (!canReadOrganization(orgId)) {
+          return jsonResponse({ error: "Forbidden: organization membership is required.", code: "FORBIDDEN_SCOPE" }, 403);
+        }
+        return jsonResponse({
+          organization: { ...org, role: authConfig.enabled ? orgRoleOf(orgId) ?? null : "owner" },
+        });
+      }
+      if (req.method === "PATCH" || req.method === "PUT") {
+        if (!canManageOrganization(orgId)) {
+          return jsonResponse({ error: "Forbidden: organization owner or admin access is required.", code: "FORBIDDEN_ROLE" }, 403);
+        }
+        let body: { name?: unknown; slug?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        const patch: { name?: string; slug?: string | null } = {};
+        if (body.name !== undefined) {
+          if (typeof body.name !== "string" || !body.name.trim()) {
+            return jsonResponse({ error: "Field 'name' must be a non-empty string." }, 400);
+          }
+          patch.name = body.name.trim();
+        }
+        if (body.slug !== undefined) {
+          if (body.slug !== null && typeof body.slug !== "string") {
+            return jsonResponse({ error: "Field 'slug' must be a string or null." }, 400);
+          }
+          patch.slug = typeof body.slug === "string" && body.slug.trim() ? body.slug.trim() : null;
+        }
+        if (patch.slug) {
+          const existing = await tenancy.listOrganizations();
+          if (existing.some((other) => other.id !== orgId && other.slug === patch.slug)) {
+            return jsonResponse({ error: `Organization slug '${patch.slug}' is already in use.`, code: "SLUG_CONFLICT" }, 409);
+          }
+        }
+        const updated = await tenancy.updateOrganization(orgId, patch);
+        return jsonResponse({ organization: updated });
+      }
+      if (req.method === "DELETE") {
+        if (!(isInstanceAdmin || orgRoleOf(orgId) === "owner")) {
+          return jsonResponse({ error: "Forbidden: organization owner access is required.", code: "FORBIDDEN_ROLE" }, 403);
+        }
+        const orgFactories = await deps.stateStore.listFactories({ organizationId: orgId, limit: 1 });
+        if (orgFactories.length > 0) {
+          return jsonResponse(
+            { error: "Organization still has Factories. Move or delete them before deleting the organization.", code: "ORGANIZATION_NOT_EMPTY" },
+            409,
+          );
+        }
+        await tenancy.deleteOrganization(orgId);
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const orgMembersMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)\/members$/);
+    if (orgMembersMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const orgId = decodeURIComponent(orgMembersMatch[1]!);
+      const org = await tenancy.getOrganization(orgId);
+      if (!org) return jsonResponse({ error: `Organization '${orgId}' not found.` }, 404);
+      if (req.method === "GET") {
+        if (!canReadOrganization(orgId)) {
+          return jsonResponse({ error: "Forbidden: organization membership is required.", code: "FORBIDDEN_SCOPE" }, 403);
+        }
+        return jsonResponse({ members: await tenancy.listOrganizationMembers(orgId) });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+    const orgMemberMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)\/members\/([^/]+)$/);
+    if (orgMemberMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const orgId = decodeURIComponent(orgMemberMatch[1]!);
+      const targetUserId = decodeURIComponent(orgMemberMatch[2]!);
+      const org = await tenancy.getOrganization(orgId);
+      if (!org) return jsonResponse({ error: `Organization '${orgId}' not found.` }, 404);
+      const existing = await tenancy.getOrganizationMember(orgId, targetUserId);
+      if (!existing) return jsonResponse({ error: "Organization member not found." }, 404);
+      const isSelfLeave = authConfig.enabled && principal?.userId === targetUserId && req.method === "DELETE";
+      if (!isSelfLeave && !canManageOrganization(orgId)) {
+        return jsonResponse({ error: "Forbidden: organization owner or admin access is required.", code: "FORBIDDEN_ROLE" }, 403);
+      }
+      if (req.method === "PATCH" || req.method === "PUT") {
+        let body: { role?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        if (body.role !== "owner" && body.role !== "admin" && body.role !== "member") {
+          return jsonResponse({ error: "Role must be 'owner', 'admin', or 'member'." }, 400);
+        }
+        if ((body.role === "owner" || existing.role === "owner") && !canManageOrganizationOwners(orgId)) {
+          return jsonResponse({ error: "Forbidden: organization owner access is required to change owner roles.", code: "FORBIDDEN_ROLE" }, 403);
+        }
+        if (existing.role === "owner" && body.role !== "owner") {
+          const members = await tenancy.listOrganizationMembers(orgId);
+          if (members.filter((member) => member.role === "owner").length <= 1) {
+            return jsonResponse({ error: "At least one organization owner is required.", code: "LAST_OWNER" }, 409);
+          }
+        }
+        const member = await tenancy.upsertOrganizationMember(orgId, targetUserId, body.role);
+        return jsonResponse({ member });
+      }
+      if (req.method === "DELETE") {
+        if (existing.role === "owner") {
+          const members = await tenancy.listOrganizationMembers(orgId);
+          if (members.filter((member) => member.role === "owner").length <= 1) {
+            return jsonResponse({ error: "At least one organization owner is required.", code: "LAST_OWNER" }, 409);
+          }
+        }
+        await tenancy.removeOrganizationMember(orgId, targetUserId);
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const orgInvitesMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)\/invitations$/);
+    if (orgInvitesMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const orgId = decodeURIComponent(orgInvitesMatch[1]!);
+      const org = await tenancy.getOrganization(orgId);
+      if (!org) return jsonResponse({ error: `Organization '${orgId}' not found.` }, 404);
+      if (!canManageOrganization(orgId)) {
+        return jsonResponse({ error: "Forbidden: organization owner or admin access is required.", code: "FORBIDDEN_ROLE" }, 403);
+      }
+      if (req.method === "GET") {
+        const invites = await tenancy.listScopedInvitations({ targetType: "organization", targetId: orgId });
+        return jsonResponse({ invitations: invites.map(publicScopedInvitation) });
+      }
+      if (req.method === "POST") {
+        let body: { email?: unknown; role?: unknown; expiresInHours?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        const allowedRoles =
+          canManageOrganizationOwners(orgId) ? ["owner", "admin", "member"] : ["admin", "member"];
+        if (body.role === "owner" && !allowedRoles.includes("owner")) {
+          return jsonResponse({ error: "Forbidden: only an organization owner can invite another owner.", code: "FORBIDDEN_ROLE" }, 403);
+        }
+        return createScopedInvitationRoute({
+          targetType: "organization",
+          targetId: orgId,
+          email: body.email,
+          role: body.role ?? "member",
+          allowedRoles,
+          expiresInHours: body.expiresInHours,
+          ...(actorId ? { invitedBy: actorId } : {}),
+        });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+    const orgInviteRevokeMatch = pathname.match(
+      /^\/api\/v1\/organizations\/([^/]+)\/invitations\/([^/]+)(?:\/revoke)?$/,
+    );
+    if (orgInviteRevokeMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const orgId = decodeURIComponent(orgInviteRevokeMatch[1]!);
+      const inviteId = decodeURIComponent(orgInviteRevokeMatch[2]!);
+      if (!canManageOrganization(orgId)) {
+        return jsonResponse({ error: "Forbidden: organization owner or admin access is required.", code: "FORBIDDEN_ROLE" }, 403);
+      }
+      const invite = await tenancy.getScopedInvitation(inviteId);
+      if (!invite || invite.targetType !== "organization" || invite.targetId !== orgId) {
+        return jsonResponse({ error: "Organization invitation not found." }, 404);
+      }
+      if (req.method !== "POST" && req.method !== "DELETE") {
+        return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+      }
+      const revoked = await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
+      if (!revoked) return jsonResponse({ error: "Pending invitation not found." }, 404);
+      return jsonResponse({ ok: true });
+    }
+
+    const orgTeamsMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)\/teams$/);
+    if (orgTeamsMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const orgId = decodeURIComponent(orgTeamsMatch[1]!);
+      const org = await tenancy.getOrganization(orgId);
+      if (!org) return jsonResponse({ error: `Organization '${orgId}' not found.` }, 404);
+      if (req.method === "GET") {
+        if (!canReadOrganization(orgId)) {
+          return jsonResponse({ error: "Forbidden: organization membership is required.", code: "FORBIDDEN_SCOPE" }, 403);
+        }
+        const teams = await tenancy.listTeams(orgId);
+        return jsonResponse({
+          teams: teams.map((team) => ({
+            ...team,
+            role: authConfig.enabled ? teamRoleOf(team.id) ?? orgRoleOf(orgId) ?? null : "admin",
+          })),
+        });
+      }
+      if (req.method === "POST") {
+        if (!canManageOrganization(orgId)) {
+          return jsonResponse({ error: "Forbidden: organization owner or admin access is required.", code: "FORBIDDEN_ROLE" }, 403);
+        }
+        let body: { name?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        if (typeof body.name !== "string" || !body.name.trim()) {
+          return jsonResponse({ error: "Field 'name' is required." }, 400);
+        }
+        const team = await tenancy.createTeam({ organizationId: orgId, name: body.name.trim() });
+        if (actorId) await tenancy.upsertTeamMember(team.id, actorId, "admin");
+        return jsonResponse({ team: { ...team, role: "admin" } }, 201);
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const teamMatch = pathname.match(/^\/api\/v1\/teams\/([^/]+)$/);
+    if (teamMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const teamId = decodeURIComponent(teamMatch[1]!);
+      const team = await tenancy.getTeam(teamId);
+      if (!team) return jsonResponse({ error: `Team '${teamId}' not found.` }, 404);
+      if (req.method === "GET") {
+        if (!canReadTeam(team)) {
+          return jsonResponse({ error: "Forbidden: team or organization membership is required.", code: "FORBIDDEN_SCOPE" }, 403);
+        }
+        return jsonResponse({
+          team: { ...team, role: authConfig.enabled ? teamRoleOf(teamId) ?? orgRoleOf(team.organizationId) ?? null : "admin" },
+        });
+      }
+      if (req.method === "PATCH" || req.method === "PUT") {
+        if (!canManageTeam(team)) {
+          return jsonResponse({ error: "Forbidden: team admin or organization admin access is required.", code: "FORBIDDEN_ROLE" }, 403);
+        }
+        let body: { name?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        if (typeof body.name !== "string" || !body.name.trim()) {
+          return jsonResponse({ error: "Field 'name' must be a non-empty string." }, 400);
+        }
+        return jsonResponse({ team: await tenancy.updateTeam(teamId, { name: body.name.trim() }) });
+      }
+      if (req.method === "DELETE") {
+        if (!canManageTeam(team)) {
+          return jsonResponse({ error: "Forbidden: team admin or organization admin access is required.", code: "FORBIDDEN_ROLE" }, 403);
+        }
+        const teamFactories = await deps.stateStore.listFactories({ teamId, limit: 1 });
+        if (teamFactories.length > 0) {
+          return jsonResponse(
+            { error: "Team still has Factories. Move or delete them before deleting the team.", code: "TEAM_NOT_EMPTY" },
+            409,
+          );
+        }
+        await tenancy.deleteTeam(teamId);
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const teamMembersMatch = pathname.match(/^\/api\/v1\/teams\/([^/]+)\/members$/);
+    if (teamMembersMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const teamId = decodeURIComponent(teamMembersMatch[1]!);
+      const team = await tenancy.getTeam(teamId);
+      if (!team) return jsonResponse({ error: `Team '${teamId}' not found.` }, 404);
+      if (!canReadTeam(team)) {
+        return jsonResponse({ error: "Forbidden: team or organization membership is required.", code: "FORBIDDEN_SCOPE" }, 403);
+      }
+      if (req.method === "GET") {
+        return jsonResponse({ members: await tenancy.listTeamMembers(teamId) });
+      }
+      if (req.method === "POST") {
+        if (!canManageTeam(team)) {
+          return jsonResponse({ error: "Forbidden: team admin or organization admin access is required.", code: "FORBIDDEN_ROLE" }, 403);
+        }
+        let body: { userId?: unknown; email?: unknown; role?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        const role = body.role === "admin" ? "admin" : body.role === "member" || body.role === undefined ? "member" : null;
+        if (!role) return jsonResponse({ error: "Role must be 'admin' or 'member'." }, 400);
+        let userId = typeof body.userId === "string" && body.userId.trim() ? body.userId.trim() : undefined;
+        if (!userId && typeof body.email === "string" && body.email.trim()) {
+          const user = await deps.stateStore.auth?.getUserByEmail(body.email.trim());
+          if (!user) return jsonResponse({ error: "User not found for that email." }, 404);
+          userId = user.id;
+        }
+        if (!userId) return jsonResponse({ error: "Field 'userId' or 'email' is required." }, 400);
+        const member = await tenancy.upsertTeamMember(teamId, userId, role);
+        return jsonResponse({ member }, 201);
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+    const teamMemberMatch = pathname.match(/^\/api\/v1\/teams\/([^/]+)\/members\/([^/]+)$/);
+    if (teamMemberMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const teamId = decodeURIComponent(teamMemberMatch[1]!);
+      const targetUserId = decodeURIComponent(teamMemberMatch[2]!);
+      const team = await tenancy.getTeam(teamId);
+      if (!team) return jsonResponse({ error: `Team '${teamId}' not found.` }, 404);
+      const existing = await tenancy.getTeamMember(teamId, targetUserId);
+      if (!existing) return jsonResponse({ error: "Team member not found." }, 404);
+      const selfLeave = authConfig.enabled && principal?.userId === targetUserId && req.method === "DELETE";
+      if (!selfLeave && !canManageTeam(team)) {
+        return jsonResponse({ error: "Forbidden: team admin or organization admin access is required.", code: "FORBIDDEN_ROLE" }, 403);
+      }
+      if (req.method === "PATCH" || req.method === "PUT") {
+        let body: { role?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        if (body.role !== "admin" && body.role !== "member") {
+          return jsonResponse({ error: "Role must be 'admin' or 'member'." }, 400);
+        }
+        if (existing.role === "admin" && body.role !== "admin") {
+          const members = await tenancy.listTeamMembers(teamId);
+          if (members.filter((member) => member.role === "admin").length <= 1) {
+            return jsonResponse({ error: "At least one team admin is required.", code: "LAST_ADMIN" }, 409);
+          }
+        }
+        return jsonResponse({ member: await tenancy.upsertTeamMember(teamId, targetUserId, body.role) });
+      }
+      if (req.method === "DELETE") {
+        if (existing.role === "admin") {
+          const members = await tenancy.listTeamMembers(teamId);
+          if (members.filter((member) => member.role === "admin").length <= 1) {
+            return jsonResponse({ error: "At least one team admin is required.", code: "LAST_ADMIN" }, 409);
+          }
+        }
+        await tenancy.removeTeamMember(teamId, targetUserId);
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const teamInvitesMatch = pathname.match(/^\/api\/v1\/teams\/([^/]+)\/invitations$/);
+    if (teamInvitesMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const teamId = decodeURIComponent(teamInvitesMatch[1]!);
+      const team = await tenancy.getTeam(teamId);
+      if (!team) return jsonResponse({ error: `Team '${teamId}' not found.` }, 404);
+      if (!canManageTeam(team)) {
+        return jsonResponse({ error: "Forbidden: team admin or organization admin access is required.", code: "FORBIDDEN_ROLE" }, 403);
+      }
+      if (req.method === "GET") {
+        const invites = await tenancy.listScopedInvitations({ targetType: "team", targetId: teamId });
+        return jsonResponse({ invitations: invites.map(publicScopedInvitation) });
+      }
+      if (req.method === "POST") {
+        let body: { email?: unknown; role?: unknown; expiresInHours?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        return createScopedInvitationRoute({
+          targetType: "team",
+          targetId: teamId,
+          email: body.email,
+          role: body.role ?? "member",
+          allowedRoles: ["admin", "member"],
+          expiresInHours: body.expiresInHours,
+          ...(actorId ? { invitedBy: actorId } : {}),
+        });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+    const teamInviteRevokeMatch = pathname.match(
+      /^\/api\/v1\/teams\/([^/]+)\/invitations\/([^/]+)(?:\/revoke)?$/,
+    );
+    if (teamInviteRevokeMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const teamId = decodeURIComponent(teamInviteRevokeMatch[1]!);
+      const inviteId = decodeURIComponent(teamInviteRevokeMatch[2]!);
+      const team = await tenancy.getTeam(teamId);
+      if (!team) return jsonResponse({ error: `Team '${teamId}' not found.` }, 404);
+      if (!canManageTeam(team)) {
+        return jsonResponse({ error: "Forbidden: team admin or organization admin access is required.", code: "FORBIDDEN_ROLE" }, 403);
+      }
+      const invite = await tenancy.getScopedInvitation(inviteId);
+      if (!invite || invite.targetType !== "team" || invite.targetId !== teamId) {
+        return jsonResponse({ error: "Team invitation not found." }, 404);
+      }
+      if (req.method !== "POST" && req.method !== "DELETE") {
+        return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+      }
+      const revoked = await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
+      if (!revoked) return jsonResponse({ error: "Pending invitation not found." }, 404);
+      return jsonResponse({ ok: true });
+    }
+
+    if (pathname === "/api/v1/invitations/pending" && req.method === "GET") {
+      if (!tenancy) return tenancyUnavailable();
+      if (authConfig.enabled && !principal) return jsonResponse({ error: "Authentication required." }, 401);
+      const email = authConfig.enabled
+        ? principal?.email?.toLowerCase()
+        : url.searchParams.get("email")?.trim().toLowerCase();
+      if (!email) return jsonResponse({ error: "An email address is required." }, 400);
+      const invites = await tenancy.listScopedInvitations({ email });
+      return jsonResponse({ invitations: invites.map(publicScopedInvitation) });
+    }
+    if (pathname === "/api/v1/invitations/accept") {
+      if (req.method !== "POST") {
+        return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+      }
+      if (authConfig.enabled && !principal) {
+        return jsonResponse({ error: "Authentication required." }, 401);
+      }
+      if (!tenancy) return tenancyUnavailable();
+      let token = url.searchParams.get("token") ?? "";
+      let body: { token?: unknown } = {};
+      try {
+        const text = await req.text();
+        if (text.trim()) {
+          body = JSON.parse(text) as { token?: unknown };
+          if (typeof body.token === "string") token = body.token;
+        }
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+      token = token.trim();
+      if (!token) return jsonResponse({ error: "Field 'token' is required." }, 400);
+      const invite = await tenancy.getScopedInvitationByTokenHash(sha256Hex(token));
+      if (!invite) return jsonResponse({ error: "Invitation not found.", code: "INVITATION_INVALID" }, 404);
+      if (invite.revokedAt) return jsonResponse({ error: "Invitation was revoked.", code: "INVITATION_REVOKED" }, 404);
+      if (invite.acceptedAt) return jsonResponse({ error: "Invitation has already been used.", code: "INVITATION_USED" }, 409);
+      if (invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now()) {
+        return jsonResponse({ error: "Invitation has expired.", code: "INVITATION_EXPIRED" }, 410);
+      }
+      const email = authConfig.enabled
+        ? principal!.email?.toLowerCase()
+        : url.searchParams.get("email")?.trim().toLowerCase();
+      if (!email || email !== invite.email.toLowerCase()) {
+        return jsonResponse({ error: "This invitation is for a different email address.", code: "INVITATION_EMAIL_MISMATCH" }, 403);
+      }
+      const userId = authConfig.enabled ? principal!.userId : url.searchParams.get("userId") || "local-user";
+      const accepted = await applyAcceptedScopedInvitation(invite, userId);
+      if (!accepted) return jsonResponse({ error: "Invitation has already been used.", code: "INVITATION_USED" }, 409);
+      return jsonResponse({
+        accepted: true,
+        invitation: publicScopedInvitation({ ...invite, acceptedAt: new Date().toISOString(), acceptedBy: userId }),
+        targetType: invite.targetType,
+        targetId: invite.targetId,
+        role: invite.role,
+      });
+    }
+
+    const factoryMembersMatch = pathname.match(/^\/api\/v1\/factories\/([^/]+)\/members$/);
+    if (factoryMembersMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const factoryId = decodeURIComponent(factoryMembersMatch[1]!);
+      const permission = await canManageFactoryMembers(factoryId);
+      if (!permission.ok) {
+        return jsonResponse({ error: permission.error, code: permission.code }, permission.status);
+      }
+      const factory = permission.factory;
+      if (req.method === "GET") {
+        return jsonResponse({ members: await tenancy.listFactoryMembers(factoryId) });
+      }
+      if (req.method === "POST") {
+        if (factory.kind === "personal") {
+          return jsonResponse(
+            { error: "Personal Factories are owner-only and cannot have additional members.", code: "PERSONAL_FACTORY" },
+            409,
+          );
+        }
+        let body: { userId?: unknown; email?: unknown; role?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        if (
+          body.role !== "owner" &&
+          body.role !== "manager" &&
+          body.role !== "approver" &&
+          body.role !== "viewer"
+        ) {
+          return jsonResponse({ error: "Role must be 'owner', 'manager', 'approver', or 'viewer'." }, 400);
+        }
+        let userId = typeof body.userId === "string" && body.userId.trim() ? body.userId.trim() : undefined;
+        if (!userId && typeof body.email === "string" && body.email.trim()) {
+          const user = await deps.stateStore.auth?.getUserByEmail(body.email.trim());
+          if (!user) return jsonResponse({ error: "User not found for that email." }, 404);
+          userId = user.id;
+        }
+        if (!userId) return jsonResponse({ error: "Field 'userId' or 'email' is required." }, 400);
+        const member = await tenancy.upsertFactoryMember(factoryId, userId, body.role);
+        return jsonResponse({ member }, 201);
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+    const factoryMemberMatch = pathname.match(/^\/api\/v1\/factories\/([^/]+)\/members\/([^/]+)$/);
+    if (factoryMemberMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const factoryId = decodeURIComponent(factoryMemberMatch[1]!);
+      const targetUserId = decodeURIComponent(factoryMemberMatch[2]!);
+      const permission = await canManageFactoryMembers(factoryId);
+      if (!permission.ok) {
+        return jsonResponse({ error: permission.error, code: permission.code }, permission.status);
+      }
+      const factory = permission.factory;
+      const existing = await tenancy.getFactoryMember(factoryId, targetUserId);
+      if (!existing) return jsonResponse({ error: "Factory member not found." }, 404);
+      const selfLeave = authConfig.enabled && principal?.userId === targetUserId && req.method === "DELETE";
+      if (selfLeave && factoryMemberRole(factoryId) === undefined) {
+        return jsonResponse({ error: "Forbidden: Factory membership is required.", code: "FORBIDDEN_SCOPE" }, 403);
+      }
+      if (factory.kind === "personal" && targetUserId === factory.ownerUserId) {
+        return jsonResponse(
+          { error: "The personal Factory owner cannot be removed or demoted.", code: "PERSONAL_FACTORY" },
+          409,
+        );
+      }
+      if (req.method === "PATCH" || req.method === "PUT") {
+        if (factory.kind === "personal") {
+          return jsonResponse(
+            { error: "Personal Factories are owner-only and cannot change member roles.", code: "PERSONAL_FACTORY" },
+            409,
+          );
+        }
+        let body: { role?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        if (
+          body.role !== "owner" &&
+          body.role !== "manager" &&
+          body.role !== "approver" &&
+          body.role !== "viewer"
+        ) {
+          return jsonResponse({ error: "Role must be 'owner', 'manager', 'approver', or 'viewer'." }, 400);
+        }
+        if (existing.role === "owner" && body.role !== "owner") {
+          const members = await tenancy.listFactoryMembers(factoryId);
+          if (members.filter((member) => member.role === "owner").length <= 1) {
+            return jsonResponse({ error: "At least one Factory owner is required.", code: "LAST_OWNER" }, 409);
+          }
+        }
+        return jsonResponse({ member: await tenancy.upsertFactoryMember(factoryId, targetUserId, body.role) });
+      }
+      if (req.method === "DELETE") {
+        if (existing.role === "owner") {
+          const members = await tenancy.listFactoryMembers(factoryId);
+          if (members.filter((member) => member.role === "owner").length <= 1) {
+            return jsonResponse({ error: "At least one Factory owner is required.", code: "LAST_OWNER" }, 409);
+          }
+        }
+        await tenancy.removeFactoryMember(factoryId, targetUserId);
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const factoryInvitesMatch = pathname.match(/^\/api\/v1\/factories\/([^/]+)\/invitations$/);
+    if (factoryInvitesMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const factoryId = decodeURIComponent(factoryInvitesMatch[1]!);
+      const permission = await canManageFactoryMembers(factoryId);
+      if (!permission.ok) {
+        return jsonResponse({ error: permission.error, code: permission.code }, permission.status);
+      }
+      const factory = permission.factory;
+      if (factory.kind === "personal") {
+        return jsonResponse(
+          { error: "Personal Factories are owner-only and do not support invitations.", code: "PERSONAL_FACTORY" },
+          409,
+        );
+      }
+      if (req.method === "GET") {
+        const invites = await tenancy.listScopedInvitations({ targetType: "factory", targetId: factoryId });
+        return jsonResponse({ invitations: invites.map(publicScopedInvitation) });
+      }
+      if (req.method === "POST") {
+        let body: { email?: unknown; role?: unknown; expiresInHours?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        return createScopedInvitationRoute({
+          targetType: "factory",
+          targetId: factoryId,
+          email: body.email,
+          role: body.role ?? "viewer",
+          allowedRoles: ["owner", "manager", "approver", "viewer"],
+          expiresInHours: body.expiresInHours,
+          ...(actorId ? { invitedBy: actorId } : {}),
+        });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+    const factoryInviteRevokeMatch = pathname.match(
+      /^\/api\/v1\/factories\/([^/]+)\/invitations\/([^/]+)(?:\/revoke)?$/,
+    );
+    if (factoryInviteRevokeMatch) {
+      if (!tenancy) return tenancyUnavailable();
+      const factoryId = decodeURIComponent(factoryInviteRevokeMatch[1]!);
+      const inviteId = decodeURIComponent(factoryInviteRevokeMatch[2]!);
+      const permission = await canManageFactoryMembers(factoryId);
+      if (!permission.ok) {
+        return jsonResponse({ error: permission.error, code: permission.code }, permission.status);
+      }
+      const invite = await tenancy.getScopedInvitation(inviteId);
+      if (!invite || invite.targetType !== "factory" || invite.targetId !== factoryId) {
+        return jsonResponse({ error: "Factory invitation not found." }, 404);
+      }
+      if (req.method !== "POST" && req.method !== "DELETE") {
+        return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+      }
+      const revoked = await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
+      if (!revoked) return jsonResponse({ error: "Pending invitation not found." }, 404);
+      return jsonResponse({ ok: true });
+    }
+
     // === Instance admin: users and invitations ===
     if (pathname === "/api/v1/users") {
       const adminCheck = requireAdminRole(authConfig.enabled, principal);
@@ -3361,8 +4309,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const runFilter = url.searchParams.get("runId");
       const factoryFilter =
         url.searchParams.get("factoryId") ?? url.searchParams.get("workspaceId");
-      const scoped = authConfig.enabled && isFactoryScopedPrincipal(principal);
-      const allowedFactories = new Set(principal?.factories ?? []);
+      const scoped = authConfig.enabled && principal !== null;
+      const allowedFactories = new Set(
+        principal?.factories !== undefined
+          ? principal.factories
+          : Object.keys(principal?.factoryRoles ?? {}),
+      );
       if (scoped && factoryFilter) {
         const decision = requireFactoryAccess(factoryFilter, "read");
         if (!decision.ok) return authFailure(decision);
@@ -3469,7 +4421,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const getRepo = (task: BlueprintRunRecord) => task.triggerPayload?._repo as RunRepoSpec | undefined;
       const taskFactoryFilter =
         url.searchParams.get("factoryId") ?? url.searchParams.get("workspaceId");
-      const scoped = authConfig.enabled && isFactoryScopedPrincipal(principal);
+      const scoped = authConfig.enabled && principal !== null;
       if (scoped && taskFactoryFilter) {
         const decision = requireFactoryAccess(taskFactoryFilter, "read");
         if (!decision.ok) return authFailure(decision);
@@ -3554,13 +4506,22 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           if ("error" in found) return jsonResponse({ error: found.error }, 400);
           linkedTask = found.task;
         }
-        const factoryId = linkedTask?.factoryId ?? legacyFactoryId;
-        if (authConfig.enabled && isFactoryScopedPrincipal(principal)) {
+        let factoryId = linkedTask?.factoryId ?? legacyFactoryId;
+        if (
+          !factoryId &&
+          authConfig.enabled &&
+          principal &&
+          !isFactoryScopedPrincipal(principal)
+        ) {
+          const accessible = Object.keys(principal.factoryRoles ?? {});
+          if (accessible.length === 1) factoryId = accessible[0];
+        }
+        if (authConfig.enabled && principal) {
           if (!factoryId) {
             return jsonResponse(
               {
                 error:
-                  "Factory-scoped keys must supply 'factoryId' (or link a task in an allowed factory) when starting a run.",
+                  "Supply 'factoryId' (or link a task in an allowed factory) when starting a run.",
                 code: "FORBIDDEN_SCOPE",
               },
               403,
@@ -3817,7 +4778,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const taskIdParam =
         url.searchParams.get("taskId") ?? url.searchParams.get("blueprintRunId") ?? undefined;
       const runIdParam = url.searchParams.get("runId") ?? undefined;
-      const scoped = authConfig.enabled && isFactoryScopedPrincipal(principal);
+      const scoped = authConfig.enabled && principal !== null;
       if (scoped && factoryIdParam) {
         const decision = requireFactoryAccess(factoryIdParam, "read");
         if (!decision.ok) return authFailure(decision);
@@ -3987,7 +4948,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         url.searchParams.get("blueprintRunId") ?? url.searchParams.get("taskId") ?? undefined;
       const factoryId =
         url.searchParams.get("factoryId") ?? url.searchParams.get("workspaceId") ?? undefined;
-      const scoped = authConfig.enabled && isFactoryScopedPrincipal(principal);
+      const scoped = authConfig.enabled && principal !== null;
       if (scoped && factoryId) {
         const decision = requireFactoryAccess(factoryId, "read");
         if (!decision.ok) return authFailure(decision);
@@ -4109,7 +5070,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     if (pathname === "/api/scores" && req.method === "GET") {
       const taskIdParam =
         url.searchParams.get("blueprintRunId") ?? url.searchParams.get("taskId");
-      const scoped = authConfig.enabled && isFactoryScopedPrincipal(principal);
+      const scoped = authConfig.enabled && principal !== null;
       let tasks: BlueprintRunRecord[];
       if (taskIdParam) {
         const task = await deps.stateStore.getBlueprintRun(taskIdParam);
@@ -4239,7 +5200,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const limit = clampQueryLimit(url.searchParams.get("limit"), 50, 200);
         const cursorCheck = parseListCursor(url.searchParams.get("cursor"));
         if (!cursorCheck.ok) return sendFactory({ error: cursorCheck.error }, 400);
-        const scoped = authConfig.enabled && isFactoryScopedPrincipal(principal);
+        const scoped = authConfig.enabled && principal !== null;
         const [workspaces, allOpenGates] = await Promise.all([
           deps.stateStore.listFactories({
             ...(statuses ? { status: statuses } : {}),
@@ -4297,6 +5258,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           definitionName?: unknown;
           factoryChoice?: unknown;
           factoryName?: unknown;
+          organizationId?: unknown;
+          teamId?: unknown;
           ifNotExists?: unknown;
         };
         try {
@@ -4347,6 +5310,52 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           repos = validated.repos;
         }
 
+        let requestedOrganizationId =
+          typeof body.organizationId === "string" && body.organizationId.trim()
+            ? body.organizationId.trim()
+            : undefined;
+        if (body.organizationId !== undefined && body.organizationId !== null && typeof body.organizationId !== "string") {
+          return sendFactory({ error: "Field 'organizationId' must be a string." }, 400);
+        }
+        let requestedTeamId =
+          typeof body.teamId === "string" && body.teamId.trim() ? body.teamId.trim() : undefined;
+        if (body.teamId !== undefined && body.teamId !== null && typeof body.teamId !== "string") {
+          return sendFactory({ error: "Field 'teamId' must be a string." }, 400);
+        }
+        if (requestedTeamId && !requestedOrganizationId) {
+          return sendFactory({ error: "Field 'organizationId' is required when 'teamId' is set." }, 400);
+        }
+        let resolvedTeamId = requestedTeamId;
+        let resolvedOrganizationId = requestedOrganizationId;
+        if (resolvedOrganizationId) {
+          const tenancy = deps.stateStore.tenancy;
+          const org = tenancy ? await tenancy.getOrganization(resolvedOrganizationId) : null;
+          if (!org) return sendFactory({ error: `Organization '${resolvedOrganizationId}' not found.` }, 404);
+          if (authConfig.enabled && principal) {
+            const orgMember = tenancy ? await tenancy.getOrganizationMember(org.id, principal.userId) : null;
+            const allowed = principal.isAdmin || Boolean(orgMember);
+            if (!allowed) {
+              return sendFactory(
+                { error: "Forbidden: organization membership is required.", code: "FORBIDDEN_ROLE" },
+                403,
+              );
+            }
+          }
+          if (resolvedTeamId) {
+            const team = tenancy ? await tenancy.getTeam(resolvedTeamId) : null;
+            if (!team || team.organizationId !== org.id) {
+              return sendFactory({ error: `Team '${resolvedTeamId}' not found in organization '${org.id}'.` }, 400);
+            }
+          }
+        } else if (authConfig.enabled && principal && deps.stateStore.tenancy) {
+          const ensured = await deps.stateStore.tenancy.ensureDefaultOrganization({
+            ownerUserId: principal.userId,
+            ownerName: principal.name || principal.email,
+          });
+          resolvedOrganizationId = ensured.organization.id;
+          resolvedTeamId = ensured.team.id;
+        }
+
         if (ifNotExistsCheck.value) {
           const matching = await deps.stateStore.listFactories({
             name: requestedName,
@@ -4388,6 +5397,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             typeof rawDefinitionName === "string" && rawDefinitionName.trim()
               ? rawDefinitionName.trim()
               : currentFactory.name,
+          ...(resolvedOrganizationId ? { organizationId: resolvedOrganizationId } : {}),
+          ...(resolvedTeamId ? { teamId: resolvedTeamId } : {}),
+          ...(authConfig.enabled && principal ? { ownerUserId: principal.userId } : {}),
+          kind: "shared",
           repos,
           status: "active",
           createdAt: now,
@@ -5322,7 +6335,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             const rawParent = (body.start as Record<string, unknown>).parentRunId;
             if (typeof rawParent === "string" && rawParent.trim()) {
               const parentRun = await deps.stateStore.getRun(rawParent.trim());
-              if (parentRun && authConfig.enabled && isFactoryScopedPrincipal(principal)) {
+              if (parentRun && authConfig.enabled && principal) {
                 const parentFactoryId = await resolveRunFactoryId(parentRun);
                 if (parentFactoryId !== factoryId) {
                   const decision = requireFactoryAccess(parentFactoryId, "manageRuns");
@@ -5478,7 +6491,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           const rawParent = (body as Record<string, unknown>).parentRunId;
           if (typeof rawParent === "string" && rawParent.trim()) {
             const parentRun = await deps.stateStore.getRun(rawParent.trim());
-            if (parentRun && authConfig.enabled && isFactoryScopedPrincipal(principal)) {
+            if (parentRun && authConfig.enabled && principal) {
               const parentFactoryId = await resolveRunFactoryId(parentRun);
               if (parentFactoryId !== factoryId) {
                 const decision = requireFactoryAccess(parentFactoryId, "manageRuns");
@@ -6461,7 +7474,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const taskIdParam = url.searchParams.get("taskId") ?? undefined;
       const limitParam = Number(url.searchParams.get("limit") ?? 50);
       const limit = Number.isFinite(limitParam) ? Math.max(1, Math.min(Math.floor(limitParam), 500)) : 50;
-      const scoped = authConfig.enabled && isFactoryScopedPrincipal(principal);
+      const scoped = authConfig.enabled && principal !== null;
       if (scoped && factoryIdParam) {
         const decision = requireFactoryAccess(factoryIdParam, "read");
         if (!decision.ok) return authFailure(decision);
@@ -6700,7 +7713,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         typeof body.factoryId === "string" && body.factoryId.trim()
           ? body.factoryId.trim()
           : undefined;
-      const scoped = authConfig.enabled && isFactoryScopedPrincipal(principal);
+      const scoped = authConfig.enabled && principal !== null;
       if (scoped && requestedFactoryId) {
         const decision = requireFactoryAccess(requestedFactoryId, "manageRuns");
         if (!decision.ok) return authFailure(decision);
@@ -6712,6 +7725,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if ("error" in found) return jsonResponse({ error: found.error }, 400);
         linkedTask = found.task;
         effectiveFactoryId = found.factoryId;
+      }
+      if (
+        !effectiveFactoryId &&
+        authConfig.enabled &&
+        principal &&
+        !isFactoryScopedPrincipal(principal)
+      ) {
+        const accessible = Object.keys(principal.factoryRoles ?? {});
+        if (accessible.length === 1) effectiveFactoryId = accessible[0];
       }
       if (typeof body.parentRunId === "string" && body.parentRunId.trim()) {
         const parentRun = await deps.stateStore.getRun(body.parentRunId.trim());
