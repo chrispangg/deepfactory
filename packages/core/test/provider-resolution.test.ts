@@ -482,6 +482,6 @@ describe("end to end: a run resolves stored keys with an empty environment", () 
     // Removing the stored keys immediately takes them out of the next resolution too.
     store.remove("deepseek");
     store.remove("npm");
-    expect(resolveEnvironmentAuth(harness as unknown as PiHarnessAdapter, undefined)).toEqual({});
+    expect(resolveEnvironmentAuth(harness as unknown as PiHarnessAdapter, undefined, {})).toEqual({});
   });
 });

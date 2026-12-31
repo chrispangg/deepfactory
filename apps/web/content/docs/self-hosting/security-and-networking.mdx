@@ -7,70 +7,85 @@ Before exposing a DeepFactory Control Plane outside `127.0.0.1`, check that sign
 
 ## Control Plane Authentication & RBAC
 
-DeepFactory includes native API key and signed session-cookie authentication (`packages/core/src/auth-guardrails.ts`).
+DeepFactory uses [Better Auth](https://www.better-auth.com/) accounts with **Google (Gmail) OAuth**, **GitHub OAuth**, and **email + password**. Registration is **invitation-only** after the first instance admin is created. Personal API keys replace the old shared `DEEPFACTORY_API_KEYS` sign-in flow.
 
 ### Enabling Auth
 
-Configure keys via `DEEPFACTORY_API_KEYS` or the `auth:` block in `runtime.yaml`:
+Sign-in is on by default for new installs, including local ones. The first visit to the Web UI asks you to create the first instance admin (email/password or OAuth). After that, open **Settings → Users** (`/settings/admin/users`) to generate one-time invite links for the rest of your team.
+
+Set a shared session secret and (for OAuth / reverse proxies) your public URL:
 
 ```bash title=".env"
-# Format: <user>:<role>:<key> (comma-separated); bare <key> defaults to user=admin, role=admin
-DEEPFACTORY_API_KEYS=alice:admin:sf_key_admin_...,ci-runner:operator:sf_key_ops_...,auditor:viewer:sf_key_ro_...
+DEEPFACTORY_AUTH_ENABLED=true
 DEEPFACTORY_SESSION_SECRET=<64-hex-random-secret>
+DEEPFACTORY_PUBLIC_URL=https://foundry.example.com
+
+# Optional OAuth providers. Email + password always works.
+GOOGLE_CLIENT_ID=...
+GOOGLE_CLIENT_SECRET=...
+GITHUB_CLIENT_ID=...
+GITHUB_CLIENT_SECRET=...
 ```
 
-That's the `.env` file next to `docker-compose.yml`. Without Compose, name it: `deepfactory serve --env-file .env`.
+That's the `.env` file next to `docker-compose.yml`. Without Compose, name it: `deepfactory serve --env-file .env`. The `auth:` block in `runtime.yaml` accepts the same `enabled`, `sessionSecret`, `secureCookie`, `publicUrl`, `trustedOrigins`, `google` and `github` settings.
 
-When at least one key is present (or `DEEPFACTORY_AUTH_ENABLED=true` / `auth.enabled: true`), every `/api/*` and `/api/v1/*` endpoint (except `/api/health`, `/api/auth/*`, and the public `/api/search` docs index) requires authentication.
+OAuth callbacks are `https://<your-public-url>/api/auth/callback/google` and `https://<your-public-url>/api/auth/callback/github`. Register both in the Google Cloud / GitHub OAuth app. If you use an extra hostname (for example a preview domain), add it to `DEEPFACTORY_TRUSTED_ORIGINS` as a comma-separated list.
+
+When sign-in is on, every `/api/*` and `/api/v1/*` endpoint (except `/api/health`, `/api/auth/*` sign-in/bootstrap endpoints, and the public `/api/search` docs index) requires an authenticated session or a personal API key.
 
 ### When No Keys Are Set
 
-What happens depends on who can reach the server:
+The old generated admin key and `DEEPFACTORY_API_KEYS` login are removed. Instead, a fresh database with zero accounts is in **bootstrap mode**:
 
 | Server | Sign-in |
 | --- | --- |
-| Listens only on this machine, such as `127.0.0.1` | Off |
-| New, and other machines can reach it | On. The first start makes an admin key and prints it in the log |
-| In use without keys before the upgrade, and other machines can reach it | Off, so that nobody is locked out. The log and the web app warn you until you choose |
+| New database, zero users | On. `/api/auth/me` returns `bootstrapRequired: true`; the Web UI shows the first-admin setup screen. The first email/password signup or OAuth sign-in becomes the instance admin |
+| Any database with a user | On. Public sign-up is refused (`403`, `invitation_required`); admins send `/invite/<token>` links |
+| Explicitly `DEEPFACTORY_AUTH_ENABLED=false` | Off. Use only when something else already keeps strangers away |
 
-A Docker container always counts as reachable. If you put a tunnel or reverse proxy in front of a server that listens only on `127.0.0.1`, set `DEEPFACTORY_API_KEYS`, because DeepFactory can't tell that others can reach it.
-
-The key is kept in the database, so restarts and replicas use the same one. To see it again:
-
-```bash
-docker compose exec control-plane deepfactory admin-key
-```
-
-Setting `DEEPFACTORY_API_KEYS` replaces that key. If you remove your keys later, sign-in stays on with the server's own key.
-
-To choose for yourself, set `DEEPFACTORY_AUTH_ENABLED` or `auth.enabled`. With `true`, a server without keys makes one. With `false`, sign-in is off and there's no warning. Use `false` only when something else already keeps strangers away.
+A Docker container is always reachable, so keep sign-in on there. If you are behind a tunnel or reverse proxy on a loopback-only listener, set `DEEPFACTORY_PUBLIC_URL` so OAuth redirects and secure cookies use the public address.
 
 ### Checking That Auth Is On
 
-Open `https://<your-domain>/api/health` in a private browser window. It works without signing in, and should show `"authEnabled":true`.
+Open `https://<your-domain>/api/health` in a private browser window. It works without signing in, and should show `"authEnabled":true`. `GET /api/auth/me` reports `bootstrapRequired` and the configured `providers` (`emailPassword`, `google`, `github`).
 
-If it shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Set `DEEPFACTORY_API_KEYS` or `DEEPFACTORY_AUTH_ENABLED=true`, then deploy again. The repository's Compose files pass both on from `.env` or Dokploy's **Environment** tab. If you use your own Compose file, [list them there too](/docs/self-hosting/dokploy-and-coolify#raw-compose-files), or they do nothing. If the server was public while auth was off, replace those keys.
+If `/api/health` shows `false`, anyone who can reach the server can read every run, start runs that use your provider keys, and open pull requests with your git token. Remove `DEEPFACTORY_AUTH_ENABLED=false` (or set it to `true`), then deploy again. The repository's Compose files pass the auth variables on from `.env` or Dokploy's **Environment** tab. If you use your own Compose file, [list them there too](/docs/self-hosting/dokploy-and-coolify#raw-compose-files), or they do nothing.
+
+### Invitations & Onboarding
+
+- Instance admins invite users from **Settings → Users** (`/settings/admin/users`) with an email, role (`admin` or `member`) and optional expiry.
+- Each invitation produces a copyable `/invite/<token>` link. Invitations are **one-time**, revocable, and expire if you set an expiry.
+- The invitee opens the link and signs up with email/password or OAuth using **the exact invited email address**. A different email is rejected (`invitation_email_mismatch`); used, revoked or expired links are rejected too.
+- The invited account's role comes from the invitation. Admins can later change roles, disable accounts, or remove users from the same page.
+
+### Personal API Keys
+
+Every user (admin or member) can create and revoke their own personal API keys under **Settings → Account** (`/settings`). Use them with `deepfactory` CLI (`DEEPFACTORY_API_TOKEN` / `--token`) or REST calls.
+
+- Keys are shown **once** at creation, prefixed `df_pat_`, and stored only as a SHA-256 hash with a short display prefix and last-used timestamp. They are never logged or returned again.
+- A personal key acts as its owning user, with that user's permissions: a member's key gets `403` on admin-only routes, and an admin's key can use them. Revoked keys, expired keys and keys of disabled accounts are rejected immediately.
+- Legacy shared keys from `DEEPFACTORY_API_KEYS` are no longer accepted.
 
 ### Supported Credential Methods
 
-1. `Authorization: Bearer <api-key>` (CLI `--token`, scripts, CI)
-2. `X-API-Key: <api-key>`
-3. Signed `HttpOnly` `sf_session` cookie (`SameSite=Lax`, `Secure` auto-detected on HTTPS / `X-Forwarded-Proto: https`) issued by `POST /api/auth/login` via the Web UI sign-in screen
-4. `?token=<api-key>` query parameter on `GET` SSE `/stream` endpoints only
+1. Better Auth `HttpOnly` session cookie (`SameSite=Lax`, `Secure` auto-detected on HTTPS / `X-Forwarded-Proto: https`) issued by the login screen or OAuth callback
+2. `Authorization: Bearer <personal-api-key>` (CLI `--token`, scripts, CI)
+3. `X-API-Key: <personal-api-key>`
+4. `?token=<personal-api-key>` query parameter on `GET` SSE `/stream` endpoints only
 
-All key and cookie signature comparisons use constant-time `timingSafeEqual`.
+Run-scoped Multi-Agent MCP tokens (`/api/v1/mcp/multi-agent`) and model-gateway tokens (`/model-gateway/*`) remain internal per-run credentials and do not use accounts or personal keys.
 
 ### Roles
 
 | Role | Allowed Operations |
 | --- | --- |
-| `admin` | Full read and write access across runs, blueprints, gates, benchmarks, analytics, server factory updates (`PUT /api/v1/factory/files`), and per-repository secrets (`/api/v1/repo-secrets`) |
-| `operator` | Read and write access for runs, blueprints, gates, repo-factory PR edits, and benchmarks; cannot read or manage `/api/v1/repo-secrets` or write server factory files (`403 Forbidden`) |
-| `viewer` | Read-only `GET` access (excluding `/api/v1/repo-secrets`); mutating requests return `403 Forbidden` |
+| `admin` | Instance admin: runs, blueprints, gates, benchmarks, analytics, server factory updates (`PUT /api/v1/factory/files`), per-repository secrets (`/api/v1/repo-secrets`), providers/onboarding, and **Users & invitations** (`/api/v1/users`, `/api/v1/invitations`). Admins cannot read private content they are not authorized to see |
+| `member` | Standard signed-in user: runs, blueprints, gates, repo-factory PR edits, benchmarks, and their own profile/sessions/personal API keys. Admin-only routes return `403` |
+| `viewer` | Legacy read-only role if present in an upgraded database: `GET` access except admin routes; mutations return `403` |
 
 `deepfactory send` gives the server an address without a login, a branch and a commit. The server uses its own git token to read them, and only contacts [the git hosts it's set up for](/docs/reference/rest-api#checking-a-repo).
 
-Give each person their own key. Approvals and messages are saved under the name on the key, and [a request can't choose another name](/docs/reference/rest-api#whose-name-is-saved).
+Approvals and messages are saved under the signed-in account name, and [a request can't choose another name](/docs/reference/rest-api#whose-name-is-saved). The server's actor is the user account or the owner of the personal API key.
 
 ### Built-In CSRF Protection
 
@@ -80,7 +95,7 @@ Even when auth is disabled locally, `server.ts` rejects cross-site browser mutat
 
 Blueprint worker sessions and Factory Foreman control tools are scoped to a single task: `GET /api/tasks/:id/sessions` and `GET /api/sessions/:id` follow the same authentication/RBAC rules as other `/api/*` routes, and the Factory Foreman MCP tools (`decide`, `open_gate`, `ask_user`, `message_worker`, `finish`, `read_session`, `read_run`) are only offered to that task's root Factory Foreman run. Stage worker runs can only reach their own task's Factory Foreman through `message_foreman` or the parent mailbox.
 
-Agent questions follow the same rules: an `AskUserQuestion` MCP call can only be made (or waited on with `wait_for_user_answer`) by the run that asked it, and its record is stored against that run's task and workspace. Answering via `POST /api/questions/:id/answer` requires an `operator` or `admin` account (or a server API key when sign-in is on), and the `answeredBy` name comes from the account rather than the request body while sign-in is on. Questions are persisted in SQLite and PostgreSQL and broadcast as `question_opened` / `question_answered` SSE events.
+Agent questions follow the same rules: an `AskUserQuestion` MCP call can only be made (or waited on with `wait_for_user_answer`) by the run that asked it, and its record is stored against that run's task and workspace. Answering via `POST /api/questions/:id/answer` requires a `member` or `admin` account (or a personal API key from one) when sign-in is on, and the `answeredBy` name comes from the account rather than the request body while sign-in is on. Questions are persisted in SQLite and PostgreSQL and broadcast as `question_opened` / `question_answered` SSE events.
 
 ## Secret Redaction & Budget Guardrails
 
@@ -262,7 +277,7 @@ Agents can't read the provider keys they use, except in the cases where [the age
 
 When placing DeepFactory behind Nginx, Caddy, Traefik (Dokploy/Coolify), or Cloudflare:
 
-1. Forward `X-Forwarded-Proto: https` so `sf_session` cookies automatically set the `Secure` attribute.
+1. Forward `X-Forwarded-Proto: https` and the public `Host` header so Better Auth session cookies set `Secure`, and set `DEEPFACTORY_PUBLIC_URL` (or `server.publicUrl`) so OAuth callbacks use the public address.
 2. **Disable response buffering on SSE routes** (`/api/events/stream` and `/api/v1/runs/*/stream`) and raise proxy read timeouts to at least `300s` (Control Plane sends `: keep-alive` comments every 15 seconds).
 3. If using Cloudflare Access or Traefik ForwardAuth in front of DeepFactory, bypass external interactive login on `/webhooks/*` (which authenticate via provider HMAC signatures) and `/api/v1/mcp/multi-agent` (which authenticates via run-scoped HMAC Bearer tokens).
 

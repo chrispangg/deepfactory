@@ -12,15 +12,13 @@ import {
   BlueprintOrchestrator,
   ControlPlaneEventBus,
   createControlPlaneHandler,
-  createSessionCookieValue,
   GitHubCodeForgeAdapter,
   REDACTED_PLACEHOLDER,
   RepoFactories,
   RepoSecretStore,
-  resolveControlPlaneAuthConfig,
-  SESSION_COOKIE_NAME,
   type ControlPlaneAuthConfig,
 } from "../src/index.ts";
+import { seedTestAccounts } from "./auth-helpers.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 const cleanups: Array<() => void> = [];
@@ -53,6 +51,12 @@ function createServer(opts?: {
 
   const stateStore = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => stateStore.close());
+  if (opts?.auth?.enabled !== false) {
+    seedTestAccounts(stateStore, [
+      { name: "op", role: "member", key: "op-key-123" },
+      { name: "viewer", role: "viewer", key: "view-key-123" },
+    ]);
+  }
   const artifactStore = new LocalFsArtifactStore(join(dir, "artifacts"));
   const secretProvider = new EnvSecretProvider({ env: opts?.secrets ?? {} });
   const eventBus = new ControlPlaneEventBus();
@@ -204,16 +208,8 @@ describe("POST /api/v1/workspaces/:id/promote-factory-pr", () => {
   });
 
   test("enforces operator/admin RBAC and session-cookie CSRF protection", async () => {
-    const auth: ControlPlaneAuthConfig = {
-      enabled: true,
-      apiKeys: [
-        { key: "op-key-123", user: "op", role: "operator" },
-        { key: "view-key-123", user: "viewer", role: "viewer" },
-      ],
-      sessionSecret: "test-session-secret-for-promote-pr",
-    };
+    const auth: ControlPlaneAuthConfig = { enabled: true };
     const { handler } = createServer({ auth });
-    const resolvedAuth = resolveControlPlaneAuthConfig(auth);
 
     const wsRes = await handler(
       new Request("http://127.0.0.1/api/v1/workspaces", {
@@ -243,17 +239,13 @@ describe("POST /api/v1/workspaces/:id/promote-factory-pr", () => {
     );
     expect(viewerRes.status).toBe(403);
 
-    // Cross-site session-cookie request is rejected by CSRF protection.
-    const cookie = createSessionCookieValue(
-      { user: "op", role: "operator" },
-      resolvedAuth.sessionSecret,
-    );
+    // Cross-site state-changing request is rejected by CSRF protection.
     const csrfRes = await handler(
       new Request(`http://127.0.0.1/api/v1/workspaces/${workspace.id}/promote-factory-pr`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(cookie)}`,
+          authorization: "Bearer op-key-123",
           "sec-fetch-site": "cross-site",
         },
         body: JSON.stringify({ dryRun: true }),
@@ -357,10 +349,7 @@ describe("POST /api/v1/workspaces/:id/promote-factory-pr", () => {
     });
 
     const { handler } = createServer({
-      auth: {
-        enabled: true,
-        apiKeys: [{ key: "op-key-123", role: "operator", user: "op" }],
-      },
+      auth: { enabled: true },
       secrets: { GITHUB_TOKEN: token },
       repoFactories,
     });

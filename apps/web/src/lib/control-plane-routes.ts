@@ -4,6 +4,7 @@ export const SETTINGS_ROUTE = "/settings";
 
 export const ADMIN_ROUTES = {
   factory: "/settings/admin/factory",
+  users: "/settings/admin/users",
   providers: "/settings/admin/providers",
   secrets: "/settings/admin/secrets",
   scores: "/settings/admin/scores",

@@ -26,7 +26,7 @@ Run `docker compose up --build -d` after every update, so the sandbox image is r
 
 If your runners still name `node:22-bookworm`, real agents can't start, because that image has no agent CLIs. Change `dockerImage` to `deepfactory-agents:3`, or to your own image.
 
-If you never set `DEEPFACTORY_API_KEYS`, sign-in stays off after the upgrade, and the web app now warns you. See [how to turn it on](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
+New installs require sign-in by default. The first user to open the Web UI becomes the instance admin, then invites the team from **Settings → Users**. To keep an older deployment explicitly open, set `DEEPFACTORY_AUTH_ENABLED=false`. See [when no keys are set](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
 
 Provider keys are now managed in **Settings → Providers** and the Compose default for `DEEPFACTORY_HARNESS` is `auto`. If your `.env` still pins `DEEPFACTORY_HARNESS=mock` (older copies of `.env.example` did), runs keep using the practice agent even after you add a key — remove the line or set it to `auto` and redeploy. With no provider key anywhere, `auto` still runs the practice agent.
 
@@ -39,7 +39,13 @@ Point `DEEPFACTORY_FACTORY_HOST_DIR` at your GitOps factory repository in `.env`
 ```bash title=".env"
 DEEPFACTORY_FACTORY_HOST_DIR=/srv/factories/acme-engineering
 DEEPFACTORY_HARNESS=auto
-DEEPFACTORY_API_KEYS=admin:admin:sf_key_replace_me
+DEEPFACTORY_SESSION_SECRET=<64-hex-random-secret>
+DEEPFACTORY_PUBLIC_URL=https://foundry.example.com
+# Optional OAuth sign-in:
+# GOOGLE_CLIENT_ID=...
+# GOOGLE_CLIENT_SECRET=...
+# GITHUB_CLIENT_ID=...
+# GITHUB_CLIENT_SECRET=...
 ```
 
 Provider keys don't have to be in `.env`: add them in **Settings → Providers** (`/settings/admin/providers`) after you sign in. They are stored encrypted in `/data/provider-credentials.json` on the `specfoundry_data` volume and apply to the next run with no redeploy. If you prefer to set them here instead, list them as optional fallbacks and redeploy after each change:
@@ -51,7 +57,7 @@ GITHUB_TOKEN=ghp_...
 
 To keep the encryption key for stored provider keys outside the volume, set `DEEPFACTORY_CREDENTIALS_KEY` in `.env` to a comma-separated `<kid>:<base64 of 32 bytes>` list. See [Rotating the Credential Key](/docs/foundry-config/providers#rotating-the-credential-key).
 
-`DEEPFACTORY_API_KEYS`, `DEEPFACTORY_SESSION_SECRET` and `GITHUB_TOKEN` reach the server only when they're set. Without API keys, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log. To check that sign-in is on, see [Checking That Auth Is On](/docs/self-hosting/security-and-networking#checking-that-auth-is-on).
+`DEEPFACTORY_AUTH_ENABLED`, `DEEPFACTORY_SESSION_SECRET`, `DEEPFACTORY_PUBLIC_URL`, the OAuth credentials and `GITHUB_TOKEN` reach the server only when they're set. A new install shows the [first-admin setup screen](/docs/self-hosting/security-and-networking#when-no-keys-are-set), then registration is invite-only. To check that sign-in is on, see [Checking That Auth Is On](/docs/self-hosting/security-and-networking#checking-that-auth-is-on).
 
 A variable in `.env` does nothing unless the Compose file lists it under the service's `environment:`. To pass on one it doesn't list, such as `GITLAB_TOKEN`, add it in `docker-compose.override.yml`:
 
@@ -125,4 +131,4 @@ Because `PgStateStore` coordinates runs with PostgreSQL `FOR UPDATE SKIP LOCKED`
 - **API replica** — `DEEPFACTORY_WORKER_MODE=api` (handles Web UI, REST, SSE, and webhooks without spawning sandboxes).
 - **Worker replica(s)** — `DEEPFACTORY_WORKER_MODE=worker` and `DEEPFACTORY_WORKER_CONCURRENCY=4` (claims and executes queued runs).
 
-Set a shared `DEEPFACTORY_MCP_SECRET` and `DEEPFACTORY_SESSION_SECRET` across replicas so Multi-Agent MCP tokens and browser session cookies validate on every node.
+Set a shared `DEEPFACTORY_MCP_SECRET`, `DEEPFACTORY_SESSION_SECRET` and the same OAuth credentials across replicas so Multi-Agent MCP tokens and browser sessions validate on every node.

@@ -542,13 +542,14 @@ for (const database of DATABASES) {
           refs: git("for-each-ref", "refs/this-run"),
         });
       });
+      const refusedReason = said[0].refused.reason as string;
       expect(said[0]).toMatchObject({
         applied: { applied: true, conflicts: [] },
         refused: { applied: false, conflicts: [], reason: expect.stringContaining("git 2.38") },
         files: ["child\n", null, "parent\n", null],
         refs: "",
       });
-      expect(said[0].refused.reason).toContain("README.md");
+      expect(refusedReason).toContain("README.md");
     }, 60_000);
 
     test("in a repository the parent started over, only changes that fit exactly are applied", async () => {

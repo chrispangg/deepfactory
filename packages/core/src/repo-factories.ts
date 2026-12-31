@@ -101,7 +101,7 @@ export class RepoFactories {
     if (isOn || this.offReason) return this;
     return new RepoFactories({
       ...this.options,
-      offReason: "Repos can only bring their own factory when people sign in. Set DEEPFACTORY_API_KEYS.",
+      offReason: "Repos can only bring their own factory when people sign in. Remove DEEPFACTORY_AUTH_ENABLED=false.",
     });
   }
 

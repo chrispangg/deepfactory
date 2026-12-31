@@ -26,6 +26,7 @@ import {
   type PgNotifyTransport,
   type WorkspaceSummaryItem,
 } from "../src/index.ts";
+import { seedTestAccounts } from "./auth-helpers.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 const cleanups: Array<() => void> = [];
@@ -47,6 +48,13 @@ function createTestServer(opts?: {
 
   const stateStore = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => stateStore.close());
+  if (opts?.auth?.enabled !== false) {
+    seedTestAccounts(stateStore, [
+      { name: "vera", role: "viewer", key: "viewer-key-secret-1234" },
+      { name: "oliver", role: "member", key: "operator-key-secret-5678" },
+      { name: "oliver", role: "member", key: "df_pat_operator_key_very_secret_42" },
+    ]);
+  }
   const artifactStore = new LocalFsArtifactStore(join(dir, "artifacts"));
   const secretProvider = new EnvSecretProvider({ env: opts?.secrets ?? {} });
   const eventBus = new ControlPlaneEventBus();
@@ -347,13 +355,7 @@ sandbox: { provider: local }
   });
 
   test("enforces RBAC (viewer read-only 403 on writes, operator/admin write) and CSRF policy", async () => {
-    const auth: ControlPlaneAuthConfig = {
-      enabled: true,
-      apiKeys: [
-        { key: "viewer-key-secret-1234", user: "vera", role: "viewer" },
-        { key: "operator-key-secret-5678", user: "oliver", role: "operator" },
-      ],
-    };
+    const auth: ControlPlaneAuthConfig = { enabled: true };
     const { handler } = createTestServer({ auth });
 
     // Unauthenticated -> 401
@@ -460,13 +462,10 @@ sandbox: { provider: local }
 
   test("redacts provider secrets and API keys from persisted workspace fields, messages, events, and SSE", async () => {
     const providerSecret = "sk-ant-super-secret-value-9999";
-    const apiKeySecret = "df_operator_key_very_secret_42";
+    const apiKeySecret = "df_pat_operator_key_very_secret_42";
     const { stateStore, eventBus, handler } = createTestServer({
       secrets: { ANTHROPIC_API_KEY: providerSecret },
-      auth: {
-        enabled: true,
-        apiKeys: [{ key: apiKeySecret, user: "oliver", role: "operator" }],
-      },
+      auth: { enabled: true },
     });
 
     const sseReceived: LiveStreamMessage[] = [];

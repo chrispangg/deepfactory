@@ -7,20 +7,46 @@ All Control Plane endpoints are served on port `4310` by default (`packages/core
 
 ## Authentication & CSRF Rules
 
-- **Public endpoints** — `GET /api/health`, `GET /api/auth/me`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/search`, and static UI/docs routes.
-- **Protected `/api/*` & `/api/v1/*`** — When [sign-in is on](/docs/self-hosting/security-and-networking#when-no-keys-are-set), requests must supply `Authorization: Bearer <key>`, `X-API-Key: <key>`, a valid `sf_session` cookie, or `?token=<key>` on SSE `/stream` endpoints.
-- **RBAC** — `viewer` tokens are limited to read-only `GET` requests (`403` on `POST`/`PUT`/`PATCH`/`DELETE`). `operator` and `admin` tokens can perform mutations.
-- **CSRF protection** — Mutating browser requests with a cross-site `Sec-Fetch-Site` header (anything other than `same-origin` or `none`) are rejected with `403`.
+- **Public endpoints** — `GET /api/health`, `GET /api/auth/me`, `GET /api/auth/invite?token=...`, Better Auth sign-in/sign-up/callback routes under `/api/auth/*`, `GET /api/search`, and static UI/docs routes.
+- **Protected `/api/*` & `/api/v1/*`** — When [sign-in is on](/docs/self-hosting/security-and-networking#when-no-keys-are-set), requests must supply a Better Auth session cookie, a **personal API key** via `Authorization: Bearer <key>` or `X-API-Key: <key>`, or `?token=<key>` on SSE `/stream` endpoints. Legacy `DEEPFACTORY_API_KEYS` are not accepted.
+- **RBAC** — `admin` is the instance admin; `member` is a standard signed-in user (runs, Blueprints, gates, benchmarks, own account/personal keys); the legacy `viewer` role stays read-only (`403` on mutations). Admin-only routes return `403` for members: `/api/v1/providers*`, `/api/v1/repo-secrets`, `PUT /api/v1/factory/files`, `/api/v1/users*`, `/api/v1/invitations*`.
+- **CSRF protection** — Better Auth validates its own `Origin`/Fetch-Metadata rules, and the Control Plane rejects cross-site mutating requests when `Sec-Fetch-Site` is present and not `same-origin`/`none`.
 
 ## Health & Authentication
 
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Verifies `StateStore` connectivity; returns `factoryName`, `schemaVersion`, `authEnabled`, entity `counts`, and active `runtime` providers, with `repoFactories` and, if that's `false`, `repoFactoriesOffReason`, and a `providers` block (`configured` count plus `defaults`, or `null`) when provider credentials are wired (`503` if DB unreachable) |
-| `GET` | `/api/auth/me` | Returns `{ authenticated, user, role, authEnabled }` for the current cookie or header credentials. Also `signInNotSetUp: true` when other machines can use the server without signing in and nobody chose that |
-| `GET` | `/api/version` | Returns [`{ version, features }`](#checking-what-a-server-supports). Needs a key when auth is on |
-| `POST` | `/api/auth/login` | Exchanges `{ apiKey }` (also accepts `key` or `token`) for a signed `HttpOnly` `sf_session` cookie (`SameSite=Lax`) |
-| `POST` | `/api/auth/logout` | Clears the `sf_session` cookie |
+| `GET` | `/api/auth/me` | Returns `{ authenticated, user, userId, name, email, role, method, authEnabled, bootstrapRequired, providers }` for the current session cookie or personal key. `user` is the display email; `bootstrapRequired` is true while a fresh database has zero users; `providers` is `{ emailPassword, google, github }` |
+| `GET` | `/api/auth/invite?token=<token>` (or `POST { token }`) | Validates a one-time invitation and sets the short-lived `df_invite` cookie used while the invitee signs up with email/password or OAuth. Returns `{ valid, email, role }`, or `404 { valid: false, reason }` |
+| `POST` | `/api/auth/sign-up/email` | Better Auth email/password sign-up `{ name, email, password }`. Allowed only for first-admin bootstrap or with a valid `df_invite` cookie matching `email`; open registration returns `403 invitation_required` |
+| `POST` | `/api/auth/sign-in/email` | Better Auth email/password sign-in `{ email, password }`; sets the `HttpOnly` `SameSite=Lax` session cookie |
+| `POST` | `/api/auth/sign-in/social` | Starts Google or GitHub OAuth (`{ provider: "google" \| "github", callbackURL }`); returns `{ url }` to redirect the browser |
+| `GET` | `/api/auth/callback/:provider` | OAuth callback handled by Better Auth |
+| `GET` | `/api/auth/get-session` | Better Auth session lookup used by clients |
+| `POST` | `/api/auth/change-password` | Change the signed-in user's password `{ currentPassword, newPassword, revokeOtherSessions? }` |
+| `POST` | `/api/auth/sign-out` | Ends the current session and clears the session cookie. The old `/api/auth/login` and `/api/auth/logout` endpoints are removed (`404`) |
+| `GET` | `/api/version` | Returns [`{ version, features }`](#checking-what-a-server-supports). Needs auth when sign-in is on |
+
+### Accounts, Personal API Keys, Users & Invitations
+
+All routes below require a signed-in account (or a personal key), except admin-only user/invitation routes which require an instance admin.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/account` | Returns the current user's profile `{ user, providers }` |
+| `GET` | `/api/v1/account/api-keys` | Lists your personal API keys (metadata only: `id`, `name`, `keyPrefix`, `createdAt`, `lastUsedAt`, `revokedAt`, `expiresAt`) |
+| `POST` | `/api/v1/account/api-keys` | Creates a personal API key `{ name }` -> `201 { key, token, apiKey }`. The `df_pat_...` token is shown once; only its SHA-256 hash is stored |
+| `DELETE` | `/api/v1/account/api-keys/:id` (also `POST .../revoke`) | Revokes one of your personal keys; it stops authenticating immediately |
+| `GET` | `/api/v1/account/sessions` | Lists active Better Auth sessions for your account, marking the current one |
+| `DELETE` | `/api/v1/account/sessions/:id` | Revokes one of your sessions |
+| `GET` | `/api/v1/users` | **Admin** — lists users (`id`, `name`, `email`, `role`, `disabled`, timestamps) |
+| `PATCH` | `/api/v1/users/:id` | **Admin** — change `{ role?: "admin" \| "member", disabled?: boolean, name?: string }`. You cannot disable/demote yourself or remove the last active admin |
+| `DELETE` | `/api/v1/users/:id` | **Admin** — removes the account and cascades its sessions/accounts/personal keys. You cannot remove yourself or the last active admin |
+| `GET` | `/api/v1/invitations` | **Admin** — lists invitations with computed `status` (`pending`, `accepted`, `revoked`, `expired`) |
+| `POST` | `/api/v1/invitations` | **Admin** — creates a one-time invite `{ email, role?: "admin" \| "member", expiresInHours? }` -> `201 { invitation, token, inviteUrl }`. `inviteUrl` is `/invite/<token>` |
+| `POST` | `/api/v1/invitations/:id/regenerate` | **Admin** — rotates the token for a pending invite and returns a fresh `token`/`inviteUrl` |
+| `DELETE` | `/api/v1/invitations/:id` | **Admin** — revokes a pending invitation |
 
 ### Checking What a Server Supports
 
@@ -107,7 +133,7 @@ In `GET /api/tasks/:id`, `usage` is `{ tokens, costUsd }` for all the task's run
 
 Child runs ignore it, because they use their parent's factory. A start that can't use the factory returns `400` with `{ error, code: "REPO_FACTORY_REFUSED", problems }`. So does one from a branch that doesn't exist. A `repo.commit` without a `repo.baseBranch` is refused before any factory is read.
 
-`POST /api/v1/repo-factory/check` with `{ repo }` looks without starting anything. It needs the `operator` or `admin` role. Its `kind` says what it found:
+`POST /api/v1/repo-factory/check` with `{ repo }` looks without starting anything. It needs a `member` or `admin` account. Its `kind` says what it found:
 
 | `kind` | Meaning |
 | --- | --- |
@@ -181,7 +207,7 @@ Scoring the run again replaces the entry, with a score or a newer reason.
 
 ## Factory Manager Workspaces (`/api/v1/workspaces`)
 
-Enabled by default (`coordinator.enabled: true` in `runtime.yaml`, exposing `"manager"` (legacy alias `"foreman"`) in `/api/version` `features`; returns `404` when opted out). Every write requires `operator` or `admin` when auth is enabled (`403` for `viewer`), and `goal`, `instructions`, and message bodies are redacted through `SecretRedactor` before persistence or SSE broadcast.
+Enabled by default (`coordinator.enabled: true` in `runtime.yaml`, exposing `"manager"` (legacy alias `"foreman"`) in `/api/version` `features`; returns `404` when opted out). Every write requires `member` or `admin` when auth is enabled (`403` for `viewer`), and `goal`, `instructions`, and message bodies are redacted through `SecretRedactor` before persistence or SSE broadcast.
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -229,14 +255,14 @@ Server-managed, versioned document store backed by content-addressed `ArtifactSt
 | `GET` | `/api/v1/analytics/spend` | Aggregates up to 500 recent runs into `{ totals, byWorker, byModel, byDay }` |
 | `GET` | `/api/v1/factory/files` | Lists all Open Factory Spec files under the server's factory root, or reads a single file with `?path=<relPath>` |
 | `PUT` | `/api/v1/factory/files` | Admin-only when auth is enabled. Validates `{ path, content, validateOnly? }` against the full `v0.2.0` compiler in an isolated temp overlay; saves when `validateOnly` is false. [Whatever starts next](/docs/foundry-config/studio-and-analytics#when-a-change-takes-effect) uses the change, without a restart |
-| `GET` | `/api/v1/repo-secrets` | Admin-only when auth is enabled (`403` for `operator` and `viewer`). Lists every repository with stored repo-factory secrets as `{ repos: [{ repo, secrets }], forges, repoFactoriesEnabled, repoFactoriesOffReason? }` — secret names only, never values |
+| `GET` | `/api/v1/repo-secrets` | Admin-only when auth is enabled (`403` for `member` and `viewer`). Lists every repository with stored repo-factory secrets as `{ repos: [{ repo, secrets }], forges, repoFactoriesEnabled, repoFactoriesOffReason? }` — secret names only, never values |
 | `PUT` | `/api/v1/repo-secrets` | Admin-only when auth is enabled. Sets or overwrites a write-only repository secret `{ codeForge?, repo, secretName, value }` and returns `{ ok: true, repo, secrets }` |
 | `DELETE` | `/api/v1/repo-secrets` | Admin-only when auth is enabled. Removes a repository secret `{ codeForge?, repo, secretName }` (or query params `codeForge`, `repo`, `secretName`) and returns `{ ok: true, repo, secrets }` (`404` if not found) |
 | `GET` | `/api/v1/webhooks/deliveries` | Lists configured custom webhooks and recent recorded webhook deliveries (`?limit=50`, max `500`) |
 
 ## Provider Credentials & Onboarding (`/api/v1/providers`, `/api/v1/onboarding`)
 
-Every `/api/v1/providers*` route is admin-only when sign-in is on (`403` for `operator` and `viewer`, like `/api/v1/repo-secrets`), and open to everyone when sign-in is off. Keys are write-only: `value` is accepted only in a JSON body, no response or error contains it, and a row shows at most `••••` and the last 4 characters. A key set here beats the environment variable for the same provider. See [Providers](/docs/foundry-config/providers).
+Every `/api/v1/providers*` route is admin-only when sign-in is on (`403` for `member` and `viewer`, like `/api/v1/repo-secrets`), and open to everyone when sign-in is off. Keys are write-only: `value` is accepted only in a JSON body, no response or error contains it, and a row shows at most `••••` and the last 4 characters. A key set here beats the environment variable for the same provider. See [Providers](/docs/foundry-config/providers).
 
 | Method | Path | Description |
 | --- | --- | --- |

@@ -70,100 +70,219 @@ async function createInstall(database: (typeof DATABASES)[number]) {
         (await fetch(`${url}/api/v1/runs`, { headers: key ? { authorization: `Bearer ${key}` } : {} })).status;
       return {
         log,
+        url,
         stop,
         getStatus,
-        startRun: () =>
-          fetch(`${url}/api/v1/runs?sync=true`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ prompt: "hi", harness: "mock" }),
-          }),
-        getMe: async () => (await fetch(`${url}/api/auth/me`)).json(),
+        getMe: async () => (await fetch(`${url}/api/auth/me`)).json() as Promise<Record<string, unknown>>,
       };
     },
-    /** Leaves the database as a version that never made keys would. */
-    async forgetKey() {
-      const sql = new SQL(state.provider === "postgres" ? String(state.url) : `sqlite://${state.path}`);
-      await sql`DROP TABLE settings`;
-      await sql.close();
-    },
-    readKey: async () => (await new Response(run(["admin-key"], {}).stdout).text()).trim(),
   };
 }
 
-const KEY = /sf_key_[\w-]{32}/;
+async function jsonRequest(url: string, path: string, init: RequestInit = {}) {
+  const res = await fetch(`${url}${path}`, {
+    ...init,
+    headers: { "content-type": "application/json", ...(init.headers ?? {}) },
+  });
+  const text = await res.text();
+  let body: Record<string, unknown> = {};
+  try {
+    body = text.trim() ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    body = { text };
+  }
+  const setCookie = res.headers.get("set-cookie");
+  const cookie = setCookie?.split(";")[0] ?? undefined;
+  return { res, body, setCookie, cookie };
+}
 
-describe.each([...DATABASES])("sign-in when nobody set it up (%s)", (database) => {
-  test("a new install that other machines can reach makes a key, and keeps it", async () => {
-    const install = await createInstall(database);
-    const first = await install.start("0.0.0.0");
-    const key = KEY.exec(first.log)?.[0];
-    expect(key).toBeDefined();
-    expect(await first.getStatus()).toBe(401);
-    expect(await first.getStatus(key)).toBe(200);
-    await first.stop();
+describe.each([...DATABASES])("Better Auth accounts, invitations and personal API keys (%s)", (database) => {
+  test(
+    "first user becomes admin, signup is invite-only, personal keys work with user permissions",
+    async () => {
+      const install = await createInstall(database);
+      const server = await install.start("0.0.0.0");
 
-    const second = await install.start("0.0.0.0");
-    expect(second.log).not.toMatch(KEY);
-    expect(second.log).toContain("admin-key");
-    expect(await second.getStatus()).toBe(401);
-    expect(await second.getStatus(key)).toBe(200);
-    expect(await install.readKey()).toBe(key!);
-    await second.stop();
+      // No session yet. The fresh install asks for the first admin, not a generated key.
+      expect(server.log).not.toContain("admin key");
+      expect(await server.getStatus()).toBe(401);
+      expect(await server.getMe()).toMatchObject({
+        authenticated: false,
+        authEnabled: true,
+        bootstrapRequired: true,
+      });
 
-    const configured = await install.start("0.0.0.0", { DEEPFACTORY_API_KEYS: "my-own-key" });
-    expect(await configured.getStatus(key)).toBe(401);
-    expect(await configured.getStatus("my-own-key")).toBe(200);
-  }, 30_000);
+      // Old DEEPFACTORY_API_KEYS style key does not work.
+      expect(await server.getStatus("sk-old-style-key")).toBe(401);
 
-  test("a server that starts listening for other machines, or loses its keys, asks for a key", async () => {
-    const install = await createInstall(database);
-    const local = await install.start("127.0.0.1");
-    expect((await local.startRun()).status).toBe(201);
-    await local.stop();
+      // First account via Better Auth becomes instance admin and gets a session cookie.
+      const adminSignup = await jsonRequest(server.url, "/api/auth/sign-up/email", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "admin@example.com",
+          password: "password123",
+          name: "Ada",
+        }),
+      });
+      expect(adminSignup.res.status).toBe(200);
+      expect(adminSignup.setCookie).toContain("HttpOnly");
+      expect(adminSignup.setCookie).toContain("SameSite=Lax");
+      expect(adminSignup.cookie).toBeDefined();
 
-    const exposed = await install.start("0.0.0.0");
-    expect(await exposed.getStatus()).toBe(401);
-    expect(await exposed.getStatus(await install.readKey())).toBe(200);
-    await exposed.stop();
+      expect(await server.getMe()).toMatchObject({
+        authenticated: false,
+        bootstrapRequired: false,
+      });
 
-    await install.forgetKey();
-    const configured = await install.start("0.0.0.0", { DEEPFACTORY_API_KEYS: "my-own-key" });
-    await configured.stop();
-    const withoutKeys = await install.start("0.0.0.0");
-    expect(await withoutKeys.getStatus()).toBe(401);
-  }, 30_000);
+      // Public sign-up is now closed.
+      const openSignup = await jsonRequest(server.url, "/api/auth/sign-up/email", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "stranger@example.com",
+          password: "password123",
+          name: "Stranger",
+        }),
+      });
+      expect(openSignup.res.status).toBe(403);
 
-  test("an install that's already in use stays open after an upgrade, with a warning", async () => {
-    const install = await createInstall(database);
-    const before = await install.start("127.0.0.1");
-    expect(before.log).not.toContain("WARNING");
-    expect((await before.startRun()).status).toBe(201);
-    await before.stop();
-    await install.forgetKey();
+      // Admin creates an invitation for a standard member.
+      const invite = await jsonRequest(server.url, "/api/v1/invitations", {
+        method: "POST",
+        headers: { cookie: adminSignup.cookie! },
+        body: JSON.stringify({ email: "member@example.com", role: "member" }),
+      });
+      expect(invite.res.status).toBe(201);
+      const token = String(invite.body.token);
+      expect(String(invite.body.inviteUrl)).toContain("/invite/");
 
-    const upgraded = await install.start("0.0.0.0");
-    expect(upgraded.log).toContain("WARNING: Sign-in is off");
-    expect(await upgraded.getStatus()).toBe(200);
-    expect(await upgraded.getMe()).toMatchObject({ authEnabled: false, signInNotSetUp: true });
-    await upgraded.stop();
+      // Claiming the invite sets a short-lived cookie so OAuth/email signup can accept it.
+      const claimed = await jsonRequest(
+        server.url,
+        `/api/auth/invite?token=${encodeURIComponent(token)}`,
+      );
+      expect(claimed.res.status).toBe(200);
+      expect(claimed.cookie).toContain("df_invite=");
 
-    const turnedOn = await install.start("0.0.0.0", { DEEPFACTORY_AUTH_ENABLED: "true" });
-    expect(await turnedOn.getStatus()).toBe(401);
-    expect(await turnedOn.getStatus(KEY.exec(turnedOn.log)![0])).toBe(200);
-  }, 30_000);
+      const memberSignup = await jsonRequest(server.url, "/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { cookie: claimed.cookie! },
+        body: JSON.stringify({
+          email: "member@example.com",
+          password: "password123",
+          name: "Mina",
+        }),
+      });
+      expect(memberSignup.res.status).toBe(200);
+      expect((memberSignup.body.user as { role: string }).role).toBe("member");
 
-  test("an owner can turn it off without a warning", async () => {
-    const install = await createInstall(database);
-    const server = await install.start("0.0.0.0", { DEEPFACTORY_AUTH_ENABLED: "false" });
-    expect(server.log).not.toContain("WARNING");
-    expect(await server.getStatus()).toBe(200);
-    expect(await server.getMe()).not.toHaveProperty("signInNotSetUp");
-  }, 30_000);
+      // Invitations are one-time.
+      const reuse = await jsonRequest(server.url, "/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { cookie: claimed.cookie! },
+        body: JSON.stringify({
+          email: "member@example.com",
+          password: "password123",
+          name: "Mina Again",
+        }),
+      });
+      expect(reuse.res.status).toBeGreaterThanOrEqual(400);
 
-  test("an empty setting counts as not set", async () => {
-    const install = await createInstall(database);
-    const server = await install.start("0.0.0.0", { DEEPFACTORY_AUTH_ENABLED: "", DEEPFACTORY_API_KEYS: "" });
-    expect(await server.getStatus()).toBe(401);
-  }, 30_000);
+      // Admin generates a personal API key (shown once, hashed at rest).
+      const adminKey = await jsonRequest(server.url, "/api/v1/account/api-keys", {
+        method: "POST",
+        headers: { cookie: adminSignup.cookie! },
+        body: JSON.stringify({ name: "CLI admin" }),
+      });
+      expect(adminKey.res.status).toBe(201);
+      const adminToken = String(adminKey.body.key);
+      expect(adminToken.startsWith("df_pat_")).toBe(true);
+      expect(JSON.stringify(await (await fetch(`${server.url}/api/v1/account/api-keys`, {
+        headers: { cookie: adminSignup.cookie! },
+      })).json())).not.toContain(adminToken);
+
+      expect(await server.getStatus(adminToken)).toBe(200);
+      const users = await jsonRequest(server.url, "/api/v1/users", {
+        headers: { authorization: `Bearer ${adminToken}` },
+      });
+      expect(users.res.status).toBe(200);
+      expect((users.body.users as Array<{ email: string }>).map((u) => u.email).sort()).toEqual([
+        "admin@example.com",
+        "member@example.com",
+      ]);
+
+      // Member personal key maps to the member's own role: can run, cannot use admin routes.
+      const memberKey = await jsonRequest(server.url, "/api/v1/account/api-keys", {
+        method: "POST",
+        headers: { cookie: memberSignup.cookie! },
+        body: JSON.stringify({ name: "CLI member" }),
+      });
+      expect(memberKey.res.status).toBe(201);
+      const memberToken = String(memberKey.body.key);
+      expect(await server.getStatus(memberToken)).toBe(200);
+      expect(
+        (
+          await jsonRequest(server.url, "/api/v1/users", {
+            headers: { authorization: `Bearer ${memberToken}` },
+          })
+        ).res.status,
+      ).toBe(403);
+      expect(
+        (
+          await jsonRequest(server.url, "/api/v1/invitations", {
+            method: "POST",
+            headers: { authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ email: "nope@example.com", role: "member" }),
+          })
+        ).res.status,
+      ).toBe(403);
+
+      // Revoking a personal key stops it immediately, and the hash is not stored in plaintext.
+      const keyId = ((adminKey.body.apiKey as { id: string }).id);
+      const revoked = await jsonRequest(server.url, `/api/v1/account/api-keys/${keyId}`, {
+        method: "DELETE",
+        headers: { cookie: adminSignup.cookie! },
+      });
+      expect(revoked.res.status).toBe(200);
+      expect(await server.getStatus(adminToken)).toBe(401);
+
+      // Signing in with email/password gives a fresh session and sign-out clears it.
+      const signIn = await jsonRequest(server.url, "/api/auth/sign-in/email", {
+        method: "POST",
+        body: JSON.stringify({ email: "member@example.com", password: "password123" }),
+      });
+      expect(signIn.res.status).toBe(200);
+      const me = await fetch(`${server.url}/api/auth/me`, {
+        headers: { cookie: signIn.cookie! },
+      }).then((r) => r.json());
+      expect(me).toMatchObject({
+        authenticated: true,
+        email: "member@example.com",
+        role: "member",
+        authEnabled: true,
+      });
+
+      // The old API-key login endpoint is removed.
+      const oldLogin = await jsonRequest(server.url, "/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ apiKey: adminToken }),
+      });
+      expect(oldLogin.res.status).toBe(404);
+
+      await server.stop();
+    },
+    60_000,
+  );
+
+  test(
+    "DEEPFACTORY_AUTH_ENABLED=false keeps an explicitly open server without a warning",
+    async () => {
+      const install = await createInstall(database);
+      const server = await install.start("0.0.0.0", { DEEPFACTORY_AUTH_ENABLED: "false" });
+      expect(server.log).not.toContain("WARNING");
+      expect(await server.getStatus()).toBe(200);
+      expect(await server.getMe()).not.toHaveProperty("signInNotSetUp");
+      await server.stop();
+    },
+    30_000,
+  );
 });

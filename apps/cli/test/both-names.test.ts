@@ -65,29 +65,50 @@ async function status(url: string, key?: string): Promise<number> {
   return (await fetch(`${url}/api/v1/runs`, { headers })).status;
 }
 
+async function setupAdminKey(url: string): Promise<string> {
+  const signup = await fetch(`${url}/api/auth/sign-up/email`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "admin@example.com", password: "password123", name: "Admin" }),
+  });
+  if (!signup.ok) throw new Error(`signup failed: ${signup.status} ${await signup.text()}`);
+  const cookie = signup.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("no session cookie");
+  const keyRes = await fetch(`${url}/api/v1/account/api-keys`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ name: "both-names" }),
+  });
+  if (!keyRes.ok) throw new Error(`key failed: ${keyRes.status} ${await keyRes.text()}`);
+  return String(((await keyRes.json()) as { key: string }).key);
+}
+
 describe("a server's settings", () => {
   test.each(["DEEPFACTORY", "SPECFOUNDRY"])("work as %s_*, sign-in included", async (prefix) => {
     const port = await freePort();
-    const url = await serve({ [`${prefix}_PORT`]: port, [`${prefix}_API_KEYS`]: KEY, [`${prefix}_HARNESS`]: "mock" });
+    const url = await serve({ [`${prefix}_PORT`]: port, [`${prefix}_AUTH_ENABLED`]: "true", [`${prefix}_HARNESS`]: "mock" });
     expect(url).toEndWith(`:${port}`);
     expect(await status(url)).toBe(401);
-    expect(await status(url, KEY)).toBe(200);
+    const me = (await (await fetch(`${url}/api/auth/me`)).json()) as { authEnabled: boolean };
+    expect(me.authEnabled).toBe(true);
+    const key = await setupAdminKey(url);
+    expect(await status(url, key)).toBe(200);
   });
 
   test.each(["DEEPFACTORY", "SPECFOUNDRY"])("work as %s_* in a file given with --env-file", async (prefix) => {
     const port = await freePort();
     const file = join(tempDir(), "server.env");
-    writeFileSync(file, `${prefix}_PORT=${port}\n${prefix}_API_KEYS=${KEY}\n`);
+    writeFileSync(file, `${prefix}_PORT=${port}\n${prefix}_AUTH_ENABLED=true\n`);
     const url = await serve({}, ["--env-file", file]);
     expect(url).toEndWith(`:${port}`);
     expect(await status(url)).toBe(401);
-    expect(await status(url, KEY)).toBe(200);
+    expect(await status(url, await setupAdminKey(url))).toBe(200);
   });
 
-  test.each(["DEEPFACTORY", "SPECFOUNDRY"])("stop it from starting without the %s_API_KEYS in an unused .env", async (prefix) => {
+  test.each(["DEEPFACTORY", "SPECFOUNDRY"])("stop it from starting without the %s_AUTH_ENABLED in an unused .env", async (prefix) => {
     const cwd = tempDir();
-    writeFileSync(join(cwd, ".env"), `${prefix}_API_KEYS=${KEY}\n`);
-    expect(serve({}, [], cwd)).rejects.toThrow(`sets ${prefix}_API_KEYS`);
+    writeFileSync(join(cwd, ".env"), `${prefix}_AUTH_ENABLED=true\n`);
+    expect(serve({}, [], cwd)).rejects.toThrow(`sets ${prefix}_AUTH_ENABLED`);
   });
 
   test.each(["DEEPFACTORY", "SPECFOUNDRY"])("limit every run as %s_MAX_RUN_*", async (prefix) => {
@@ -99,8 +120,8 @@ describe("a server's settings", () => {
   test("an empty new name doesn't turn sign-in off", async () => {
     const url = await serve({
       DEEPFACTORY_PORT: await freePort(),
-      DEEPFACTORY_API_KEYS: "",
-      SPECFOUNDRY_API_KEYS: KEY,
+      DEEPFACTORY_AUTH_ENABLED: "",
+      SPECFOUNDRY_AUTH_ENABLED: "true",
     });
     expect(await status(url)).toBe(401);
   });
@@ -123,14 +144,19 @@ describe("a server's settings", () => {
 });
 
 test.each(["DEEPFACTORY", "SPECFOUNDRY"])("the command finds a server and its key in %s_*", async (prefix) => {
-  const url = await serve({ SPECFOUNDRY_PORT: await freePort(), SPECFOUNDRY_API_KEYS: KEY });
+  const url = await serve({
+    SPECFOUNDRY_PORT: await freePort(),
+    SPECFOUNDRY_AUTH_ENABLED: "true",
+    SPECFOUNDRY_HARNESS: "mock",
+  });
+  const key = await setupAdminKey(url);
   const { PATH = "", HOME = "" } = process.env;
-  const list = async (key: string) => {
-    const env = { PATH, HOME, [`${prefix}_SERVER_URL`]: url, [`${prefix}_API_TOKEN`]: key };
+  const list = async (token: string) => {
+    const env = { PATH, HOME, [`${prefix}_SERVER_URL`]: url, [`${prefix}_API_TOKEN`]: token };
     const command = Bun.spawn([join(ROOT, "apps/cli/src/index.ts"), "agent", "list"], { env, stdout: "pipe", stderr: "pipe" });
     return command.exited;
   };
-  expect(await list(KEY)).toBe(0);
+  expect(await list(key)).toBe(0);
   expect(await list("not-the-key")).not.toBe(0);
 });
 

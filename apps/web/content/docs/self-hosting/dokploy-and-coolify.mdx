@@ -33,9 +33,15 @@ POSTGRES_DB=specfoundry
 
 CONTROL_PLANE_URL=https://foundry.example.com
 
-# Without these, a new install makes one admin key and prints it in the log
-DEEPFACTORY_API_KEYS=admin:admin:<32-char-secret>,ops:operator:<32-char-secret>,ro:viewer:<32-char-secret>
+# Accounts: the first visitor creates the instance admin, then invites teammates
+DEEPFACTORY_AUTH_ENABLED=true
 DEEPFACTORY_SESSION_SECRET=<64-hex-random-secret>
+DEEPFACTORY_PUBLIC_URL=https://foundry.example.com
+# Optional Google / GitHub OAuth sign-in
+# GOOGLE_CLIENT_ID=...
+# GOOGLE_CLIENT_SECRET=...
+# GITHUB_CLIENT_ID=...
+# GITHUB_CLIENT_SECRET=...
 
 # Harness — optional provider keys
 # Default root factory/ uses Pi with DeepSeek Flash on the DeepSeek API.
@@ -79,7 +85,7 @@ Click **Deploy**. The first deploy also builds the 3 GB [sandbox image](/docs/fo
 curl -s https://foundry.example.com/api/health
 ```
 
-The answer should include `"authEnabled":true`, and `https://foundry.example.com` should ask you to sign in. If it says `false`, sign-in is off and anyone can use the server. Set `DEEPFACTORY_API_KEYS`, and check that the Compose file passes it on. If it's `true` but your own key doesn't work, the key didn't reach the server, which [made one itself](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
+The answer should include `"authEnabled":true`, and `https://foundry.example.com` should show the first-admin setup screen on a fresh database (or the login screen after an admin exists). If it says `false`, sign-in is off and anyone can use the server: set `DEEPFACTORY_AUTH_ENABLED=true` and check that the Compose file passes it on. Sign in, open **Settings → Users** to invite teammates, and create personal API keys under **Settings → Account** for the CLI. See [When No Keys Are Set](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
 </Step>
 </Steps>
 
@@ -91,9 +97,13 @@ A value set only in the **Environment** tab does nothing. List each variable und
 services:
   control-plane:
     environment:
-      DEEPFACTORY_API_KEYS:
       DEEPFACTORY_AUTH_ENABLED:
       DEEPFACTORY_SESSION_SECRET:
+      DEEPFACTORY_PUBLIC_URL:
+      GOOGLE_CLIENT_ID:
+      GOOGLE_CLIENT_SECRET:
+      GITHUB_CLIENT_ID:
+      GITHUB_CLIENT_SECRET:
       GITHUB_TOKEN:
 ```
 
@@ -118,7 +128,7 @@ In Coolify, create a **Docker Compose** resource pointing to `https://github.com
 ### Set service domain & environment variables
 
 1. Assign your FQDN (`https://foundry.example.com:4310`) to the `control-plane` service in Coolify so Caddy/Traefik terminates TLS and forwards to container port `4310`.
-2. Add the same environment variables shown above (`POSTGRES_PASSWORD`, `DEEPFACTORY_API_KEYS`, `DEEPFACTORY_SESSION_SECRET`, `DEEPFACTORY_HARNESS=auto`, and `GITHUB_TOKEN` if you don't add it in the UI). Provider keys can be added later in **Settings → Providers** instead of here.
+2. Add the same environment variables shown above (`POSTGRES_PASSWORD`, `DEEPFACTORY_SESSION_SECRET`, `DEEPFACTORY_PUBLIC_URL`, optional OAuth credentials, `DEEPFACTORY_HARNESS=auto`, and `GITHUB_TOKEN` if you don't add it in the UI). Provider keys can be added later in **Settings → Providers** instead of here.
 3. Ensure `specfoundry_pgdata` and `specfoundry_data` remain persistent volumes across redeployments.
 </Step>
 
@@ -132,7 +142,7 @@ When using `docker-compose.yml` on Linux VPS hosts, verify `DEEPFACTORY_CONTROL_
 ## Upgrades & Rollbacks
 
 - **Schema safety** — `PgStateStore` runs idempotent DDL migrations automatically on startup (`autoMigrate: true`), so upgrading the container image upgrades PostgreSQL cleanly without manual migration commands.
-- **Sign-in** — If you never set `DEEPFACTORY_API_KEYS`, sign-in stays off after the upgrade, and the log and web app now warn you. [Turn it on](/docs/self-hosting/security-and-networking#when-no-keys-are-set) if the server is public.
+- **Sign-in** — Sign-in now uses Better Auth accounts (Google/GitHub OAuth + email/password) with invitation-only onboarding and personal API keys. Shared `DEEPFACTORY_API_KEYS` are no longer accepted. On an upgraded database, create an account through the setup/invite flow and replace old keys with personal API keys. See [When No Keys Are Set](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
 - **Running tasks** — You can redeploy while a Blueprint is running. The stage in progress [starts again once](/docs/concepts/blueprints-and-gates#server-restarts), so a second redeploy during the same stage fails the task. Tasks an older version left on "running" also continue, about a minute after the upgrade. Stop the ones you no longer want before you upgrade.
 - **Worker names** — A run or child run that names a worker your factory doesn't have is now refused. It used to start without that worker's settings. A child run without a name now gets [its parent's worker](/docs/cloud-runs/multi-agent-orchestration#permission-boundaries-spawnableby), not the foreman.
 - **Approvals and conditions** — Blueprints with several gates on a stage, gates on a group, or conditions on a start or a group [now follow all of them](/docs/concepts/blueprints-and-gates#blueprints-written-for-earlier-versions), so tasks may ask for approvals they didn't before.

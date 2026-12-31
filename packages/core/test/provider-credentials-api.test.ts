@@ -17,6 +17,7 @@ import {
   setActiveProviderCredentialStore,
   type ControlPlaneAuthConfig,
 } from "../src/index.ts";
+import { seedTestAccounts } from "./auth-helpers.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 const cleanups: Array<() => unknown> = [];
@@ -32,14 +33,15 @@ const ADMIN = { authorization: "Bearer sk-admin", "content-type": "application/j
 const OPERATOR = { authorization: "Bearer sk-operator", "content-type": "application/json" };
 const VIEWER = { authorization: "Bearer sk-viewer", "content-type": "application/json" };
 
-const AUTH: ControlPlaneAuthConfig = {
-  enabled: true,
-  apiKeys: [
-    { key: "sk-admin", user: "ada", role: "admin" },
-    { key: "sk-operator", user: "omar", role: "operator" },
-    { key: "sk-viewer", user: "vera", role: "viewer" },
-  ],
-};
+const AUTH: ControlPlaneAuthConfig = { enabled: true };
+
+function seedAuth(store: SqliteStateStore) {
+  seedTestAccounts(store, [
+    { name: "ada", role: "admin", key: "sk-admin" },
+    { name: "omar", role: "member", key: "sk-operator" },
+    { name: "vera", role: "viewer", key: "sk-viewer" },
+  ]);
+}
 
 // The API payloads are plain JSON; tests read them as loose records.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -67,6 +69,7 @@ function createServer(
 
   const stateStore = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => stateStore.close());
+  if ((opts.auth ?? AUTH).enabled !== false) seedAuth(stateStore);
   const artifactStore = new LocalFsArtifactStore(join(dir, "artifacts"));
   const secretProvider = new EnvSecretProvider({ env: opts.env ?? {} });
   const providerCredentials = new ProviderCredentialStore({
@@ -827,7 +830,7 @@ describe("health, version, onboarding, and logs", () => {
   });
 
   test("with auth off the banner shows and no wizard is required", async () => {
-    const { handler } = createServer({ auth: { enabled: false, apiKeys: [] } });
+    const { handler } = createServer({ auth: { enabled: false } });
     const payload = await readJson(await request(handler, "/api/v1/onboarding"));
     expect(payload).toMatchObject({ authEnabled: false, canManage: true, required: false, showBanner: true });
   });

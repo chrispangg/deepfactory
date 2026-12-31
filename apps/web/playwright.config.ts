@@ -4,23 +4,25 @@ import { join, resolve } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 import "../../test/setup";
 import {
-  ADMIN_KEY,
   APPROVALS_URL,
   AUTH_URL,
   DEMO_URL,
   OPEN_URL,
-  OPERATOR_KEY,
   PARALLEL_URL,
   SCRIPTED_URL,
   SITE_URL,
-  VIEWER_KEY,
 } from "./e2e/servers";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 
 function serve(
   url: string,
-  { apiKeys = "", agent = "mock", factory = "examples/sample-factory", concurrency = 4 } = {},
+  {
+    auth = false,
+    agent = "mock",
+    factory = "examples/sample-factory",
+    concurrency = 4,
+  } = {},
 ) {
   const state = mkdtempSync(join(tmpdir(), "deepfactory-e2e-"));
   const runtime = join(state, "runtime.yaml");
@@ -45,15 +47,18 @@ function serve(
       },
     }),
   );
+  const serveCommand = [
+    `bun run apps/cli/src/index.ts serve ${factory}`,
+    `--host 127.0.0.1 --port ${new URL(url).port} --runtime "${runtime}"`,
+    `--harness ${agent} --web-dir apps/web/out`,
+  ].join(" ");
   return {
-    command: [
-      `bun run apps/cli/src/index.ts serve ${factory}`,
-      `--host 127.0.0.1 --port ${new URL(url).port} --runtime "${runtime}"`,
-      `--harness ${agent} --web-dir apps/web/out`,
-    ].join(" "),
+    command: auth
+      ? `bun packages/core/test/seed-web-e2e.ts "${join(state, "state.db")}" && ${serveCommand}`
+      : serveCommand,
     cwd: repoRoot,
     env: {
-      DEEPFACTORY_API_KEYS: apiKeys,
+      DEEPFACTORY_AUTH_ENABLED: auth ? "true" : "false",
       // The scripted stand-in agent doesn't speak the foreman's control tools; keep these browser
       // suites on the deterministic evaluator so they test the app, not foreman reply parsing.
       DEEPFACTORY_BLUEPRINT_FOREMAN: "rules",
@@ -103,9 +108,7 @@ export default defineConfig({
   ],
   webServer: [
     serve(OPEN_URL),
-    serve(AUTH_URL, {
-      apiKeys: `vera:viewer:${VIEWER_KEY},omar:operator:${OPERATOR_KEY},ada:admin:${ADMIN_KEY}`,
-    }),
+    serve(AUTH_URL, { auth: true }),
     serve(SCRIPTED_URL, { agent: "scripted" }),
     serve(APPROVALS_URL, { agent: "scripted", factory: "apps/web/e2e/approvals-factory" }),
     serve(PARALLEL_URL, { agent: "scripted", factory: "apps/web/e2e/parallel-factory", concurrency: 16 }),

@@ -1,41 +1,59 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { NormalizedEvent, UsageMetrics } from "@deepagentsdk/factory-protocol";
 
 // ---------------------------------------------------------------------------
 // 1. Control Plane Authentication & RBAC
 // ---------------------------------------------------------------------------
 
-export type AuthRole = "admin" | "operator" | "viewer";
+/**
+ * Instance admins manage users, invitations, roles and server settings. Members are standard
+ * signed-in users who can run tasks, answer gates and use benchmarks like the old operator role.
+ * `operator` and `viewer` remain accepted for older runtime configs and tests.
+ */
+export type AuthRole = "admin" | "member" | "operator" | "viewer";
 
-export interface ControlPlaneApiKeyEntry {
-  key: string;
-  user: string;
-  role: AuthRole;
+export interface OAuthProviderConfig {
+  clientId?: string;
+  clientSecret?: string;
 }
 
 export interface ControlPlaneAuthConfig {
   enabled?: boolean;
-  apiKeys?: ControlPlaneApiKeyEntry[];
-  /** Shared HMAC secret for signing sf_session cookies. */
+  /** Shared secret for signing Better Auth sessions. Use DEEPFACTORY_SESSION_SECRET across replicas. */
   sessionSecret?: string;
-  /** Session cookie lifetime in seconds (default 7 days). */
+  /** Session lifetime in seconds (default 7 days). */
   sessionTtlSec?: number;
-  /** Override Secure flag on sf_session cookie (defaults to auto-detect HTTPS). */
+  /** Override Secure flag on cookies (defaults to auto-detect HTTPS). */
   secureCookie?: boolean;
+  /** Extra browser origins allowed to call the auth endpoints. */
+  trustedOrigins?: string[];
+  /** Public Control Plane URL used for OAuth callbacks (defaults to the incoming request host). */
+  publicUrl?: string;
+  google?: OAuthProviderConfig;
+  github?: OAuthProviderConfig;
 }
 
 export interface ResolvedControlPlaneAuthConfig {
   readonly __resolved: true;
   enabled: boolean;
-  apiKeys: ControlPlaneApiKeyEntry[];
-  sessionSecret: string;
+  sessionSecret?: string;
   sessionTtlSec: number;
   secureCookie?: boolean;
+  trustedOrigins: string[];
+  publicUrl?: string;
+  google?: OAuthProviderConfig;
+  github?: OAuthProviderConfig;
 }
 
 export interface AuthenticatedPrincipal {
+  /** Display identity kept for older API payloads (the user's email). */
   user: string;
+  userId: string;
+  name: string;
+  email: string;
   role: AuthRole;
+  /** True only for instance admins. */
+  isAdmin: boolean;
   method: "bearer" | "api-key" | "query-token" | "session-cookie";
 }
 
@@ -45,79 +63,11 @@ export type AuthCheckResult =
   | { ok: false; status: 401 | 403; error: string };
 
 export const SESSION_COOKIE_NAME = "sf_session";
-const SESSION_TOKEN_PREFIX = "sf_sess_";
 const DEFAULT_SESSION_TTL_SEC = 7 * 24 * 60 * 60;
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 function isValidRole(value: string): value is AuthRole {
-  return value === "admin" || value === "operator" || value === "viewer";
-}
-
-function sha256Buffer(value: string): Buffer {
-  return createHash("sha256").update(value, "utf8").digest();
-}
-
-function constantTimeEquals(a: string, b: string): boolean {
-  const hashA = sha256Buffer(a);
-  const hashB = sha256Buffer(b);
-  return timingSafeEqual(hashA, hashB);
-}
-
-function toBase64Url(buf: Buffer | string): string {
-  const b = typeof buf === "string" ? Buffer.from(buf, "utf8") : buf;
-  return b.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-function fromBase64Url(str: string): Buffer {
-  const padded = str.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (str.length % 4)) % 4);
-  return Buffer.from(padded, "base64");
-}
-
-function signSessionPayload(encodedPayload: string, secret: string): string {
-  return toBase64Url(createHmac("sha256", secret).update(encodedPayload).digest());
-}
-
-/**
- * Parses comma-separated `DEEPFACTORY_API_KEYS` entries.
- * Supports either bare `<key>` (defaults to user `admin`, role `admin`)
- * or `<user>:<role>:<key>` where role is `admin` | `operator` | `viewer`.
- */
-export function parseApiKeysEnv(raw: string | undefined): ControlPlaneApiKeyEntry[] {
-  if (!raw || !raw.trim()) return [];
-  const entries: ControlPlaneApiKeyEntry[] = [];
-  let bareCount = 0;
-
-  for (const part of raw.split(",")) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-
-    const firstColon = trimmed.indexOf(":");
-    const secondColon = firstColon >= 0 ? trimmed.indexOf(":", firstColon + 1) : -1;
-    if (firstColon > 0 && secondColon > firstColon + 1) {
-      const user = trimmed.slice(0, firstColon).trim();
-      const maybeRole = trimmed.slice(firstColon + 1, secondColon).trim();
-      const key = trimmed.slice(secondColon + 1).trim();
-      if (user && isValidRole(maybeRole) && key) {
-        entries.push({ user, role: maybeRole, key });
-        continue;
-      }
-    }
-
-    bareCount += 1;
-    entries.push({
-      user: bareCount === 1 ? "admin" : `api-user-${bareCount}`,
-      role: "admin",
-      key: trimmed,
-    });
-  }
-
-  return entries;
-}
-
-function isResolvedConfig(
-  config: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig | undefined,
-): config is ResolvedControlPlaneAuthConfig {
-  return Boolean(config && "__resolved" in config && config.__resolved === true);
+  return value === "admin" || value === "member" || value === "operator" || value === "viewer";
 }
 
 /** Whether the owner turned sign-in on or off, or left it to DeepFactory. */
@@ -132,9 +82,38 @@ export function readAuthChoice(
   return undefined;
 }
 
+function isResolvedConfig(
+  config: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig | undefined,
+): config is ResolvedControlPlaneAuthConfig {
+  return Boolean(config && "__resolved" in config && config.__resolved === true);
+}
+
+function parseTrustedOrigins(config?: ControlPlaneAuthConfig, env: Record<string, string | undefined> = process.env): string[] {
+  const fromEnv = (env.DEEPFACTORY_TRUSTED_ORIGINS ?? "")
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  const fromConfig = (config?.trustedOrigins ?? [])
+    .map((origin) => String(origin).trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  return [...new Set([...fromConfig, ...fromEnv])];
+}
+
+function normalizeProviderConfig(
+  config: OAuthProviderConfig | undefined,
+  envId: string,
+  envSecret: string,
+  env: Record<string, string | undefined>,
+): OAuthProviderConfig | undefined {
+  const clientId = (config?.clientId ?? env[envId] ?? "").trim();
+  const clientSecret = (config?.clientSecret ?? env[envSecret] ?? "").trim();
+  if (!clientId || !clientSecret) return undefined;
+  return { clientId, clientSecret };
+}
+
 /**
  * Resolves effective Control Plane auth settings from `runtime.yaml` and environment variables.
- * Without keys or a choice, sign-in is off here. `setUpSignIn` decides that case when the server starts.
+ * The old `DEEPFACTORY_API_KEYS` flow is gone: sign-in uses Better Auth sessions and personal API keys.
  */
 export function resolveControlPlaneAuthConfig(
   config?: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig,
@@ -142,119 +121,30 @@ export function resolveControlPlaneAuthConfig(
 ): ResolvedControlPlaneAuthConfig {
   if (isResolvedConfig(config)) return config;
 
-  const normalizedConfigKeys: ControlPlaneApiKeyEntry[] = [];
-  for (const entry of config?.apiKeys ?? []) {
-    const key = typeof entry?.key === "string" ? entry.key.trim() : "";
-    if (!key) continue;
-    const user = typeof entry.user === "string" && entry.user.trim() ? entry.user.trim() : "api-user";
-    const role: AuthRole = isValidRole(entry.role) ? entry.role : "operator";
-    normalizedConfigKeys.push({ key, user, role });
-  }
-
-  const envKeys = parseApiKeysEnv(env.DEEPFACTORY_API_KEYS);
-  const mergedKeys: ControlPlaneApiKeyEntry[] = [...normalizedConfigKeys];
-  for (const envEntry of envKeys) {
-    if (!mergedKeys.some((existing) => constantTimeEquals(existing.key, envEntry.key))) {
-      mergedKeys.push(envEntry);
-    }
-  }
-
-  const enabled = readAuthChoice(config, env) ?? mergedKeys.length > 0;
-
+  const enabled = readAuthChoice(config, env) ?? false;
   const explicitSecret = config?.sessionSecret?.trim() || env.DEEPFACTORY_SESSION_SECRET?.trim();
-  const sessionSecret =
-    explicitSecret ||
-    (mergedKeys.length > 0
-      ? createHash("sha256")
-          .update(`sf_session_secret:${mergedKeys.map((k) => k.key).sort().join("\n")}`)
-          .digest("hex")
-      : randomBytes(32).toString("hex"));
-
   const sessionTtlSec =
     typeof config?.sessionTtlSec === "number" &&
     Number.isFinite(config.sessionTtlSec) &&
     config.sessionTtlSec > 0
       ? Math.floor(config.sessionTtlSec)
       : DEFAULT_SESSION_TTL_SEC;
+  const publicUrlRaw = (config?.publicUrl ?? env.DEEPFACTORY_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+
+  const google = normalizeProviderConfig(config?.google, "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", env);
+  const github = normalizeProviderConfig(config?.github, "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", env);
 
   return {
     __resolved: true,
     enabled,
-    apiKeys: mergedKeys,
-    sessionSecret,
+    ...(explicitSecret ? { sessionSecret: explicitSecret } : {}),
     sessionTtlSec,
     ...(config?.secureCookie !== undefined ? { secureCookie: config.secureCookie } : {}),
+    trustedOrigins: parseTrustedOrigins(config, env),
+    ...(publicUrlRaw ? { publicUrl: publicUrlRaw } : {}),
+    ...(google ? { google } : {}),
+    ...(github ? { github } : {}),
   };
-}
-
-export function verifyApiKey(
-  candidateKey: string,
-  config: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig,
-): ControlPlaneApiKeyEntry | null {
-  const resolved = resolveControlPlaneAuthConfig(config);
-  const trimmed = candidateKey.trim();
-  if (!trimmed || resolved.apiKeys.length === 0) return null;
-
-  let matched: ControlPlaneApiKeyEntry | null = null;
-  for (const entry of resolved.apiKeys) {
-    if (constantTimeEquals(trimmed, entry.key)) {
-      matched = entry;
-    }
-  }
-  return matched;
-}
-
-export interface SessionCookiePayload {
-  user: string;
-  role: AuthRole;
-  exp: number;
-}
-
-export function createSessionCookieValue(
-  principal: { user: string; role: AuthRole },
-  secret: string,
-  ttlSec = DEFAULT_SESSION_TTL_SEC,
-): string {
-  const payload: SessionCookiePayload = {
-    user: principal.user,
-    role: principal.role,
-    exp: Math.floor(Date.now() / 1000) + ttlSec,
-  };
-  const encoded = toBase64Url(JSON.stringify(payload));
-  const sig = signSessionPayload(encoded, secret);
-  return `${SESSION_TOKEN_PREFIX}${encoded}.${sig}`;
-}
-
-export function verifySessionCookieValue(
-  cookieValue: string,
-  secret: string,
-  nowSec = Math.floor(Date.now() / 1000),
-): SessionCookiePayload | null {
-  if (!cookieValue.startsWith(SESSION_TOKEN_PREFIX)) return null;
-  const body = cookieValue.slice(SESSION_TOKEN_PREFIX.length);
-  const dotIdx = body.indexOf(".");
-  if (dotIdx <= 0) return null;
-
-  const encoded = body.slice(0, dotIdx);
-  const providedSig = body.slice(dotIdx + 1);
-  const expectedSig = signSessionPayload(encoded, secret);
-
-  const bufA = Buffer.from(providedSig, "utf8");
-  const bufB = Buffer.from(expectedSig, "utf8");
-  if (bufA.length !== bufB.length || !timingSafeEqual(bufA, bufB)) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(fromBase64Url(encoded).toString("utf8")) as Partial<SessionCookiePayload>;
-    if (typeof parsed.user !== "string" || !parsed.user.trim()) return null;
-    if (typeof parsed.role !== "string" || !isValidRole(parsed.role)) return null;
-    if (typeof parsed.exp !== "number" || !Number.isFinite(parsed.exp)) return null;
-    if (parsed.exp < nowSec) return null;
-    return { user: parsed.user, role: parsed.role, exp: parsed.exp };
-  } catch {
-    return null;
-  }
 }
 
 export function parseCookieHeader(header: string | null): Record<string, string> {
@@ -276,117 +166,75 @@ export function parseCookieHeader(header: string | null): Record<string, string>
   return out;
 }
 
-export function buildSetSessionCookieHeader(
+export function sha256Hex(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+export function constantTimeStringEquals(a: string, b: string): boolean {
+  const hashA = createHash("sha256").update(a, "utf8").digest();
+  const hashB = createHash("sha256").update(b, "utf8").digest();
+  return timingSafeEqual(hashA, hashB);
+}
+
+export function buildSetCookieHeader(
+  name: string,
   value: string,
-  options?: { maxAgeSec?: number; secure?: boolean },
+  options?: { maxAgeSec?: number; secure?: boolean; path?: string; sameSite?: string; httpOnly?: boolean },
 ): string {
   const parts = [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
+    `${name}=${encodeURIComponent(value)}`,
+    `Path=${options?.path ?? "/"}`,
+    ...(options?.httpOnly === false ? [] : ["HttpOnly"]),
+    `SameSite=${options?.sameSite ?? "Lax"}`,
     `Max-Age=${options?.maxAgeSec ?? DEFAULT_SESSION_TTL_SEC}`,
   ];
   if (options?.secure) parts.push("Secure");
   return parts.join("; ");
 }
 
-export function buildClearSessionCookieHeader(options?: { secure?: boolean }): string {
+export function buildClearCookieHeader(
+  name: string,
+  options?: { secure?: boolean; path?: string; sameSite?: string; httpOnly?: boolean },
+): string {
   const parts = [
-    `${SESSION_COOKIE_NAME}=`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
+    `${name}=`,
+    `Path=${options?.path ?? "/"}`,
+    ...(options?.httpOnly === false ? [] : ["HttpOnly"]),
+    `SameSite=${options?.sameSite ?? "Lax"}`,
     "Max-Age=0",
   ];
   if (options?.secure) parts.push("Secure");
   return parts.join("; ");
 }
 
-function isSseStreamRequest(req: Request, url: URL): boolean {
+export function buildClearSessionCookieHeader(options?: { secure?: boolean }): string {
+  return buildClearCookieHeader(SESSION_COOKIE_NAME, options);
+}
+
+export function isSseStreamRequest(req: Request, url: URL): boolean {
   if (req.method.toUpperCase() !== "GET") return false;
   if (url.pathname.endsWith("/stream")) return true;
   const accept = req.headers.get("accept") ?? "";
   return accept.includes("text/event-stream");
 }
 
-/**
- * Extracts and validates caller credentials without enforcing HTTP method RBAC.
- * Used by `GET /api/auth/me` and internally by `authenticateRequest`.
- */
-export function authenticateCredentials(
+/** Enforces the role rules for an authenticated Control Plane API request. */
+export function checkAuthenticatedRequest(
   req: Request,
-  config?: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig,
-): AuthenticatedPrincipal | null {
-  const resolved = resolveControlPlaneAuthConfig(config);
-  if (!resolved.enabled) return null;
-
-  // 1. Authorization: Bearer <key>
-  const authHeader = req.headers.get("authorization") ?? "";
-  if (authHeader.toLowerCase().startsWith("bearer ")) {
-    const token = authHeader.slice(7).trim();
-    const matched = verifyApiKey(token, resolved);
-    if (matched) {
-      return { user: matched.user, role: matched.role, method: "bearer" };
-    }
-  }
-
-  // 2. X-API-Key: <key>
-  const apiKeyHeader = req.headers.get("x-api-key");
-  if (apiKeyHeader) {
-    const matched = verifyApiKey(apiKeyHeader, resolved);
-    if (matched) {
-      return { user: matched.user, role: matched.role, method: "api-key" };
-    }
-  }
-
-  // 3. ?token=<key> for SSE EventSource endpoints
-  const url = new URL(req.url);
-  if (isSseStreamRequest(req, url)) {
-    const queryToken = url.searchParams.get("token");
-    if (queryToken) {
-      const matched = verifyApiKey(queryToken, resolved);
-      if (matched) {
-        return { user: matched.user, role: matched.role, method: "query-token" };
-      }
-    }
-  }
-
-  // 4. Signed session cookie (sf_session)
-  const cookies = parseCookieHeader(req.headers.get("cookie"));
-  const sessionCookie = cookies[SESSION_COOKIE_NAME];
-  if (sessionCookie) {
-    const verified = verifySessionCookieValue(sessionCookie, resolved.sessionSecret);
-    if (verified) {
-      return { user: verified.user, role: verified.role, method: "session-cookie" };
-    }
-  }
-
-  return null;
-}
-
-/**
- * Authenticates an incoming Control Plane API request and enforces RBAC
- * (`viewer` read-only vs `operator` / `admin` mutations).
- */
-export function authenticateRequest(
-  req: Request,
-  config?: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig,
+  authEnabled: boolean,
+  principal: AuthenticatedPrincipal | null,
 ): AuthCheckResult {
-  const resolved = resolveControlPlaneAuthConfig(config);
-  if (!resolved.enabled) {
+  if (!authEnabled) {
     return { ok: true, authEnabled: false, principal: null };
   }
-
-  const principal = authenticateCredentials(req, resolved);
   if (!principal) {
     return {
       ok: false,
       status: 401,
-      error: "Authentication required. Provide Authorization: Bearer <key>, X-API-Key, or sign in.",
+      error:
+        "Authentication required. Sign in or provide a personal API key via Authorization: Bearer <key>, X-API-Key, or ?token= on SSE streams.",
     };
   }
-
   if (MUTATING_METHODS.has(req.method.toUpperCase()) && principal.role === "viewer") {
     return {
       ok: false,
@@ -394,13 +242,36 @@ export function authenticateRequest(
       error: `Forbidden: role '${principal.role}' has read-only access and cannot perform ${req.method.toUpperCase()} requests.`,
     };
   }
-
   return { ok: true, authEnabled: true, principal };
 }
 
 /**
+ * Kept as a compatibility wrapper for callers that only need the role check. Full request
+ * authentication (Better Auth session + personal API key lookup) lives in `accounts.ts`.
+ */
+export function authenticateRequest(
+  req: Request,
+  config?: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig,
+  principal?: AuthenticatedPrincipal | null,
+): AuthCheckResult {
+  const resolved = resolveControlPlaneAuthConfig(config);
+  if (!resolved.enabled) return { ok: true, authEnabled: false, principal: null };
+  return checkAuthenticatedRequest(req, true, principal ?? null);
+}
+
+export function authenticateCredentials(
+  _req: Request,
+  config?: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig,
+  principal?: AuthenticatedPrincipal | null,
+): AuthenticatedPrincipal | null {
+  const resolved = resolveControlPlaneAuthConfig(config);
+  if (!resolved.enabled) return null;
+  return principal ?? null;
+}
+
+/**
  * Enforces the `admin` role for server-level administrative operations (such as managing
- * per-repository secrets or writing server factory files) whenever Control Plane auth is on.
+ * per-repository secrets, user accounts or server factory files) whenever Control Plane auth is on.
  */
 export function requireAdminRole(
   authEnabled: boolean,
@@ -553,13 +424,20 @@ function toSecretPattern(secret: string): string {
  * nested objects, and NormalizedEvent payloads before persistence or SSE broadcast.
  * Colours, other terminal codes and invisible characters inside a secret don't hide it.
  */
+const BUILT_IN_TOKEN_PATTERNS = [
+  String.raw`df_pat_[A-Za-z0-9_-]{12,}`,
+  String.raw`df_inv_[A-Za-z0-9_-]{12,}`,
+];
+
 export class SecretRedactor {
   private readonly pattern: RegExp | null;
 
   constructor(secrets: Record<string, string> = {}) {
     const patterns = collectSecretPatterns(secrets);
-    this.pattern =
-      patterns.length > 0 ? new RegExp(patterns.map(toSecretPattern).join("|"), "g") : null;
+    this.pattern = new RegExp(
+      [...patterns.map(toSecretPattern), ...BUILT_IN_TOKEN_PATTERNS].join("|"),
+      "g",
+    );
   }
 
   get hasSecrets(): boolean {

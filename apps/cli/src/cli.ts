@@ -25,8 +25,6 @@ import {
   resolveWorkerModel,
   RunWorkerPool,
   stageHarnessFiles,
-  readAdminKey,
-  resolveControlPlaneAuthConfig,
   setUpSignIn,
   type SignIn,
   startControlPlaneServer,
@@ -337,30 +335,22 @@ function formatOutcome({ task, openGates, scores, missingScores }: RunTaskOutcom
   ].join("\n");
 }
 
-function describeSignIn({ auth, newKey, usesSavedKey, notSetUp }: SignIn): string {
-  if (newKey) {
-    return [
-      "on, with a new admin key:",
-      "",
-      `    ${newKey}`,
-      "",
-      `  Use it to sign in. \`${COMMAND} admin-key\` shows it again. To choose your own keys, set DEEPFACTORY_API_KEYS.`,
-      "",
-    ].join("\n");
+function describeSignIn({ auth, notSetUp }: SignIn): string {
+  if (auth.enabled) {
+    return "on (first user becomes instance admin; register via invite links after that)";
   }
-  if (usesSavedKey) return `on. \`${COMMAND} admin-key\` shows the admin key`;
   if (notSetUp) {
     return [
       "off",
       "",
       "  WARNING: Sign-in is off, and other machines can connect to this server. Anyone who can reach it",
       "  can read every run, start runs with your keys, and open pull requests.",
-      "  To turn it on, set DEEPFACTORY_API_KEYS, or set DEEPFACTORY_AUTH_ENABLED=true to have a key made.",
-      "  If something else already protects this server, set DEEPFACTORY_AUTH_ENABLED=false to hide this.",
+      "  Remove DEEPFACTORY_AUTH_ENABLED=false to require accounts, or leave it false if something else",
+      "  already protects this server.",
       "",
     ].join("\n");
   }
-  return auth.enabled ? "on" : "off";
+  return "off (DEEPFACTORY_AUTH_ENABLED=false)";
 }
 
 function printHelp(io: CliIo): void {
@@ -397,7 +387,6 @@ function printHelp(io: CliIo): void {
       `  ${COMMAND} trigger  <automation> [dir] [--payload <json>] [--runtime <runtime.yaml>] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--json]`,
       `  ${COMMAND} runners  build [dir] [--registry <acr.azurecr.io>] [--push] [--dry-run] [--json]`,
       `  ${COMMAND} serve    [dir] [--factory <dir>] [--runtime <runtime.yaml>] [--port 4310] [--host 0.0.0.0|127.0.0.1] [--harness auto|mock|claude-code|codex|opencode|gemini-cli|pi] [--sandbox local|docker|azure-aca-sessions] [--web-dir <dir>]`,
-      `  ${COMMAND} admin-key [dir] [--runtime <runtime.yaml>] [--db <path>]  Show the admin key the server made on its first start`,
       `  ${COMMAND} doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites and runtime profile`,
       `  ${COMMAND} --version                               Print the version`,
       `  ${COMMAND} --licenses                              Print the licenses of this command and what's inside it`,
@@ -529,7 +518,7 @@ function formatFactorySummary(factory: CompiledFactory): string {
 /** The commands that work on a server when they're told which. */
 const SERVER_COMMANDS = new Set(["agent", "task"]);
 /** The ones that only show or change what's on this machine, where someone may expect a server's. */
-const LOCAL_RECORD_COMMANDS = new Set(["runs", "gate", "scores", "admin-key"]);
+const LOCAL_RECORD_COMMANDS = new Set(["runs", "gate", "scores"]);
 const LOCAL_WORK_COMMANDS = new Set([...LOCAL_RECORD_COMMANDS, "run", "trigger", "benchmark", "doctor", "serve"]);
 
 /** Reads --env-file, and refuses what the command would otherwise ignore. Returns an error to show, if any. */
@@ -1867,36 +1856,6 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
   }
 
   // === runs ===
-  if (command === "admin-key") {
-    let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
-    try {
-      rt = await bootstrapRuntime({
-        factoryDir: resolveCliFactoryDir(flags, positional[0]),
-        runtimePath: resolveRuntimeFlag(flags),
-        defaultSandbox: "local",
-        overrides: buildRuntimeOverrides(flags),
-      });
-    } catch (err) {
-      io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
-      return 1;
-    }
-    try {
-      if (resolveControlPlaneAuthConfig(rt.profile.auth).apiKeys.length > 0) {
-        io.stderr("The server uses the keys you set, not one it made.\n");
-        return 1;
-      }
-      const key = await readAdminKey(rt.stateStore);
-      if (!key) {
-        io.stderr("The server hasn't made an admin key. Set DEEPFACTORY_AUTH_ENABLED=true and restart it to get one.\n");
-        return 1;
-      }
-      io.stdout(`${key}\n`);
-      return 0;
-    } finally {
-      await rt.close();
-    }
-  }
-
   if (command === "runs") {
     const factoryDir = resolveCliFactoryDir(flags, positional[0]);
     let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
@@ -2385,6 +2344,12 @@ async function runCommand(argv: string[], io: CliIo): Promise<number> {
       mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.DEEPFACTORY_MCP_SECRET,
       mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.DEEPFACTORY_INTERNAL_URL,
       auth: signIn.auth,
+      publicUrl:
+        rt.profile.server?.publicUrl ??
+        process.env.DEEPFACTORY_PUBLIC_URL ??
+        (rt.port && rt.port !== 0
+          ? `http://${rt.host === "0.0.0.0" ? "127.0.0.1" : rt.host}:${rt.port}`
+          : undefined),
       signInNotSetUp: signIn.notSetUp,
       secretProvider: rt.secretProvider,
       providerCredentials: rt.providerCredentials,

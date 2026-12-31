@@ -18,6 +18,7 @@ import {
   RepoSecretStore,
   type RunTaskOutcome,
 } from "../src/index.ts";
+import { seedTestAccounts } from "./auth-helpers.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 const TOKEN = "FAKE-EDITOR-TOKEN-12345";
@@ -251,6 +252,12 @@ function createTestServer(gitFixture: HttpGitFixture, tokenEnv: Record<string, s
 
   const store = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => store.close());
+  seedTestAccounts(store, [
+    { name: "omar", role: "member", key: OPERATOR_KEY },
+    { name: "alice", role: "member", key: ALICE_KEY },
+    { name: "bob", role: "member", key: BOB_KEY },
+    { name: "vera", role: "viewer", key: VIEWER_KEY },
+  ]);
 
   const github = new GitHubCodeForgeAdapter({
     webBaseUrl: gitFixture.url,
@@ -292,15 +299,7 @@ function createTestServer(gitFixture: HttpGitFixture, tokenEnv: Record<string, s
     runEngine: engine,
     repoFactories,
     codeForges: forges,
-    auth: {
-      enabled: true,
-      apiKeys: [
-        { user: "omar", role: "operator", key: OPERATOR_KEY },
-        { user: "alice", role: "operator", key: ALICE_KEY },
-        { user: "bob", role: "operator", key: BOB_KEY },
-        { user: "vera", role: "viewer", key: VIEWER_KEY },
-      ],
-    },
+    auth: { enabled: true },
     runtimeInfo: { state: "", artifacts: "", secrets: "", sandbox: "", harnesses: [] },
   });
 

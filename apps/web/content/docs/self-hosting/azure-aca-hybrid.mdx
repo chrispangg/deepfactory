@@ -44,8 +44,10 @@ Repos can't [bring their own factory](/docs/foundry-config/repo-factories#what-t
 | `AZURE_CLIENT_ID` | Entra ID Service Principal application (client) ID with `Azure ContainerApps Session Executor` role on the session pool |
 | `AZURE_CLIENT_SECRET` | Service Principal client secret |
 | `AZURE_ACR_REGISTRY` | Optional Azure Container Registry hostname (e.g. `acme.azurecr.io`) |
-| `DEEPFACTORY_API_KEYS` | Optional. Without it, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log |
-| `DEEPFACTORY_SESSION_SECRET` | Optional secret for signing login cookies |
+| `DEEPFACTORY_AUTH_ENABLED` | Defaults to on. The first visitor creates the instance admin, then invites teammates |
+| `DEEPFACTORY_SESSION_SECRET` | Shared secret for signing Better Auth session cookies |
+| `DEEPFACTORY_PUBLIC_URL` | Public HTTPS URL of the Control Plane (used for OAuth callbacks) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | Optional OAuth sign-in providers |
 | `GITHUB_TOKEN` | Optional GitHub token for private repositories and pull requests (`GH_TOKEN` also works). Can be added in **Settings → Providers** instead of here |
 
 Launch locally or point Dokploy's **Compose Path** to `deploy/dokploy/docker-compose.azure-aca.yml`:
@@ -104,11 +106,10 @@ az deployment group create \
     namePrefix=specfoundry \
     controlPlaneImage=acmeacr.azurecr.io/deepfactory-control-plane:latest \
     runnerSessionImage=acmeacr.azurecr.io/deepfactory-runner-linux-standard:<runnerHash> \
-    pgAdminPassword='<strong-password>' \
-    apiKeys="admin:admin:$(openssl rand -hex 32)"
+    pgAdminPassword='<strong-password>'
 ```
 
-The Control Plane gets a public address, so the template asks for `apiKeys` and passes them on as `DEEPFACTORY_API_KEYS`. Keep the key you make, because you need it to sign in.
+The Control Plane gets a public address. Sign in at the public URL to create the first instance admin, then invite teammates from **Settings → Users** and create personal API keys under **Settings → Account** for CLI/CI use. Set `DEEPFACTORY_SESSION_SECRET` and optional OAuth credentials; `DEEPFACTORY_API_KEYS` is no longer used.
 
 The template is a starting point, and the server doesn't start with it as it is. Before you use it:
 

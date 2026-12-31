@@ -1,4 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
+import { ADMIN_KEY, OPERATOR_KEY, VIEWER_KEY } from "./servers";
 
 export { expect, type Page };
 
@@ -62,10 +63,20 @@ export async function useSampleData(page: Page) {
   );
 }
 
+const KEY_EMAILS: Record<string, string> = {
+  [ADMIN_KEY]: "ada@example.com",
+  [OPERATOR_KEY]: "omar@example.com",
+  [VIEWER_KEY]: "vera@example.com",
+};
+
+/** Signs in through the Better Auth email/password form with one of the seeded e2e accounts. */
 export async function signIn(page: Page, key: string) {
+  const email = KEY_EMAILS[key] ?? key;
   await page.goto("/");
-  await page.getByPlaceholder("sf_key_...").fill(key);
-  await page.locator('button[type="submit"]').click();
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill("password123");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByLabel("Email")).toBeHidden({ timeout: 10_000 });
 }
 
 /** On phones, the home sidebar (with Docs, Search, Settings, theme and account) lives in a drawer. */

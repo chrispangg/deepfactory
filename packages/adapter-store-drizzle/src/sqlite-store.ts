@@ -7,6 +7,10 @@ import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import type {
   BenchmarkRunRecord,
   BenchmarkRunStatus,
+  AuthInvitationInput,
+  AuthInvitationRecord,
+  AuthStore,
+  AuthUserRecord,
   BenchmarkTrialRecord,
   CoordinatorEventBatch,
   CoordinatorEventKind,
@@ -18,6 +22,8 @@ import type {
   FactorySourceFile,
   GateRecord,
   NormalizedEvent,
+  PersonalApiKeyInput,
+  PersonalApiKeyRecord,
   ProjectDocumentAuthorKind,
   ProjectDocumentListFilter,
   ProjectDocumentRecord,
@@ -426,6 +432,84 @@ CREATE TABLE IF NOT EXISTS server_model_usage (
   tokens INTEGER NOT NULL,
   cost_usd REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS auth_users (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  email_verified INTEGER NOT NULL DEFAULT 0,
+  image TEXT,
+  role TEXT NOT NULL DEFAULT 'member',
+  disabled INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  id TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL,
+  token TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  ip_address TEXT,
+  user_agent TEXT,
+  user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions (user_id);
+
+CREATE TABLE IF NOT EXISTS auth_accounts (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+  access_token TEXT,
+  refresh_token TEXT,
+  id_token TEXT,
+  access_token_expires_at INTEGER,
+  refresh_token_expires_at INTEGER,
+  scope TEXT,
+  password TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_accounts_user ON auth_accounts (user_id);
+
+CREATE TABLE IF NOT EXISTS auth_verifications (
+  id TEXT PRIMARY KEY,
+  identifier TEXT NOT NULL,
+  value TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_verifications_identifier ON auth_verifications (identifier);
+
+CREATE TABLE IF NOT EXISTS auth_invitations (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  token_hash TEXT NOT NULL UNIQUE,
+  invited_by TEXT,
+  expires_at TEXT,
+  accepted_at TEXT,
+  accepted_by TEXT,
+  revoked_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_invitations_email ON auth_invitations (email);
+
+CREATE TABLE IF NOT EXISTS personal_api_keys (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  key_prefix TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT,
+  revoked_at TEXT,
+  expires_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_personal_api_keys_user ON personal_api_keys (user_id);
 `;
 
 const EXTRA_WORKSPACE_COLUMNS: Array<[string, string]> = [
@@ -831,8 +915,248 @@ function mapRawProjectDocumentRevisionRow(
   };
 }
 
+
+
+function sqliteIso(value: unknown): string {
+  if (typeof value === "number") return new Date(value).toISOString();
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? value : new Date(parsed).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function mapAuthUserRow(row: Record<string, unknown>): AuthUserRecord {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    email: String(row.email),
+    emailVerified: Boolean(row.email_verified),
+    ...(row.image != null ? { image: String(row.image) } : {}),
+    role: row.role === "admin" || row.role === "viewer" || row.role === "operator" ? row.role : "member",
+    disabled: Boolean(row.disabled),
+    createdAt: sqliteIso(row.created_at),
+    updatedAt: sqliteIso(row.updated_at),
+  };
+}
+
+function mapInvitationRow(row: Record<string, unknown>): AuthInvitationRecord {
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    role: row.role === "admin" ? "admin" : "member",
+    tokenHash: String(row.token_hash),
+    ...(row.invited_by != null ? { invitedBy: String(row.invited_by) } : {}),
+    ...(row.expires_at != null ? { expiresAt: String(row.expires_at) } : {}),
+    ...(row.accepted_at != null ? { acceptedAt: String(row.accepted_at) } : {}),
+    ...(row.accepted_by != null ? { acceptedBy: String(row.accepted_by) } : {}),
+    ...(row.revoked_at != null ? { revokedAt: String(row.revoked_at) } : {}),
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapPersonalApiKeyRow(row: Record<string, unknown>): PersonalApiKeyRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    name: String(row.name),
+    keyHash: String(row.key_hash),
+    keyPrefix: String(row.key_prefix),
+    createdAt: String(row.created_at),
+    ...(row.last_used_at != null ? { lastUsedAt: String(row.last_used_at) } : {}),
+    ...(row.revoked_at != null ? { revokedAt: String(row.revoked_at) } : {}),
+    ...(row.expires_at != null ? { expiresAt: String(row.expires_at) } : {}),
+  };
+}
+
+function createSqliteAuthStore(
+  sqlite: Database,
+  db: BunSQLiteDatabase<typeof schema>,
+): AuthStore {
+  const all = <T = Record<string, unknown>>(text: string, ...params: unknown[]): T[] =>
+    sqlite.query<T, any[]>(text).all(...(params as any[]));
+  const get = <T = Record<string, unknown>>(text: string, ...params: unknown[]): T | null =>
+    (sqlite.query<T, any[]>(text).get(...(params as any[])) as T | undefined) ?? null;
+  const run = (text: string, ...params: unknown[]) =>
+    sqlite.query(text).run(...(params as any[]));
+
+  return {
+    getBetterAuthDatabase() {
+      return {
+        provider: "sqlite",
+        db,
+        schema: schema.betterAuthSchema as unknown as Record<string, unknown>,
+      };
+    },
+    async countUsers() {
+      const row = get<{ count: number }>("SELECT COUNT(*) AS count FROM auth_users");
+      return Number(row?.count ?? 0);
+    },
+    async listUsers() {
+      return all("SELECT * FROM auth_users ORDER BY created_at ASC, id ASC").map(mapAuthUserRow);
+    },
+    async getUser(id) {
+      const row = get("SELECT * FROM auth_users WHERE id = ?", id);
+      return row ? mapAuthUserRow(row) : null;
+    },
+    async getUserByEmail(email) {
+      const row = get("SELECT * FROM auth_users WHERE lower(email) = lower(?)", email);
+      return row ? mapAuthUserRow(row) : null;
+    },
+    async updateAuthUser(id, patch) {
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      if (patch.name !== undefined) {
+        sets.push("name = ?");
+        params.push(patch.name);
+      }
+      if (patch.email !== undefined) {
+        sets.push("email = ?");
+        params.push(patch.email.toLowerCase());
+      }
+      if (patch.role !== undefined) {
+        sets.push("role = ?");
+        params.push(patch.role);
+      }
+      if (patch.disabled !== undefined) {
+        sets.push("disabled = ?");
+        params.push(patch.disabled ? 1 : 0);
+      }
+      sets.push("updated_at = ?");
+      params.push(Date.parse(patch.updatedAt ?? new Date().toISOString()));
+      run(`UPDATE auth_users SET ${sets.join(", ")} WHERE id = ?`, ...params, id);
+      const row = get("SELECT * FROM auth_users WHERE id = ?", id);
+      return row ? mapAuthUserRow(row) : null;
+    },
+    async deleteAuthUser(id) {
+      return run("DELETE FROM auth_users WHERE id = ?", id).changes > 0;
+    },
+    async createInvitation(input) {
+      const id = input.id ?? `inv_${randomUUID().replaceAll("-", "")}`;
+      const createdAt = input.createdAt ?? new Date().toISOString();
+      run(
+        `INSERT INTO auth_invitations
+         (id, email, role, token_hash, invited_by, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        input.email.toLowerCase(),
+        input.role,
+        input.tokenHash,
+        input.invitedBy ?? null,
+        input.expiresAt ?? null,
+        createdAt,
+      );
+      return {
+        id,
+        email: input.email.toLowerCase(),
+        role: input.role,
+        tokenHash: input.tokenHash,
+        ...(input.invitedBy ? { invitedBy: input.invitedBy } : {}),
+        ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
+        createdAt,
+      };
+    },
+    async listInvitations() {
+      return all("SELECT * FROM auth_invitations ORDER BY created_at DESC, id DESC").map(
+        mapInvitationRow,
+      );
+    },
+    async getInvitation(id) {
+      const row = get("SELECT * FROM auth_invitations WHERE id = ?", id);
+      return row ? mapInvitationRow(row) : null;
+    },
+    async getInvitationByTokenHash(tokenHash) {
+      const row = get("SELECT * FROM auth_invitations WHERE token_hash = ?", tokenHash);
+      return row ? mapInvitationRow(row) : null;
+    },
+    async acceptInvitation(id, userId, acceptedAt) {
+      return (
+        run(
+          `UPDATE auth_invitations
+           SET accepted_at = ?, accepted_by = ?
+           WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`,
+          acceptedAt,
+          userId,
+          id,
+        ).changes > 0
+      );
+    },
+    async revokeInvitation(id, revokedAt) {
+      return (
+        run(
+          `UPDATE auth_invitations SET revoked_at = ?
+           WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`,
+          revokedAt,
+          id,
+        ).changes > 0
+      );
+    },
+    async updateInvitationToken(id, tokenHash, expiresAt) {
+      run(
+        `UPDATE auth_invitations SET token_hash = ?, expires_at = ?
+         WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`,
+        tokenHash,
+        expiresAt ?? null,
+        id,
+      );
+      const row = get("SELECT * FROM auth_invitations WHERE id = ?", id);
+      return row ? mapInvitationRow(row) : null;
+    },
+    async createPersonalApiKey(input) {
+      const id = input.id ?? `pak_${randomUUID().replaceAll("-", "")}`;
+      const createdAt = input.createdAt ?? new Date().toISOString();
+      run(
+        `INSERT INTO personal_api_keys (id, user_id, name, key_hash, key_prefix, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        input.userId,
+        input.name,
+        input.keyHash,
+        input.keyPrefix,
+        createdAt,
+        input.expiresAt ?? null,
+      );
+      return {
+        id,
+        userId: input.userId,
+        name: input.name,
+        keyHash: input.keyHash,
+        keyPrefix: input.keyPrefix,
+        createdAt,
+        ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
+      };
+    },
+    async listPersonalApiKeys(userId) {
+      return all(
+        "SELECT * FROM personal_api_keys WHERE user_id = ? ORDER BY created_at DESC, id DESC",
+        userId,
+      ).map(mapPersonalApiKeyRow);
+    },
+    async findPersonalApiKeyByHash(keyHash) {
+      const row = get("SELECT * FROM personal_api_keys WHERE key_hash = ?", keyHash);
+      return row ? mapPersonalApiKeyRow(row) : null;
+    },
+    async touchPersonalApiKey(id, lastUsedAt) {
+      run("UPDATE personal_api_keys SET last_used_at = ? WHERE id = ?", lastUsedAt, id);
+    },
+    async revokePersonalApiKey(id, userId, revokedAt) {
+      return (
+        run(
+          `UPDATE personal_api_keys SET revoked_at = ?
+           WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
+          revokedAt,
+          id,
+          userId,
+        ).changes > 0
+      );
+    },
+  };
+}
+
 export class SqliteStateStore implements StateStore {
   readonly id = "sqlite";
+  readonly auth: AuthStore;
   private readonly sqlite: Database;
   private readonly db: BunSQLiteDatabase<typeof schema>;
 
@@ -844,6 +1168,7 @@ export class SqliteStateStore implements StateStore {
     this.sqlite.exec(SQLITE_DDL);
     this.ensureLegacyColumns();
     this.db = drizzle(this.sqlite, { schema });
+    this.auth = createSqliteAuthStore(this.sqlite, this.db);
   }
 
   private ensureLegacyColumns(): void {
