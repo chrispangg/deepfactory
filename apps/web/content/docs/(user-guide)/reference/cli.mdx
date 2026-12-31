@@ -420,7 +420,7 @@ deepfactory library delete docs/obsolete.md --factory docs --yes
 
 ### `deepfactory gate <list|respond>` and `deepfactory inbox`
 
-**Gate mode precedence:** remote mode when `--factory`, `--remote`, `--server`, `--token`, or `DEEPFACTORY_SERVER_URL` is present and `--local` is not; local mode otherwise, preserving the existing `--dir`/`--factory-dir`/`--runtime`/`--db`/`--local` local runtime behavior. Remote list supports `--status open|answered|expired|all`, `--task <id>`, `--run <id>`, `--limit`, and `--cursor`. Remote `gate respond [<gate-id>] --answer <value> [--note <text>] --factory <id>` submits the answer asynchronously (`?sync=false`) and prints the next `runs follow` command; JSON returns the server response. Without a gate ID it uses the single open gate (or lists them if several). `--answer` is always required and no command auto-approves. Manager/viewer keys receive `403 GATE_APPROVAL_REQUIRES_HUMAN`; owner/approver or global operator/admin keys can answer. The repo-work `approve`/`revise` commands remain unchanged.
+**Gate mode precedence:** remote mode when `--factory`, `--remote`, `--server`, `--token`, or `DEEPFACTORY_SERVER_URL` is present and `--local` is not; local mode otherwise, preserving the existing `--dir`/`--factory-dir`/`--runtime`/`--db`/`--local` local runtime behavior. Remote list supports `--status open|answered|expired|all`, `--task <id>`, `--run <id>`, `--limit`, and `--cursor`. Remote `gate respond [<gate-id>] --answer <value> [--note <text>] --factory <id>` submits the answer asynchronously (`?sync=false`) and prints the next `runs follow` command; JSON returns the server response. Without a gate ID it uses the single open gate (or lists them if several). `--answer` is always required and no command auto-approves. Manager/viewer keys receive `403 GATE_APPROVAL_REQUIRES_HUMAN`; owner/approver or global operator/admin/member keys can answer. The repo-work `approve`/`revise` commands remain unchanged.
 
 `deepfactory inbox [--factory <id|name>] [--json]` is the one-call needs-attention view across the chosen or all accessible factories: open gates (gate id, stage, prompt summary, next command), open questions, `needs_you` Tasks, and failed/stalled Runs, sorted needs-you first. JSON is an array (`[]` when empty); each item carries `kind`, `id`, `status`, relevant IDs/title/prompt, and `nextCommand`. Auth/server errors fail the command; a missing optional feature (404/501) is reported as a stderr partial notice.
 
@@ -532,7 +532,7 @@ deepfactory remote add team https://factory.example.com
 deepfactory agent list --remote team
 ```
 
-If the server has auth on, `remote add` asks for your key. It isn't shown, and nothing is saved if the server doesn't accept it. On a new server of your own, [`admin-key`](#deepfactory-admin-key-dir) shows the first one.
+If the server has auth on, `remote add` asks for a **personal API key**. It isn't shown, and nothing is saved if the server doesn't accept it. Create one under **Settings → Account** in the Web UI after signing in (or bootstrap the first admin from the setup screen). The old `admin-key` command was removed; optionally configured static/factory-scoped keys still work for automation.
 
 | Command | What it does |
 | --- | --- |
@@ -611,7 +611,7 @@ Every `agent` subcommand works locally against `StateStore` **or** remotely agai
 | `--runner <name>` | Runner override |
 | `--detach` | Enqueue and return immediately without blocking |
 | `--server <url>` | Remote Control Plane URL |
-| `--token <key>` | Bearer API key for remote server |
+| `--token <key>` | Personal API key (`df_pat_...`) for remote server |
 | `--remote <name>` | Use a [remote](#remotes-deepfactory-remote) instead of `--server` and `--token` |
 
 ### `deepfactory agent list [dir]`
@@ -743,8 +743,4 @@ Start the Control Plane HTTP + SSE API, CronScheduler, RunWorkerPool, Multi-Agen
 | `--harness <name>` | Override default harness (`auto`, `mock`, `claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`) |
 | `--sandbox <kind>` | Override sandbox provider (`docker`, `local`, `azure-aca-sessions`, `computesdk`) |
 
-If other machines can reach a new server and no API keys are set, the first start [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it.
-
-### `deepfactory admin-key [dir]`
-
-Print the admin key the server made on its first start. Exits with code `1` if it hasn't made one, or if you set your own keys. It reads the database, so pass the same `--runtime` or `--db` as the server.
+Sign-in is on by default. A fresh database with zero accounts asks for the first instance admin in the Web UI (or via the Better Auth `/api/auth/sign-up/email` endpoint); after that, registration is invitation-only through `/invite/<token>` links. Create personal API keys under **Settings → Account** for CLI and CI use. Set `DEEPFACTORY_AUTH_ENABLED=false` only when something else protects the server. See [When No Keys Are Set](/docs/self-hosting/security-and-networking#when-no-keys-are-set).

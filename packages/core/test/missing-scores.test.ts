@@ -188,9 +188,8 @@ test("a task finishes without its score, says why everywhere, and can be scored 
     reason: "The model didn't answer: the provider reported error 500.",
     createdAt: expect.any(String),
   };
-  expect(outcome).toMatchObject({ task: { status: "completed" }, scores: [], missingScores: [missing] });
-
   const { runId } = outcome.missingScores[0]!;
+  expect(outcome).toMatchObject({ task: { status: "completed" }, scores: [], missingScores: [missing] });
   for (const path of [`/api/tasks/${id}`, `/api/v1/runs/${runId}`, `/api/v1/runs/${runId}/scores`]) {
     expect(await call(path)).toMatchObject({ scores: [], missingScores: [missing] });
   }

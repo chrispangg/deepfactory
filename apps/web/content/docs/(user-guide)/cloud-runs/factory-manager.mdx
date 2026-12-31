@@ -23,7 +23,7 @@ deepfactory library put docs/runbook.md --factory storefront --file ./runbook.md
 - `factory status` and `inbox` are one-call needs-attention views (task counts, open gates with prompts and next commands, open questions, failed/stalled runs).
 - `runs` is unified for Agent (`run-*`) and Blueprint (`task-*`) Run IDs; `deepfactory blueprint ...` wraps the Blueprint subset and `deepfactory task cancel|retry` remain deprecated aliases.
 - `library` manages the versioned Factory Library with text/binary file support, optimistic `--expected-version`/`--if-match`, `--if-not-exists`, revision history, and rollback (which appends a new revision).
-- Human gates stay separate: remote `gate list`/`gate respond` require an owner/approver or global operator/admin key (`manager` gets `403 GATE_APPROVAL_REQUIRES_HUMAN`) and never auto-approve. A factory-scoped `manager` key is the intended credential for coding agents driving Tasks, Runs, and the Library.
+- Human gates stay separate: remote `gate list`/`gate respond` require an owner/approver or global operator/admin/member key (`manager` gets `403 GATE_APPROVAL_REQUIRES_HUMAN`) and never auto-approve. A factory-scoped `manager` key is the intended credential for coding agents driving Tasks, Runs, and the Library.
 
 ### Coding Agent Workflow & Coordinator Skill
 
@@ -124,7 +124,7 @@ Every factory ships with a durable **Task Board** (`DF-1`, `DF-2`, …) and a ve
 
 ## Docked Multi-Gate Approvals
 
-The Factory Manager never bypasses human approvals (`answer_gate` is intentionally excluded from coordinator tools). External factory-scoped `manager` keys cannot answer gates either; use an `owner`/`approver` or global operator/admin key, or answer in the web app. Whenever one or more child Blueprint Runs in the factory pause on a human gate:
+The Factory Manager never bypasses human approvals (`answer_gate` is intentionally excluded from coordinator tools). External factory-scoped `manager` keys cannot answer gates either; use an `owner`/`approver` or global operator/admin/member key, or answer in the web app. Whenever one or more child Blueprint Runs in the factory pause on a human gate:
 
 - The **Factories** sidebar row highlights with a Signal Red (`#ff4b2b`) approval count badge.
 - A **docked multi-gate approval bar** appears above the factory message composer listing every open gate across all child Blueprints in the factory.

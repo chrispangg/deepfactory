@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { drizzle as drizzlePgProxy } from "drizzle-orm/pg-proxy";
+import * as pgAuthSchema from "./schema-pg.ts";
 import type {
   BenchmarkRunRecord,
   BenchmarkRunStatus,
+  AuthInvitationInput,
+  AuthInvitationRecord,
+  AuthStore,
+  AuthUserRecord,
+  PersonalApiKeyInput,
+  PersonalApiKeyRecord,
   BenchmarkTrialRecord,
   CoordinatorEventBatch,
   CoordinatorEventKind,
@@ -420,8 +428,222 @@ const ANSWERED_RUNS = `SELECT id FROM runs
  * Multi-replica PostgreSQL StateStore supporting self-hosted Postgres & Azure PostgreSQL Flexible Server.
  * Uses `FOR UPDATE SKIP LOCKED` for contention-free task/run leases and optional `NOTIFY` fan-out.
  */
+
+
+function mapPgAuthUserRow(row: Record<string, unknown>): AuthUserRecord {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    email: String(row.email),
+    emailVerified: Boolean(row.email_verified),
+    ...(row.image != null ? { image: String(row.image) } : {}),
+    role: row.role === "admin" || row.role === "viewer" || row.role === "operator" ? row.role : "member",
+    disabled: Boolean(row.disabled),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+  };
+}
+
+function mapPgInvitationRow(row: Record<string, unknown>): AuthInvitationRecord {
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    role: row.role === "admin" ? "admin" : "member",
+    tokenHash: String(row.token_hash),
+    ...(row.invited_by != null ? { invitedBy: String(row.invited_by) } : {}),
+    ...(row.expires_at != null ? { expiresAt: String(row.expires_at) } : {}),
+    ...(row.accepted_at != null ? { acceptedAt: String(row.accepted_at) } : {}),
+    ...(row.accepted_by != null ? { acceptedBy: String(row.accepted_by) } : {}),
+    ...(row.revoked_at != null ? { revokedAt: String(row.revoked_at) } : {}),
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapPgPersonalApiKeyRow(row: Record<string, unknown>): PersonalApiKeyRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    name: String(row.name),
+    keyHash: String(row.key_hash),
+    keyPrefix: String(row.key_prefix),
+    createdAt: String(row.created_at),
+    ...(row.last_used_at != null ? { lastUsedAt: String(row.last_used_at) } : {}),
+    ...(row.revoked_at != null ? { revokedAt: String(row.revoked_at) } : {}),
+    ...(row.expires_at != null ? { expiresAt: String(row.expires_at) } : {}),
+  };
+}
+
+function createPgAuthStore(pg: PgQueryExecutor): AuthStore {
+  let betterAuthDb: ReturnType<typeof drizzlePgProxy> | null = null;
+  return {
+    getBetterAuthDatabase() {
+      betterAuthDb ??= drizzlePgProxy(
+        async (sql, params) => {
+          const res = await pg.query(sql, params);
+          // drizzle's pg-proxy mapper reads rows positionally, so hand it value arrays in column order.
+          return { rows: res.rows.map((row) => Object.values(row as Record<string, unknown>)) };
+        },
+        { schema: pgAuthSchema },
+      );
+      return {
+        provider: "pg",
+        db: betterAuthDb,
+        schema: pgAuthSchema.betterAuthSchemaPg as unknown as Record<string, unknown>,
+      };
+    },
+    async countUsers() {
+      const res = await pg.query(`SELECT COUNT(*)::int AS count FROM auth_users`);
+      return Number(res.rows[0]?.count ?? 0);
+    },
+    async listUsers() {
+      const res = await pg.query(`SELECT * FROM auth_users ORDER BY created_at ASC, id ASC`);
+      return res.rows.map(mapPgAuthUserRow);
+    },
+    async getUser(id) {
+      const res = await pg.query(`SELECT * FROM auth_users WHERE id = $1`, [id]);
+      return res.rows[0] ? mapPgAuthUserRow(res.rows[0]!) : null;
+    },
+    async getUserByEmail(email) {
+      const res = await pg.query(`SELECT * FROM auth_users WHERE lower(email) = lower($1)`, [email]);
+      return res.rows[0] ? mapPgAuthUserRow(res.rows[0]!) : null;
+    },
+    async updateAuthUser(id, patch) {
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      let idx = 1;
+      if (patch.name !== undefined) {
+        sets.push(`name = $${idx++}`);
+        params.push(patch.name);
+      }
+      if (patch.email !== undefined) {
+        sets.push(`email = $${idx++}`);
+        params.push(patch.email.toLowerCase());
+      }
+      if (patch.role !== undefined) {
+        sets.push(`role = $${idx++}`);
+        params.push(patch.role);
+      }
+      if (patch.disabled !== undefined) {
+        sets.push(`disabled = $${idx++}`);
+        params.push(patch.disabled);
+      }
+      sets.push(`updated_at = $${idx++}`);
+      params.push(patch.updatedAt ?? new Date().toISOString());
+      params.push(id);
+      const res = await pg.query(
+        `UPDATE auth_users SET ${sets.join(", ")} WHERE id = $${idx} RETURNING *`,
+        params,
+      );
+      return res.rows[0] ? mapPgAuthUserRow(res.rows[0]!) : null;
+    },
+    async deleteAuthUser(id) {
+      const res = await pg.query(`DELETE FROM auth_users WHERE id = $1`, [id]);
+      return (res.rowCount ?? res.rows.length) > 0;
+    },
+    async createInvitation(input) {
+      const id = input.id ?? `inv_${randomUUID().replaceAll("-", "")}`;
+      const createdAt = input.createdAt ?? new Date().toISOString();
+      const res = await pg.query(
+        `INSERT INTO auth_invitations
+         (id, email, role, token_hash, invited_by, expires_at, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [
+          id,
+          input.email.toLowerCase(),
+          input.role,
+          input.tokenHash,
+          input.invitedBy ?? null,
+          input.expiresAt ?? null,
+          createdAt,
+        ],
+      );
+      return mapPgInvitationRow(res.rows[0]!);
+    },
+    async listInvitations() {
+      const res = await pg.query(`SELECT * FROM auth_invitations ORDER BY created_at DESC, id DESC`);
+      return res.rows.map(mapPgInvitationRow);
+    },
+    async getInvitation(id) {
+      const res = await pg.query(`SELECT * FROM auth_invitations WHERE id = $1`, [id]);
+      return res.rows[0] ? mapPgInvitationRow(res.rows[0]!) : null;
+    },
+    async getInvitationByTokenHash(tokenHash) {
+      const res = await pg.query(`SELECT * FROM auth_invitations WHERE token_hash = $1`, [tokenHash]);
+      return res.rows[0] ? mapPgInvitationRow(res.rows[0]!) : null;
+    },
+    async acceptInvitation(id, userId, acceptedAt) {
+      const res = await pg.query(
+        `UPDATE auth_invitations SET accepted_at = $1, accepted_by = $2
+         WHERE id = $3 AND accepted_at IS NULL AND revoked_at IS NULL`,
+        [acceptedAt, userId, id],
+      );
+      return (res.rowCount ?? res.rows.length) > 0;
+    },
+    async revokeInvitation(id, revokedAt) {
+      const res = await pg.query(
+        `UPDATE auth_invitations SET revoked_at = $1
+         WHERE id = $2 AND accepted_at IS NULL AND revoked_at IS NULL`,
+        [revokedAt, id],
+      );
+      return (res.rowCount ?? res.rows.length) > 0;
+    },
+    async updateInvitationToken(id, tokenHash, expiresAt) {
+      const res = await pg.query(
+        `UPDATE auth_invitations SET token_hash = $1, expires_at = $2
+         WHERE id = $3 AND accepted_at IS NULL AND revoked_at IS NULL RETURNING *`,
+        [tokenHash, expiresAt ?? null, id],
+      );
+      return res.rows[0] ? mapPgInvitationRow(res.rows[0]!) : null;
+    },
+    async createPersonalApiKey(input) {
+      const id = input.id ?? `pak_${randomUUID().replaceAll("-", "")}`;
+      const createdAt = input.createdAt ?? new Date().toISOString();
+      const res = await pg.query(
+        `INSERT INTO personal_api_keys (id, user_id, name, key_hash, key_prefix, created_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [
+          id,
+          input.userId,
+          input.name,
+          input.keyHash,
+          input.keyPrefix,
+          createdAt,
+          input.expiresAt ?? null,
+        ],
+      );
+      return mapPgPersonalApiKeyRow(res.rows[0]!);
+    },
+    async listPersonalApiKeys(userId) {
+      const res = await pg.query(
+        `SELECT * FROM personal_api_keys WHERE user_id = $1 ORDER BY created_at DESC, id DESC`,
+        [userId],
+      );
+      return res.rows.map(mapPgPersonalApiKeyRow);
+    },
+    async findPersonalApiKeyByHash(keyHash) {
+      const res = await pg.query(`SELECT * FROM personal_api_keys WHERE key_hash = $1`, [keyHash]);
+      return res.rows[0] ? mapPgPersonalApiKeyRow(res.rows[0]!) : null;
+    },
+    async touchPersonalApiKey(id, lastUsedAt) {
+      await pg.query(`UPDATE personal_api_keys SET last_used_at = $1 WHERE id = $2`, [
+        lastUsedAt,
+        id,
+      ]);
+    },
+    async revokePersonalApiKey(id, userId, revokedAt) {
+      const res = await pg.query(
+        `UPDATE personal_api_keys SET revoked_at = $1
+         WHERE id = $2 AND user_id = $3 AND revoked_at IS NULL`,
+        [revokedAt, id, userId],
+      );
+      return (res.rowCount ?? res.rows.length) > 0;
+    },
+  };
+}
+
 export class PgStateStore implements StateStore {
   readonly id = "drizzle-postgres";
+  readonly auth: AuthStore;
   private readonly notifyChannel?: string;
 
   constructor(
@@ -429,6 +651,7 @@ export class PgStateStore implements StateStore {
     options: PgStateStoreOptions = {},
   ) {
     this.notifyChannel = options.notifyChannel;
+    this.auth = createPgAuthStore(pg);
   }
 
   async saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void> {

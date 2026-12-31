@@ -27,6 +27,7 @@ import {
   type LiveStreamMessage,
   type PgNotifyTransport,
 } from "../src/index.ts";
+import { seedTestAccounts } from "./auth-helpers.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 const cleanups: Array<() => void> = [];
@@ -48,6 +49,12 @@ function createTestServer(opts?: {
 
   const stateStore = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => stateStore.close());
+  if (opts?.auth?.enabled !== false) {
+    seedTestAccounts(stateStore, [
+      { name: "vera", role: "viewer", key: "viewer-key-secret-1234" },
+      { name: "oliver", role: "member", key: "operator-key-secret-5678" },
+    ]);
+  }
   const artifactStore = new LocalFsArtifactStore(join(dir, "artifacts"));
   const secretProvider = new EnvSecretProvider({ env: opts?.secrets ?? {} });
   const eventBus = new ControlPlaneEventBus();
@@ -858,13 +865,7 @@ describe("Workspace Library REST API (/api/v1/workspaces/:id/documents)", () => 
   });
 
   test("enforces RBAC (viewer read-only 403 on mutations) and CSRF across tasks and Library routes", async () => {
-    const auth: ControlPlaneAuthConfig = {
-      enabled: true,
-      apiKeys: [
-        { key: "viewer-key-secret-1234", user: "vera", role: "viewer" },
-        { key: "operator-key-secret-5678", user: "oliver", role: "operator" },
-      ],
-    };
+    const auth: ControlPlaneAuthConfig = { enabled: true };
     const { handler } = createTestServer({ auth });
     const opAuth = "Bearer operator-key-secret-5678";
     const viewerAuth = "Bearer viewer-key-secret-1234";

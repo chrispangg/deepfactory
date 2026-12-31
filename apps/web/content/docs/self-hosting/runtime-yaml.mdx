@@ -300,7 +300,7 @@ Entries with an empty `webhookUrl` are automatically skipped.
 
 ### `auth`
 
-Enable built-in Control Plane authentication and RBAC:
+Configure Better Auth accounts (Google/GitHub OAuth + email/password), invitation-only onboarding and personal API keys:
 
 ```yaml title="runtime.yaml"
 auth:
@@ -308,9 +308,19 @@ auth:
   sessionSecret: ${DEEPFACTORY_SESSION_SECRET}
   sessionTtlSec: 604800 # 7 days (default)
   secureCookie: true    # auto-detects HTTPS when omitted
+  publicUrl: ${DEEPFACTORY_PUBLIC_URL:-https://foundry.example.com}
+  trustedOrigins:
+    - https://preview.example.com
+  google:
+    clientId: ${GOOGLE_CLIENT_ID:-}
+    clientSecret: ${GOOGLE_CLIENT_SECRET:-}
+  github:
+    clientId: ${GITHUB_CLIENT_ID:-}
+    clientSecret: ${GITHUB_CLIENT_SECRET:-}
+  # Optional static compatibility / factory-scoped keys. Hardcoded keys need env interpolation.
   apiKeys:
     - user: alice
-      role: admin       # global: "admin" | "operator" | "viewer"
+      role: admin       # global: "admin" | "member" | "operator" | "viewer"
       key: ${ALICE_API_KEY}
     - user: ci-bot
       role: operator
@@ -325,9 +335,7 @@ auth:
       factories: [ws-1234]
 ```
 
-Omit `factories` for a global key. A key with `factories` must name at least one factory ID and use a factory role (`owner`, `manager`, `approver`, or `viewer`); global roles (`admin`, `operator`) cannot be scoped and factory roles cannot omit `factories`. Invalid combinations stop the server with a clear error, without printing key values. Scoped keys only see and act on their factories; see the [permission matrix](/docs/self-hosting/security-and-networking#factory-scoped-keys-roles).
-
-Without `enabled` or any keys, DeepFactory [decides when it starts](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
+`enabled` defaults to `true`. A fresh database shows the first-admin setup screen; after that, users join through one-time `/invite/<token>` links from **Settings → Users**. Personal API keys are created per user under **Settings → Account**. The optional `apiKeys` list supports static global and factory-scoped compatibility keys: omit `factories` for a global key; a key with `factories` must name at least one factory ID and use a factory role (`owner`, `manager`, `approver`, or `viewer`). Global roles (`admin`, `member`, `operator`) cannot be scoped and factory roles cannot omit `factories`. Invalid combinations stop the server with a clear error without printing key values. See [When No Keys Are Set](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and the [permission matrix](/docs/self-hosting/security-and-networking#factory-scoped-keys-roles).
 
 ### `budgets`
 

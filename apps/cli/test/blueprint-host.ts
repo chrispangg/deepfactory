@@ -464,6 +464,9 @@ export async function createHost(options: HostOptions) {
     GITLAB_BASE_URL: forge.url,
     GITLAB_TOKEN: FORGE_TOKEN,
     DEEPFACTORY_MCP_SECRET: MCP_SECRET,
+    // These hosts exercise Blueprint/runtime behavior; auth has its own dedicated tests.
+    DEEPFACTORY_AUTH_ENABLED: "false",
+    SPECFOUNDRY_AUTH_ENABLED: "",
     // The scripted test agent isn't a foreman: decisions use the evaluator like before.
     DEEPFACTORY_BLUEPRINT_FOREMAN: "rules",
     ANTHROPIC_API_KEY: "",

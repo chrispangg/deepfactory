@@ -30,12 +30,16 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DEEPFACTORY_API_KEYS` | — | Comma-separated global API keys: `<key>` (defaults to `admin`) or `<user>:<role>:<key>` where role is `admin`, `operator`, or `viewer`. Also accepts an optional scoped role segment `<role>@<factoryId>[+<factoryId>...]` |
-| `DEEPFACTORY_FACTORY_KEYS` | — | Comma-separated factory-scoped keys in `<user>:<owner\|manager\|approver\|viewer>@<factoryId>[+<factoryId>...]:<key>` form, such as `agent:manager@ws-1234+ws-abcd:<key>`. Scoped keys are limited to the listed factory IDs; invalid role/scope combinations fail at startup. Keys are never logged |
-| `DEEPFACTORY_AUTH_ENABLED` | [Depends on the server](/docs/self-hosting/security-and-networking#when-no-keys-are-set) | Turns sign-in on (`true`) or off (`false`). When it's on without any keys, the server makes an admin key |
-| `DEEPFACTORY_SESSION_SECRET` | Derived from keys or random | HMAC secret for signing `sf_session` HttpOnly cookies |
+| `DEEPFACTORY_AUTH_ENABLED` | `true` | Turns sign-in on (`true`) or off (`false`). New databases use first-admin bootstrap; after that registration is invitation-only. Set `false` only when something else protects the server |
+| `DEEPFACTORY_SESSION_SECRET` | Random (stored in DB settings) | Shared secret for signing Better Auth sessions and static-key `sf_session` cookies. Set the same value across replicas |
+| `DEEPFACTORY_PUBLIC_URL` | Derived from request host | Public base URL for OAuth callbacks and trusted origins (also used by remote sandboxes) |
+| `DEEPFACTORY_TRUSTED_ORIGINS` | — | Comma-separated extra browser origins allowed to call `/api/auth/*` |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | Google (Gmail) OAuth client credentials. Enables **Continue with Google** when both are set |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | — | GitHub OAuth app credentials. Enables **Continue with GitHub** when both are set |
+| `DEEPFACTORY_API_KEYS` | — | Optional static global keys for CI/backward compatibility: `<key>` (defaults to `admin`) or `<user>:<admin\|operator\|viewer>:<key>`, comma-separated. Also accepts an optional scoped `<role>@<factoryId>[+<factoryId>...]` segment. Personal API keys (`df_pat_...`) are the recommended per-user method |
+| `DEEPFACTORY_FACTORY_KEYS` | — | Optional factory-scoped static keys in `<user>:<owner\|manager\|approver\|viewer>@<factoryId>[+<factoryId>...]:<key>` form, such as `agent:manager@ws-1234+ws-abcd:<key>`. Scoped keys are limited to the listed factory IDs; invalid role/scope combinations fail at startup. Keys are never logged |
 | `DEEPFACTORY_SERVER_URL` | — | Default `--server` URL for `deepfactory agent`, `task` and [the commands that send and follow work](/docs/reference/cli#sending-work-deepfactory-send). Wins over the default remote |
-| `DEEPFACTORY_API_TOKEN` | — | Default `--token` Bearer key for the same commands. Never printed; redacted from CLI errors/logs |
+| `DEEPFACTORY_API_TOKEN` | — | Default `--token` personal API key (`df_pat_...`) or static key for the same commands. Never printed; redacted from CLI errors/logs |
 | `DEEPFACTORY_EXIT_CODES` | `legacy` | CLI exit-code mode: `legacy` keeps existing `0/1/2/3/130/143` codes; `agent` maps typed failures to `1`-`9` (`1` bad input, `2` auth, `3` not found, `4` conflict, `5` timeout, `6` unavailable, `7` rate limited, `8` approval required, `9` work failed/cancelled). `--exit-codes` wins over this variable |
 | `DEEPFACTORY_IDEMPOTENCY_KEY` | — | Default `Idempotency-Key` value for mutating CLI requests (`--idempotency-key` wins). Create commands generate one if absent and include it in ambiguous-failure hints. The key is only printed when an ambiguous failure needs it for a safe retry |
 | `DEEPFACTORY_NO_SETUP_HINT` | — | Set to `1` to suppress the stderr hint that suggests `deepfactory setup` when a coding-agent environment marker is present but the coordinator skill is not installed. JSON output (`--format json`, `--json`, `--jq`) suppresses the hint automatically |

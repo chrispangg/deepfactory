@@ -13,7 +13,7 @@ The HTTP server is split into two modules in `packages/core/src/`:
 - **`platform-api.ts`** — Platform operational endpoints (`/api/v1/analytics/spend`, `/api/v1/runs/:id/files`, `/api/v1/factory/files`, `/api/v1/webhooks/deliveries`).
 
 Every route under `/api/*` and `/api/v1/*` placed after the auth middleware in `server.ts` automatically inherits:
-- API key / `sf_session` cookie authentication (`authenticateRequest`).
+- Better Auth session cookie or personal API key authentication (`accounts.resolvePrincipal` / `checkAuthenticatedRequest`).
 - RBAC enforcement (`viewer` read-only vs `operator`/`admin` mutations).
 - Cross-site `Sec-Fetch-Site` CSRF rejection on mutating methods.
 

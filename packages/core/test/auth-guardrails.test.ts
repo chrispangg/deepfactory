@@ -14,14 +14,13 @@ import {
   CloudAgentRunEngine,
   ControlPlaneEventBus,
   createControlPlaneHandler,
-  parseApiKeysEnv,
   parseRuntimeYaml,
   redactEvent,
   redactString,
   SecretRedactor,
-  SESSION_COOKIE_NAME,
   type ControlPlaneAuthConfig,
 } from "../src/index.ts";
+import { seedTestAccounts } from "./auth-helpers.ts";
 import { findSecretFiles } from "../src/git-patch.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
@@ -253,14 +252,7 @@ describe("Control Plane Authentication & RBAC", () => {
     }
   });
 
-  test("parses DEEPFACTORY_API_KEYS env var and runtime.yaml auth + budgets blocks", () => {
-    const parsed = parseApiKeysEnv("alice:admin:sk-alice-123, bob:viewer:sk-bob-456, sk-bare-789");
-    expect(parsed).toEqual([
-      { user: "alice", role: "admin", key: "sk-alice-123" },
-      { user: "bob", role: "viewer", key: "sk-bob-456" },
-      { user: "admin", role: "admin", key: "sk-bare-789" },
-    ]);
-
+  test("parses runtime.yaml auth + budgets blocks", () => {
     const profile = parseRuntimeYaml(
       `
 state:
@@ -273,26 +265,22 @@ sandbox:
   provider: local
 auth:
   enabled: "true"
-  apiKeys:
-    - key: \${ADMIN_KEY}
-      user: alice
-      role: admin
-    - key: \${OPTIONAL_KEY:-}
-      user: empty
-      role: viewer
+  sessionTtlSec: "3600"
+  secureCookie: "true"
+  publicUrl: "https://foundry.example.com/"
 budgets:
   maxRunCostUsd: "2.5"
   maxRunTokens: "50000"
   maxTaskTokens: "\${TASK_TOKENS}"
   maxTaskCostUsd: "\${TASK_COST:-}"
 `,
-      { env: { ADMIN_KEY: "sk-runtime-admin", TASK_TOKENS: "200000" } },
+      { env: { TASK_TOKENS: "200000" } },
     );
 
     expect(profile.auth?.enabled).toBe(true);
-    expect(profile.auth?.apiKeys).toEqual([
-      { key: "sk-runtime-admin", user: "alice", role: "admin" },
-    ]);
+    expect(profile.auth?.sessionTtlSec).toBe(3600);
+    expect(profile.auth?.secureCookie).toBe(true);
+    expect(profile.auth?.publicUrl).toBe("https://foundry.example.com");
     expect(profile.budgets).toEqual({
       maxRunCostUsd: 2.5,
       maxRunTokens: 50_000,
@@ -321,17 +309,13 @@ ${settings}
     expect(prices).toEqual({ "my-model": { input: 1, output: 2.5 } });
   });
 
-  test("enforces Bearer, X-API-Key, SSE ?token=, viewer vs operator RBAC, and exempt routes", async () => {
-    const ctx = buildTestServer({
-      auth: {
-        enabled: true,
-        apiKeys: [
-          { key: "sk-admin-key-1", user: "alice", role: "admin" },
-          { key: "sk-op-key-2", user: "bob", role: "operator" },
-          { key: "sk-view-key-3", user: "carol", role: "viewer" },
-        ],
-      },
-    });
+  test("enforces personal API keys, SSE ?token=, member/viewer RBAC, and exempt routes", async () => {
+    const ctx = buildTestServer({ auth: { enabled: true } });
+    seedTestAccounts(ctx.stateStore, [
+      { name: "alice", role: "admin", key: "sk-admin-key-1" },
+      { name: "bob", role: "member", key: "sk-op-key-2" },
+      { name: "carol", role: "viewer", key: "sk-view-key-3" },
+    ]);
 
     try {
       // Exempt: /api/health works without auth
@@ -416,7 +400,7 @@ ${settings}
         expect((await request("sk-op-key-2")).status).toBe(404);
       }
 
-      // RBAC: operator succeeds on mutations and auto-populates author from authenticated principal
+      // RBAC: member/operator succeeds on mutations and auto-populates author from authenticated principal
       const opCreate = await ctx.handler(
         new Request("http://localhost/api/v1/runs?sync=true", {
           method: "POST",
@@ -424,7 +408,7 @@ ${settings}
             "content-type": "application/json",
             authorization: "Bearer sk-op-key-2",
           },
-          body: JSON.stringify({ prompt: "Operator run", harness: "mock" }),
+          body: JSON.stringify({ prompt: "Member run", harness: "mock" }),
         }),
       );
       expect(opCreate.status).toBe(201);
@@ -439,16 +423,14 @@ ${settings}
         new Request(`http://localhost/api/v1/runs/${opRunData.run.id}/followups?sync=true`, {
           method: "POST",
           headers: {
-            "content-type": "application/json",
             authorization: "Bearer sk-admin-key-1",
+            "content-type": "application/json",
           },
           body: JSON.stringify({ content: "Admin follow-up" }),
         }),
       );
       expect(opFollowUp.status).toBe(200);
-      const followData = (await opFollowUp.json()) as {
-        message: { author?: string };
-      };
+      const followData = (await opFollowUp.json()) as { message: { author?: string } };
       expect(followData.message.author).toBe("alice");
 
       // Gate response auto-populates answeredBy from authenticated principal when omitted
@@ -484,75 +466,98 @@ ${settings}
     }
   });
 
-  test("login/logout signed sf_session cookie flow and /api/auth/me", async () => {
+  test("Better Auth first-admin bootstrap, session cookie, invitation-only signup, and old login removal", async () => {
     const ctx = buildTestServer({
-      auth: {
-        enabled: true,
-        apiKeys: [{ key: "sk-session-secret-key", user: "dana", role: "operator" }],
-        sessionSecret: "test-signing-secret-xyz",
-      },
+      auth: { enabled: true, sessionSecret: "test-signing-secret-xyz" },
     });
 
     try {
-      // Before login: /api/auth/me returns authEnabled: true, authenticated: false
+      const authPost = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+        ctx.handler(
+          new Request(`http://localhost${path}`, {
+            method: "POST",
+            headers: { "content-type": "application/json", ...headers },
+            body: JSON.stringify(body),
+          }),
+        );
+
+      // Before setup: /api/auth/me reports bootstrapRequired
       const meBefore = await ctx.handler(new Request("http://localhost/api/auth/me"));
       expect(meBefore.status).toBe(200);
-      expect(await meBefore.json()).toEqual({
+      const before = (await meBefore.json()) as Record<string, unknown>;
+      expect(before).toMatchObject({
         authenticated: false,
         user: null,
         role: null,
         authEnabled: true,
+        bootstrapRequired: true,
       });
 
-      // Invalid key rejected with 401
-      const badLogin = await ctx.handler(
-        new Request("http://localhost/api/auth/login", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ apiKey: "invalid-key" }),
-        }),
-      );
-      expect(badLogin.status).toBe(401);
+      // Old API-key login endpoint is gone.
+      const oldLogin = await authPost("/api/auth/login", { apiKey: "anything" });
+      expect(oldLogin.status).toBe(404);
 
-      // Valid login sets HttpOnly sf_session cookie
-      const goodLogin = await ctx.handler(
-        new Request("http://localhost/api/auth/login", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ apiKey: "sk-session-secret-key" }),
-        }),
-      );
-      expect(goodLogin.status).toBe(200);
-      const setCookie = goodLogin.headers.get("set-cookie");
-      expect(setCookie).toContain(`${SESSION_COOKIE_NAME}=`);
+      // First account becomes instance admin.
+      const signup = await authPost("/api/auth/sign-up/email", {
+        email: "dana@example.com",
+        password: "password123",
+        name: "Dana",
+      });
+      expect(signup.status).toBe(200);
+      const setCookie = signup.headers.get("set-cookie");
+      expect(setCookie).toContain("better-auth.session_token=");
       expect(setCookie).toContain("HttpOnly");
       expect(setCookie).toContain("SameSite=Lax");
-      expect(await goodLogin.json()).toEqual({
-        authenticated: true,
-        user: "dana",
-        role: "operator",
-        authEnabled: true,
-      });
-
       const cookieHeader = extractCookiePair(setCookie);
 
-      // Authenticated /api/auth/me and protected API calls succeed with cookie
-      const meAfter = await ctx.handler(
-        new Request("http://localhost/api/auth/me", {
-          headers: { cookie: cookieHeader },
+      // Open registration is now rejected.
+      const secondSignup = await authPost("/api/auth/sign-up/email", {
+        email: "stranger@example.com",
+        password: "password123",
+        name: "Stranger",
+      });
+      expect(secondSignup.status).toBe(403);
+
+      // Invite creates a member; invitee signs up with email/password.
+      const invite = await ctx.handler(
+        new Request("http://localhost/api/v1/invitations", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie: cookieHeader },
+          body: JSON.stringify({ email: "erin@example.com", role: "member" }),
         }),
       );
-      expect(await meAfter.json()).toEqual({
+      expect(invite.status).toBe(201);
+      const inviteBody = (await invite.json()) as { token: string; inviteUrl: string };
+      expect(inviteBody.inviteUrl).toContain("/invite/");
+
+      const inviteClaim = await ctx.handler(
+        new Request(`http://localhost/api/auth/invite?token=${encodeURIComponent(inviteBody.token)}`),
+      );
+      expect(inviteClaim.status).toBe(200);
+      expect(inviteClaim.headers.get("set-cookie")).toContain("df_invite=");
+
+      const invitedSignup = await authPost(
+        "/api/auth/sign-up/email",
+        { email: "erin@example.com", password: "password123", name: "Erin" },
+        { cookie: `df_invite=${encodeURIComponent(inviteBody.token)}` },
+      );
+      expect(invitedSignup.status).toBe(200);
+      const invitedUser = (await invitedSignup.json()) as { user: { role: string } };
+      expect(invitedUser.user.role).toBe("member");
+
+      // Signing in with the admin session works on /me and protected routes.
+      const meAfter = await ctx.handler(
+        new Request("http://localhost/api/auth/me", { headers: { cookie: cookieHeader } }),
+      );
+      expect(await meAfter.json()).toMatchObject({
         authenticated: true,
-        user: "dana",
-        role: "operator",
+        user: "dana@example.com",
+        role: "admin",
         authEnabled: true,
       });
 
       const runsRes = await ctx.handler(
-        new Request("http://localhost/api/v1/runs", {
-          headers: { cookie: cookieHeader },
-        }),
+        new Request("http://localhost/api/v1/runs", { headers: { cookie: cookieHeader } }),
       );
       expect(runsRes.status).toBe(200);
 
@@ -564,18 +569,12 @@ ${settings}
       );
       expect(tamperedRes.status).toBe(401);
 
-      // Logout clears sf_session cookie
-      const logoutRes = await ctx.handler(
-        new Request("http://localhost/api/auth/logout", {
-          method: "POST",
-          headers: { cookie: cookieHeader },
-        }),
-      );
-      expect(logoutRes.status).toBe(200);
-      const clearedCookie = logoutRes.headers.get("set-cookie");
-      expect(clearedCookie).toContain(`${SESSION_COOKIE_NAME}=;`);
-      expect(clearedCookie).toContain("Max-Age=0");
-      expect(await logoutRes.json()).toEqual({ ok: true, authenticated: false });
+      // Better Auth sign-out clears the session; the old logout endpoint is gone.
+      const signOut = await authPost("/api/auth/sign-out", {}, { cookie: cookieHeader });
+      expect(signOut.status).toBe(200);
+      expect(signOut.headers.get("set-cookie")).toContain("better-auth.session_token=;");
+      const oldLogout = await authPost("/api/auth/logout", {}, { cookie: cookieHeader });
+      expect(oldLogout.status).toBe(404);
     } finally {
       ctx.close();
     }

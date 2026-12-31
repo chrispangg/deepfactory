@@ -49,20 +49,22 @@ import {
   authorizeFactory,
   authorizeFactoryCapability,
   buildClearSessionCookieHeader,
+  buildSetCookieHeader,
   buildSetSessionCookieHeader,
+  checkAuthenticatedRequest,
   createSessionCookieValue,
   isFactoryInScope,
   isFactoryScopedPrincipal,
-  requireAdminRole,
-  resolveControlPlaneAuthConfig,
-  SecretRedactor,
   verifyApiKey,
+  requireAdminRole,
+  SecretRedactor,
   type AuthenticatedPrincipal,
   type AuthorizationDenied,
   type ControlPlaneAuthConfig,
   type FactoryCapability,
   type RunBudgetConfig,
 } from "./auth-guardrails.ts";
+import { createAccountsService, INVITE_COOKIE_NAME } from "./accounts.ts";
 import packageJson from "../package.json";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
@@ -767,8 +769,10 @@ export interface ControlPlaneDeps {
   enableCron?: boolean;
   /** Active pluggable provider summary exposed on /api/health. */
   runtimeInfo?: ControlPlaneRuntimeInfo;
-  /** Optional Control Plane authentication & RBAC config (falls back to DEEPFACTORY_API_KEYS). */
+  /** Optional Control Plane authentication & RBAC config. */
   auth?: ControlPlaneAuthConfig;
+  /** Public URL used for OAuth callback URLs and trusted origins. */
+  publicUrl?: string;
   /** Makes the app warn that anyone who can reach the server can use it. */
   signInNotSetUp?: boolean;
 }
@@ -887,6 +891,13 @@ function serveStaticFile(staticDir: string, pathname: string): Response | null {
   if (decodedPathname === "/") {
     const rootIndex = join(root, "index.html");
     return isExistingFile(rootIndex) ? buildFileResponse(rootIndex) : null;
+  }
+
+  // Copyable /invite/<token> links map to the static /invite page; the client reads the token.
+  if (/^\/invite\/[^/]+\/?$/.test(decodedPathname)) {
+    for (const candidate of [join(root, "invite.html"), join(root, "invite", "index.html")]) {
+      if (isExistingFile(candidate)) return buildFileResponse(candidate);
+    }
   }
 
   const trimmed = decodedPathname.replace(/^\/+|\/+$/g, "");
@@ -1648,7 +1659,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   let blueprintGraph = buildBlueprintGraph(currentFactory);
   const repoReader = new RepoFactoryReader();
   const repoFactoryEditor = new RepoFactoryEditor();
-  const authConfig = resolveControlPlaneAuthConfig(deps.auth);
+  const accounts = createAccountsService({
+    stateStore: deps.stateStore,
+    config: deps.auth,
+    ...(deps.publicUrl ? { baseUrl: deps.publicUrl } : {}),
+  });
+  const authConfig = accounts.config;
   const repoFactories = deps.repoFactories?.withSignIn(authConfig.enabled);
   const coordinatorEnabled = deps.enableCoordinator !== false;
   const apiFeatures: string[] = coordinatorEnabled
@@ -1690,9 +1706,6 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
       }
     }
-    authConfig.apiKeys.forEach((entry, idx) => {
-      if (entry.key) secrets[`__API_KEY_${idx}__`] = entry.key;
-    });
     if (authConfig.sessionSecret) secrets.__SESSION_SECRET__ = authConfig.sessionSecret;
     if (deps.mcpTokenSecret) secrets.__MCP_TOKEN_SECRET__ = deps.mcpTokenSecret;
 
@@ -2910,7 +2923,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       });
     }
 
-    // === Auth Endpoints (/api/auth/me, /api/auth/login, /api/auth/logout) ===
+    // === Auth Endpoints ===
     if (pathname === "/api/auth/me" && req.method === "GET") {
       if (!authConfig.enabled) {
         return jsonResponse({
@@ -2921,32 +2934,61 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           ...(deps.signInNotSetUp ? { signInNotSetUp: true } : {}),
         });
       }
-      const current = authenticateCredentials(req, authConfig);
-      if (!current) {
-        return jsonResponse({
-          authenticated: false,
-          user: null,
-          role: null,
-          authEnabled: true,
-        });
-      }
+      const current = await accounts.resolvePrincipal(req);
+      const bootstrapRequired = await accounts.bootstrapRequired();
       return jsonResponse({
-        authenticated: true,
-        user: current.user,
-        role: current.role,
+        authenticated: Boolean(current),
+        user: current?.email ?? null,
+        userId: current?.userId ?? null,
+        name: current?.name ?? null,
+        email: current?.email ?? null,
+        role: current?.role ?? null,
+        method: current?.method ?? null,
         authEnabled: true,
-        ...(current.factories ? { factories: current.factories } : {}),
+        ...(current?.factories ? { factories: current.factories } : {}),
+        bootstrapRequired,
+        providers: accounts.providers(),
+        ...(deps.signInNotSetUp ? { signInNotSetUp: true } : {}),
       });
     }
 
-    if (pathname === "/api/auth/login" && req.method === "POST") {
-      let body: { apiKey?: string; key?: string; token?: string };
-      try {
-        body = (await req.json()) as typeof body;
-      } catch {
-        return jsonResponse({ error: "Invalid JSON body." }, 400);
+    // Validates an invite link and remembers it in a short-lived cookie for the OAuth/email signup.
+    if (pathname === "/api/auth/invite" || pathname === "/api/auth/invite/claim") {
+      let token = url.searchParams.get("token") ?? "";
+      if (req.method === "POST") {
+        try {
+          const body = (await req.json()) as { token?: string };
+          token = body.token ?? token;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+      } else if (req.method !== "GET") {
+        return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
       }
+      const inspection = await accounts.inspectInvitation(token);
+      if (!inspection.valid) return jsonResponse(inspection, 404);
+      const secure =
+        authConfig.secureCookie ??
+        (url.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https");
+      return new Response(JSON.stringify(inspection), {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+          "set-cookie": buildSetCookieHeader(INVITE_COOKIE_NAME, token, {
+            maxAgeSec: 60 * 60,
+            secure,
+          }),
+        },
+      });
+    }
 
+    // Static API key login (factory-scoped or legacy keys from runtime.yaml / env). With no
+    // static keys configured this route stays absent (404), and Better Auth is the only sign-in.
+    if (pathname === "/api/auth/login" && req.method === "POST") {
+      if (authConfig.apiKeys.length === 0) {
+        return jsonResponse({ error: "Not found." }, 404);
+      }
       if (!authConfig.enabled) {
         return jsonResponse({
           authenticated: false,
@@ -2955,20 +2997,28 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           authEnabled: false,
         });
       }
-
-      const candidate = (body.apiKey ?? body.key ?? body.token ?? "").trim();
+      let body: { apiKey?: string; key?: string; token?: string } = {};
+      try {
+        body = (await req.json()) as typeof body;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body." }, 400);
+      }
+      const candidate = (body.apiKey ?? body["key"] ?? body.token ?? "").trim();
       const matched = verifyApiKey(candidate, authConfig);
       if (!matched) {
         return jsonResponse({ error: "Invalid API key." }, 401);
       }
-
+      const secret = authConfig.sessionSecret;
+      if (!secret) {
+        return jsonResponse({ error: "Session signing is not configured." }, 500);
+      }
       const cookieValue = createSessionCookieValue(
         {
           user: matched.user,
           role: matched.role,
           ...(matched.factories ? { factories: matched.factories } : {}),
         },
-        authConfig.sessionSecret,
+        secret,
         authConfig.sessionTtlSec,
       );
       const isHttps =
@@ -2977,7 +3027,6 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         maxAgeSec: authConfig.sessionTtlSec,
         secure: authConfig.secureCookie ?? isHttps,
       });
-
       return new Response(
         JSON.stringify({
           authenticated: true,
@@ -2998,6 +3047,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
 
     if (pathname === "/api/auth/logout" && req.method === "POST") {
+      if (authConfig.apiKeys.length === 0) {
+        return jsonResponse({ error: "Not found." }, 404);
+      }
       const isHttps =
         url.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
       const clearCookie = buildClearSessionCookieHeader({
@@ -3013,6 +3065,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       });
     }
 
+    // Better Auth routes (/api/auth/sign-in/*, /api/auth/sign-up/*, /api/auth/callback/*,
+    // /api/auth/get-session, /api/auth/sign-out, /api/auth/change-password, ...).
+    if (pathname.startsWith("/api/auth/")) {
+      return accounts.handleAuthRequest(req);
+    }
+
     // Static Fumadocs search index (public documentation asset under /api/search)
     if (pathname === "/api/search" && req.method === "GET" && deps.staticDir) {
       const staticSearchRes = serveStaticFile(deps.staticDir, pathname);
@@ -3023,17 +3081,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
     // === Control Plane Authentication & RBAC Middleware for /api/* & /api/v1/* ===
     let principal: AuthenticatedPrincipal | null = null;
-    if (pathname.startsWith("/api/")) {
-      const authResult = authenticateRequest(req, authConfig);
+    if (pathname.startsWith("/api/") && authConfig.enabled) {
+      principal = await accounts.resolvePrincipal(req);
+      const authResult = checkAuthenticatedRequest(req, true, principal);
       if (!authResult.ok) {
         return jsonResponse(
           { error: authResult.error, ...(authResult.code ? { code: authResult.code } : {}) },
           authResult.status,
         );
       }
-      principal = authResult.principal;
     }
-    /** With sign-in on, the name always comes from the key, so nobody can write as someone else. */
+    /** With sign-in on, the name always comes from the signed-in account, so nobody can write as someone else. */
     const getAuthor = (claimed: string | undefined) => principal?.user ?? (claimed?.trim() || undefined);
     const authFailure = (result: AuthorizationDenied) =>
       jsonResponse({ error: result.error, code: result.code }, result.status);
@@ -3051,6 +3109,206 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         403,
       );
     };
+
+    // === Account, personal API keys, sessions ===
+    if (pathname === "/api/v1/account" && req.method === "GET") {
+      if (!principal) return jsonResponse({ error: "Authentication required." }, 401);
+      const user = accounts ? await deps.stateStore.auth?.getUser(principal.userId) : null;
+      return jsonResponse({
+        user: user
+          ? {
+              id: user.id,
+              name: user.name,
+              email: user.email,
+              role: user.role,
+              disabled: user.disabled,
+              emailVerified: user.emailVerified,
+              createdAt: user.createdAt,
+              updatedAt: user.updatedAt,
+            }
+          : {
+              id: principal.userId,
+              name: principal.name,
+              email: principal.email,
+              role: principal.role === "admin" ? "admin" : "member",
+            },
+        providers: accounts.providers(),
+      });
+    }
+
+    if (pathname === "/api/v1/account/api-keys") {
+      if (!principal) return jsonResponse({ error: "Authentication required." }, 401);
+      if (req.method === "GET") {
+        return jsonResponse({ apiKeys: await accounts.listPersonalApiKeys(principal.userId) });
+      }
+      if (req.method === "POST") {
+        let body: { name?: string } = {};
+        try {
+          const text = await req.text();
+          if (text.trim()) body = JSON.parse(text) as { name?: string };
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        try {
+          const created = await accounts.createPersonalApiKey(principal.userId, body.name ?? "");
+          return jsonResponse({
+            apiKey: { ...created, lastUsedAt: undefined },
+            key: created.key,
+            token: created.key,
+            apiKeyRecord: {
+              id: created.id,
+              name: created.name,
+              keyPrefix: created.keyPrefix,
+              createdAt: created.createdAt,
+            },
+          }, 201);
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    const accountApiKeyMatch = pathname.match(/^\/api\/v1\/account\/api-keys\/([^/]+)(?:\/revoke)?$/);
+    if (accountApiKeyMatch && (req.method === "DELETE" || req.method === "POST")) {
+      if (!principal) return jsonResponse({ error: "Authentication required." }, 401);
+      const id = decodeURIComponent(accountApiKeyMatch[1]!);
+      const revoked = await accounts.revokePersonalApiKey(principal.userId, id);
+      if (!revoked) return jsonResponse({ error: "API key not found." }, 404);
+      return jsonResponse({ ok: true });
+    }
+
+    if (pathname === "/api/v1/account/sessions" && req.method === "GET") {
+      if (!principal) return jsonResponse({ error: "Authentication required." }, 401);
+      return jsonResponse({ sessions: await accounts.listSessions(req) });
+    }
+    const accountSessionMatch = pathname.match(/^\/api\/v1\/account\/sessions\/([^/]+)(?:\/revoke)?$/);
+    if (accountSessionMatch && (req.method === "DELETE" || req.method === "POST")) {
+      if (!principal) return jsonResponse({ error: "Authentication required." }, 401);
+      const id = decodeURIComponent(accountSessionMatch[1]!);
+      const revoked = await accounts.revokeSession(req, id);
+      if (!revoked) return jsonResponse({ error: "Session not found." }, 404);
+      return jsonResponse({ ok: true });
+    }
+
+    // === Instance admin: users and invitations ===
+    if (pathname === "/api/v1/users") {
+      const adminCheck = requireAdminRole(authConfig.enabled, principal);
+      if (!adminCheck.ok) return jsonResponse({ error: adminCheck.error }, adminCheck.status);
+      if (req.method === "GET") {
+        return jsonResponse({ users: await accounts.listUsers() });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+    const userIdMatch = pathname.match(/^\/api\/v1\/users\/([^/]+)$/);
+    if (userIdMatch) {
+      const adminCheck = requireAdminRole(authConfig.enabled, principal);
+      if (!adminCheck.ok) return jsonResponse({ error: adminCheck.error }, adminCheck.status);
+      const id = decodeURIComponent(userIdMatch[1]!);
+      if (req.method === "PATCH" || req.method === "PUT") {
+        let body: { role?: string; disabled?: boolean; name?: string } = {};
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        const patch: { role?: "admin" | "member"; disabled?: boolean; name?: string } = {};
+        if (body.role !== undefined) {
+          if (body.role !== "admin" && body.role !== "member") {
+            return jsonResponse({ error: "Role must be 'admin' or 'member'." }, 400);
+          }
+          patch.role = body.role;
+        }
+        if (body.disabled !== undefined) patch.disabled = Boolean(body.disabled);
+        if (typeof body.name === "string" && body.name.trim()) patch.name = body.name.trim();
+        try {
+          const user = await accounts.updateUser(id, patch, principal?.userId);
+          return jsonResponse({ user });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          return jsonResponse({ error: msg }, msg === "User not found." ? 404 : 400);
+        }
+      }
+      if (req.method === "DELETE") {
+        try {
+          await accounts.deleteUser(id, principal?.userId);
+          return jsonResponse({ ok: true });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          return jsonResponse({ error: msg }, msg === "User not found." ? 404 : 400);
+        }
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    if (pathname === "/api/v1/invitations") {
+      const adminCheck = requireAdminRole(authConfig.enabled, principal);
+      if (!adminCheck.ok) return jsonResponse({ error: adminCheck.error }, adminCheck.status);
+      if (req.method === "GET") {
+        return jsonResponse({ invitations: await accounts.listInvitations() });
+      }
+      if (req.method === "POST") {
+        let body: { email?: string; role?: string; expiresInHours?: number } = {};
+        try {
+          const text = await req.text();
+          if (text.trim()) body = JSON.parse(text) as typeof body;
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        if (!body.email || typeof body.email !== "string") {
+          return jsonResponse({ error: "Field 'email' is required." }, 400);
+        }
+        if (body.role !== undefined && body.role !== "admin" && body.role !== "member") {
+          return jsonResponse({ error: "Role must be 'admin' or 'member'." }, 400);
+        }
+        try {
+          const created = await accounts.createInvitation(
+            {
+              email: body.email,
+              ...(body.role === "admin" || body.role === "member" ? { role: body.role } : {}),
+              ...(typeof body.expiresInHours === "number" ? { expiresInHours: body.expiresInHours } : {}),
+            },
+            principal?.userId,
+          );
+          return jsonResponse({
+            invitation: created,
+            token: created.token,
+            inviteUrl: created.inviteUrl,
+          }, 201);
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+    const invitationIdMatch = pathname.match(/^\/api\/v1\/invitations\/([^/]+)(?:\/(regenerate))?$/);
+    if (invitationIdMatch) {
+      const adminCheck = requireAdminRole(authConfig.enabled, principal);
+      if (!adminCheck.ok) return jsonResponse({ error: adminCheck.error }, adminCheck.status);
+      const id = decodeURIComponent(invitationIdMatch[1]!);
+      if (invitationIdMatch[2] === "regenerate") {
+        if (req.method !== "POST") return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+        let expiresInHours: number | undefined;
+        try {
+          const text = await req.text();
+          if (text.trim()) {
+            const body = JSON.parse(text) as { expiresInHours?: number };
+            if (typeof body.expiresInHours === "number") expiresInHours = body.expiresInHours;
+          }
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body." }, 400);
+        }
+        const created = await accounts.regenerateInvitation(id, expiresInHours);
+        if (!created) return jsonResponse({ error: "Pending invitation not found." }, 404);
+        return jsonResponse({ invitation: created, token: created.token, inviteUrl: created.inviteUrl });
+      }
+      if (req.method === "DELETE") {
+        const revoked = await accounts.revokeInvitation(id);
+        if (!revoked) return jsonResponse({ error: "Pending invitation not found." }, 404);
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
 
     const repoParam = url.searchParams.get("repo")?.trim();
     if (pathname === "/api/version" && req.method === "GET") {

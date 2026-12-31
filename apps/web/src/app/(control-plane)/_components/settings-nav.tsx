@@ -10,6 +10,7 @@ import {
   type LucideIcon,
   Server,
   User,
+  Users,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -29,6 +30,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
   {
     title: "Admin",
     items: [
+      { href: ADMIN_ROUTES.users, label: "Users", icon: Users, adminOnly: true },
       { href: ADMIN_ROUTES.factory, label: "Server factory", icon: Server },
       { href: ADMIN_ROUTES.providers, label: "Providers", icon: KeySquare, adminOnly: true },
       { href: ADMIN_ROUTES.secrets, label: "Repo secrets", icon: KeyRound, adminOnly: true },

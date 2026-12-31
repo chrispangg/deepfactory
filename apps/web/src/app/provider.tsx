@@ -406,6 +406,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         user: null,
         role: null,
         authEnabled: true,
+        bootstrapRequired: false,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

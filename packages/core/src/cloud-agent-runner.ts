@@ -372,8 +372,15 @@ const SESSION_NOT_RESTORED_MESSAGE =
 const LOST_WORK_NOTE =
   " The changes from this turn couldn't be saved, so the next reply starts without them.";
 
-/** Events that show the agent got to work, unlike the ones a CLI can send before it gives up. */
+/** Events that show real agent work, unlike usage emitted for a failed model call. */
 const AGENT_ACTIVITY: ReadonlySet<NormalizedEvent["kind"]> = new Set([
+  "assistant_text",
+  "tool_use",
+  "tool_result",
+]);
+
+/** Events that release held output; usage starts event flow so budgets apply promptly. */
+const AGENT_OUTPUT_START: ReadonlySet<NormalizedEvent["kind"]> = new Set([
   "assistant_text",
   "tool_use",
   "tool_result",
@@ -2644,6 +2651,8 @@ export class CloudAgentRunEngine {
     let activeTurn: { message: RunMessageRecord; saved: boolean } | undefined;
     let modelAccess: ModelAccess = { authEnv: {} };
     let preAgentAttempts = 0;
+    /** Whether the current turn produced real agent work, for pre-agent failure classification. */
+    let sawAgentActivity = false;
     const maxPreAgentAttempts = this.preAgentRetry.maxAttempts;
     let lastPreAgentFailure:
       | { classification: PreAgentErrorClassification; diagnostics: Record<string, unknown> }
@@ -2921,7 +2930,9 @@ export class CloudAgentRunEngine {
 
       preAgentLoop: for (let attempt = 1; attempt <= maxPreAgentAttempts; attempt += 1) {
         preAgentAttempts = attempt;
+        sawAgentActivity = false;
         let retryFreshSandbox = false;
+        let sessionIdBeforeTurn: string | undefined;
         let hasSavedSession = false;
         let mcpUrl = baseMcpUrl;
         preAgentSetupFailed = false;
@@ -3246,6 +3257,7 @@ export class CloudAgentRunEngine {
         let isFirstTurn = true;
 
         // Phase B: Execute all queued turns inside this live sandbox
+        try {
         while (true) {
         if (reachedLimit) {
           failAtLimit(reachedLimit);
@@ -3317,7 +3329,7 @@ export class CloudAgentRunEngine {
         const expectsSession = !isFirstTurn || hasSavedSession;
         isFirstTurn = false;
 
-        const sessionIdBeforeTurn = sessionId;
+        sessionIdBeforeTurn = sessionId;
         const cmdSpec = harness.buildCommand({
           prompt:
             nextMsg.startedAt && nextMsg.id === initialRun.restartedMessageId
@@ -3372,7 +3384,7 @@ export class CloudAgentRunEngine {
         // resumed, the turn starts over and they'd only confuse people.
         const heldEvents: NormalizedEvent[] = [];
         let agentStarted = !sessionId;
-        let sawAgentActivity = false;
+        sawAgentActivity = false;
         let earlyOutput = "";
         const flushHeldEvents = async (): Promise<boolean> => {
           for (const event of heldEvents.splice(0)) {
@@ -3383,7 +3395,7 @@ export class CloudAgentRunEngine {
         const receiveEvent = async (event: NormalizedEvent): Promise<boolean> => {
           if (AGENT_ACTIVITY.has(event.kind)) sawAgentActivity = true;
           heldEvents.push(event);
-          agentStarted ||= AGENT_ACTIVITY.has(event.kind);
+          agentStarted ||= AGENT_OUTPUT_START.has(event.kind);
           return agentStarted ? flushHeldEvents() : true;
         };
 
@@ -3572,6 +3584,46 @@ export class CloudAgentRunEngine {
           break;
         }
         }
+        } catch (error) {
+          if (takenOver || runAbort.signal.aborted || reachedLimit) throw error;
+          const classification = classifyPreAgentError(error, {
+            harness: registeredHarness,
+            sawAgentActivity,
+          });
+          if (
+            !activeTurn ||
+            !classification.retryable ||
+            classification.code !== "AGENT_MODEL_CONNECTION"
+          ) {
+            throw error;
+          }
+          const diagnostics = buildPreAgentDiagnostics({
+            attempt,
+            maxAttempts: maxPreAgentAttempts,
+            classification,
+            handle,
+            harnessType: registeredHarness.type,
+            extra: { phase: "model_connect", messageId: activeTurn.message.id },
+          });
+          lastPreAgentFailure = { classification, diagnostics };
+          if (attempt >= maxPreAgentAttempts) throw error;
+          preAgentFailureHistory.push({
+            attempt,
+            code: classification.code,
+            classification: classification.classification,
+            retryable: classification.retryable,
+            reason: classification.reason,
+            phase: "model_connect",
+          });
+          await emitPreAgentRetry(classification, diagnostics, {
+            nextAttempt: attempt + 1,
+            modelConnection: true,
+          });
+          sessionId = sessionIdBeforeTurn;
+          await this.stateStore.updateRunMessage(activeTurn.message.id, { status: "queued" });
+          activeTurn = undefined;
+          retryFreshSandbox = true;
+        }
 
         if (retryFreshSandbox) {
           await cleanupPreAgentAttempt();
@@ -3665,12 +3717,20 @@ export class CloudAgentRunEngine {
         finalStatus = "failed";
         const classification = lastPreAgentFailure?.classification ?? classifyPreAgentError(err, {
           harness: registeredHarness,
+          sawAgentActivity,
         });
+        const thrown = typeof err === "object" && err !== null ? (err as { code?: unknown; name?: unknown }) : undefined;
+        const harnessReportedFailure =
+          thrown?.code === "HARNESS_REPORTED_FAILURE" ||
+          thrown?.name === "HarnessReportedFailure" ||
+          (err instanceof Error && /^Agent '[^']+' failed:/i.test(err.message));
         errorCode = preAgentSetupFailed && lastPreAgentFailure
           ? preAgentRunErrorCode(err, classification)
           : err instanceof HarnessStagingError
             ? err.code
-            : "RUN_EXECUTION_ERROR";
+            : harnessReportedFailure
+              ? "HARNESS_REPORTED_FAILURE"
+              : "RUN_EXECUTION_ERROR";
         errorMessage = redactor.redactString(
           sanitizeDiagnosticText(err instanceof Error ? err.message : String(err)),
         );
@@ -3681,7 +3741,10 @@ export class CloudAgentRunEngine {
             : buildPreAgentDiagnostics({
                 attempt: preAgentAttempts || 1,
                 maxAttempts: maxPreAgentAttempts,
-                classification: { ...classification, retryable: false },
+                classification:
+                  classification.retryable && classification.code === "AGENT_MODEL_CONNECTION"
+                    ? classification
+                    : { ...classification, retryable: false },
                 handle,
                 harnessType: harness.type,
                 extra: { phase: "execution", errorCode },
@@ -3732,22 +3795,34 @@ export class CloudAgentRunEngine {
     const finishedAt = new Date().toISOString();
     if (finalStatus === "failed") {
       if (!failureDiagnostics) {
-        const baseClassification: PreAgentErrorClassification = lastPreAgentFailure?.classification ?? {
-          retryable: false,
-          classification: "fatal",
-          code: errorCode ?? "RUN_EXECUTION_ERROR",
-          reason: sanitizeDiagnosticText(safeErrorMessage ?? errorCode ?? "The run failed."),
-          ...(handle?.metadata ? { metadata: handle.metadata } : {}),
-          ...(handle?.sandboxId ? { sandboxId: handle.sandboxId } : {}),
-        };
-        failureDiagnostics = buildPreAgentDiagnostics({
-          attempt: preAgentAttempts || 1,
-          maxAttempts: maxPreAgentAttempts,
-          classification: baseClassification,
-          handle,
-          harnessType: harness.type,
-          extra: { phase: "execution", errorCode },
-        });
+        if (lastPreAgentFailure) {
+          failureDiagnostics = redactor.redactUnknown({ ...lastPreAgentFailure.diagnostics }) as Record<string, unknown>;
+        } else {
+          const baseClassification: PreAgentErrorClassification =
+            errorCode === "HARNESS_REPORTED_FAILURE" &&
+            !sawAgentActivity &&
+            isTransientPiConnectionError(errorMessage)
+              ? classifyPreAgentError(
+                  { code: errorCode, message: errorMessage ?? errorCode },
+                  { harness: registeredHarness, sawAgentActivity },
+                )
+              : {
+                  retryable: false,
+                  classification: "fatal",
+                  code: errorCode ?? "RUN_EXECUTION_ERROR",
+                  reason: sanitizeDiagnosticText(safeErrorMessage ?? errorCode ?? "The run failed."),
+                  ...(handle?.metadata ? { metadata: handle.metadata } : {}),
+                  ...(handle?.sandboxId ? { sandboxId: handle.sandboxId } : {}),
+                };
+          failureDiagnostics = buildPreAgentDiagnostics({
+            attempt: preAgentAttempts || 1,
+            maxAttempts: maxPreAgentAttempts,
+            classification: baseClassification,
+            handle,
+            harnessType: harness.type,
+            extra: { phase: "execution", errorCode },
+          });
+        }
       }
       failureDiagnostics = redactor.redactUnknown({
         ...failureDiagnostics,

@@ -76,7 +76,7 @@ The Control Plane exposes two Server-Sent Events endpoints:
 - **`GET /api/v1/runs/:id/stream`** — Per-Run stream resolving either Agent Run (`run-*`) or Blueprint Run (`task-*`) IDs. It replays persisted events (honoring `?afterSeq=` or the `Last-Event-ID` header so reconnecting clients never miss tokens or tool calls) and pushes live `event` (including inline `subagent_started` / `subagent_event` / `subagent_completed` events), `run_updated`, and `message_updated` frames.
 - **`GET /api/events/stream`** — Global Control Plane event stream (optional `?blueprintRunId=`/`?factoryId=`/`?runId=` filters; legacy `?taskId=`/`?workspaceId=` aliases, and `?schema=2` for canonical event names) powering live status badges across the home page, `/chat`, and Admin reports. In `schema=2`, board Tasks emit `task_updated`, Blueprint Runs emit `blueprint_run_created`/`blueprint_run_updated`, and legacy `schema=1` maps those Blueprint events to `task_updated` and board Task events to `project_task_updated`.
 
-When Control Plane authentication is enabled, browser `EventSource` clients can authenticate via the signed `sf_session` cookie or `?token=<api-key>` on SSE stream routes.
+When Control Plane authentication is enabled, browser `EventSource` clients authenticate via the Better Auth session cookie (or `?token=<personal-api-key>` on SSE stream routes).
 
 ### In the Terminal
 

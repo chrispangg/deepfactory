@@ -1113,6 +1113,107 @@ export interface BlueprintRunRetry {
   push?: { runId: string; gitOutcome: RunGitOutcome; requeue: boolean };
 }
 
+
+/** A user account stored by the Better Auth adapter. */
+export interface AuthUserRecord {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  image?: string;
+  role: "admin" | "member" | "operator" | "viewer";
+  disabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthInvitationRecord {
+  id: string;
+  email: string;
+  role: "admin" | "member";
+  tokenHash: string;
+  invitedBy?: string;
+  expiresAt?: string;
+  acceptedAt?: string;
+  acceptedBy?: string;
+  revokedAt?: string;
+  createdAt: string;
+}
+
+export interface PersonalApiKeyRecord {
+  id: string;
+  userId: string;
+  name: string;
+  keyHash: string;
+  keyPrefix: string;
+  createdAt: string;
+  lastUsedAt?: string;
+  revokedAt?: string;
+  expiresAt?: string;
+}
+
+/** The Drizzle database handle Better Auth's drizzle adapter needs. */
+export interface BetterAuthDatabaseHandle {
+  provider: "sqlite" | "pg";
+  db: unknown;
+  schema: Record<string, unknown>;
+}
+
+export interface AuthInvitationInput {
+  id?: string;
+  email: string;
+  role: "admin" | "member";
+  tokenHash: string;
+  invitedBy?: string;
+  expiresAt?: string;
+  createdAt?: string;
+}
+
+export interface PersonalApiKeyInput {
+  id?: string;
+  userId: string;
+  name: string;
+  keyHash: string;
+  keyPrefix: string;
+  createdAt?: string;
+  expiresAt?: string;
+}
+
+/**
+ * Account, invitation and personal API key storage. Implemented by both SQLite and PostgreSQL
+ * StateStores so authentication behaves the same on every deployment.
+ */
+export interface AuthStore {
+  getBetterAuthDatabase(): BetterAuthDatabaseHandle;
+  countUsers(): Promise<number>;
+  listUsers(): Promise<AuthUserRecord[]>;
+  getUser(id: string): Promise<AuthUserRecord | null>;
+  getUserByEmail(email: string): Promise<AuthUserRecord | null>;
+  updateAuthUser(
+    id: string,
+    patch: Partial<Pick<AuthUserRecord, "name" | "email" | "role" | "disabled" | "updatedAt">>,
+  ): Promise<AuthUserRecord | null>;
+  deleteAuthUser(id: string): Promise<boolean>;
+
+  createInvitation(input: AuthInvitationInput): Promise<AuthInvitationRecord>;
+  listInvitations(): Promise<AuthInvitationRecord[]>;
+  getInvitation(id: string): Promise<AuthInvitationRecord | null>;
+  getInvitationByTokenHash(tokenHash: string): Promise<AuthInvitationRecord | null>;
+  acceptInvitation(id: string, userId: string, acceptedAt: string): Promise<boolean>;
+  revokeInvitation(id: string, revokedAt: string): Promise<boolean>;
+  updateInvitationToken(
+    id: string,
+    tokenHash: string,
+    expiresAt: string | undefined,
+  ): Promise<AuthInvitationRecord | null>;
+
+  createPersonalApiKey(input: PersonalApiKeyInput): Promise<PersonalApiKeyRecord>;
+  listPersonalApiKeys(userId: string): Promise<PersonalApiKeyRecord[]>;
+  findPersonalApiKeyByHash(keyHash: string): Promise<PersonalApiKeyRecord | null>;
+  touchPersonalApiKey(id: string, lastUsedAt: string): Promise<void>;
+  revokePersonalApiKey(id: string, userId: string, revokedAt: string): Promise<boolean>;
+}
+
 export interface StateStore {
   readonly id: string;
   /** Changes nothing if there is a snapshot with this id. */
@@ -1447,6 +1548,8 @@ export interface StateStore {
     document: LibraryDocumentRecord;
     revision: LibraryDocumentRevisionRecord;
   } | null>;
+  /** Accounts, invitations and personal API keys (present on SQLite and PostgreSQL stores). */
+  auth?: AuthStore;
 }
 
 // ---------------------------------------------------------------------------

@@ -19,6 +19,7 @@ import {
   RepoSecretStore,
   type RunTaskOutcome,
 } from "../src/index.ts";
+import { seedTestAccounts } from "./auth-helpers.ts";
 import { BASE, commit, createForge, createRepo, FACTORY, git, LEAD, root, type Files } from "./repo-host.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
@@ -64,6 +65,7 @@ function createServer({
 
   const store = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => store.close());
+  seedTestAccounts(store, [{ name: "omar", role: "member", key: SIGN_IN_KEY }]);
   const forges = { github: createForge() };
   const secrets = new RepoSecretStore(join(dir, "repo-secrets"));
   const createRepoFactories = (reason?: string, size?: { vcpus: number }) =>
@@ -102,8 +104,7 @@ function createServer({
     orchestrator,
     runEngine: engine,
     repoFactories,
-    // Passed in like a key the server made itself, which no setting names.
-    auth: { enabled: isSignInOn, apiKeys: [{ user: "omar", role: "operator", key: SIGN_IN_KEY }] },
+    auth: { enabled: isSignInOn },
     runtimeInfo: { state: "", artifacts: "", secrets: "", sandbox: "", harnesses: [] },
   });
   const send = async (path: string, body?: unknown) => {

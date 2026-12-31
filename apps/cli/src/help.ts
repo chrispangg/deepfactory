@@ -60,7 +60,6 @@ export function printGlobalHelp(io: CliIo): void {
       `  ${COMMAND} trigger  <automation> [dir] [--payload]    Dispatch an automation`,
       `  ${COMMAND} runners  build [dir] [--registry] [--push] [--dry-run]  Build derived runner images`,
       `  ${COMMAND} serve    [dir] [--port 4310] [--host ...]  Start the Control Plane server`,
-      `  ${COMMAND} admin-key [dir]                            Show the generated admin key`,
       `  ${COMMAND} doctor   [dir] [--runtime <runtime.yaml>]  Check local prerequisites`,
       `  ${COMMAND} --version                                   Print the version`,
       `  ${COMMAND} --licenses                                  Print bundled licenses`,
@@ -329,7 +328,6 @@ export const COMMAND_HELP: Record<string, CommandHelp> = {
   trigger: { title: "deepfactory trigger", usage: ["deepfactory trigger <automation> [dir] [--payload '<json>'] [--json]"], description: "Dispatch a named automation." },
   runners: { title: "deepfactory runners", usage: ["deepfactory runners build [dir] [--registry <host>] [--push] [--dry-run] [--json]"], description: "Build derived runner images." },
   serve: { title: "deepfactory serve", usage: ["deepfactory serve [dir] [--host <addr>] [--port <num>] [--web-dir <dir>] [--runtime <path>] [--harness <h>] [--sandbox <k>]"], description: "Start the Control Plane HTTP + SSE server." },
-  "admin-key": { title: "deepfactory admin-key", usage: ["deepfactory admin-key [dir] [--runtime <path>] [--db <path>]"], description: "Print the admin key generated on first server start." },
   agent: {
     title: "deepfactory agent",
     usage: [

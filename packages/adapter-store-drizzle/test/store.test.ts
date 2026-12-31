@@ -1277,8 +1277,8 @@ describe.each(DATABASES)("Factory vocabulary schema upgrade (%s)", (database) =>
 
     await migratePgStateStore(executor);
     await migratePgStateStore(executor);
-    // Replay 0021 and 0022 directly to prove the SQL itself is idempotent even without the fast-path skip.
-    for (const file of ["0021_factory_vocabulary_pg.sql", "0022_unify_task_linked_runs_pg.sql", "0023_idempotency_keys_pg.sql"]) {
+    // Replay all post-0020 migrations directly to prove the SQL itself is idempotent even without the fast-path skip.
+    for (const file of ["0021_better_auth_pg.sql", "0022_factory_vocabulary_pg.sql", "0023_unify_task_linked_runs_pg.sql", "0024_idempotency_keys_pg.sql"]) {
       const migration = readFileSync(join(drizzleDir, file), "utf8");
       for (const stmt of splitSqlStatements(migration)) {
         await executor.query(stmt);

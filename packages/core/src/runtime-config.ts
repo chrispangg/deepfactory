@@ -432,6 +432,36 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
       }
       profile.auth.apiKeys = normalized;
     }
+    const authRaw = profile.auth as Record<string, unknown>;
+    if (typeof authRaw.publicUrl === "string") {
+      const trimmed = authRaw.publicUrl.trim().replace(/\/+$/, "");
+      if (trimmed) profile.auth.publicUrl = trimmed;
+      else delete profile.auth.publicUrl;
+    }
+    if (typeof authRaw.sessionSecret === "string") {
+      profile.auth.sessionSecret = authRaw.sessionSecret.trim();
+      if (!profile.auth.sessionSecret) delete profile.auth.sessionSecret;
+    }
+    if (typeof authRaw.trustedOrigins === "string") {
+      profile.auth.trustedOrigins = authRaw.trustedOrigins
+        .split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean);
+    } else if (Array.isArray(authRaw.trustedOrigins)) {
+      profile.auth.trustedOrigins = authRaw.trustedOrigins.map((origin) => String(origin).trim()).filter(Boolean);
+    }
+    for (const provider of ["google", "github"] as const) {
+      const rawProvider = authRaw[provider];
+      if (rawProvider && typeof rawProvider === "object") {
+        const record = rawProvider as Record<string, unknown>;
+        const clientId = typeof record.clientId === "string" ? record.clientId.trim() : "";
+        const clientSecret = typeof record.clientSecret === "string" ? record.clientSecret.trim() : "";
+        profile.auth[provider] = {
+          ...(clientId ? { clientId } : {}),
+          ...(clientSecret ? { clientSecret } : {}),
+        };
+      }
+    }
   }
 
   if (profile.budgets && typeof profile.budgets === "object") {

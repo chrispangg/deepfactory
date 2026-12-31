@@ -388,9 +388,9 @@ auth:
 
     const scopedCookie = createSessionCookieValue(
       { user: "agent", role: "manager", factories: ["ws-a", "ws-b"] },
-      resolved.sessionSecret,
+      resolved.sessionSecret!,
     );
-    const decodedScoped = verifySessionCookieValue(scopedCookie, resolved.sessionSecret);
+    const decodedScoped = verifySessionCookieValue(scopedCookie, resolved.sessionSecret!);
     expect(decodedScoped?.factories).toEqual(["ws-a", "ws-b"]);
     expect(() =>
       createSessionCookieValue({ user: "bad", role: "admin", factories: ["ws-a"] }, "secret"),
@@ -418,7 +418,16 @@ auth:
       viewer: ["read"],
     };
     for (const role of Object.keys(expected) as FactoryRole[]) {
-      const principal = { user: role, role, method: "bearer" as const, factories: [FACTORY_A] };
+      const principal = {
+        user: role,
+        userId: `static-key:${role}`,
+        name: role,
+        email: role,
+        role,
+        isAdmin: false,
+        method: "bearer" as const,
+        factories: [FACTORY_A],
+      };
       for (const capability of capabilities) {
         const result = authorizeFactory(null, principal, true, FACTORY_A, capability);
         expect(result.ok, `${role} ${capability}`).toBe(expected[role].includes(capability));
@@ -436,14 +445,14 @@ auth:
     }
     for (const capability of capabilities) {
       expect(
-        authorizeFactory(null, { user: "admin", role: "admin", method: "bearer" }, true, FACTORY_A, capability).ok,
+        authorizeFactory(null, { user: "admin", userId: "static-key:admin", name: "admin", email: "admin", role: "admin", isAdmin: true, method: "bearer" }, true, FACTORY_A, capability).ok,
       ).toBe(true);
       expect(
-        authorizeFactory(null, { user: "op", role: "operator", method: "bearer" }, true, FACTORY_A, capability).ok,
+        authorizeFactory(null, { user: "op", userId: "static-key:op", name: "op", email: "op", role: "operator", isAdmin: false, method: "bearer" }, true, FACTORY_A, capability).ok,
       ).toBe(true);
       const viewer = authorizeFactory(
         null,
-        { user: "v", role: "viewer", method: "bearer" },
+        { user: "v", userId: "static-key:v", name: "v", email: "v", role: "viewer", isAdmin: false, method: "bearer" },
         true,
         FACTORY_A,
         capability,
@@ -475,7 +484,7 @@ auth:
     ]);
 
     const me = await api(env.handler, "/api/auth/me", { cookie: scopedCookie });
-    expect(me.json).toEqual({
+    expect(me.json).toMatchObject({
       authenticated: true,
       user: "manager-a",
       role: "manager",
@@ -519,12 +528,13 @@ auth:
     const globalCookie = cookiePair(globalLogin.headers.get("set-cookie"));
     expect(decodeCookiePayload(decodeURIComponent(globalCookie.split("=")[1]!)).factories).toBeUndefined();
     const globalMe = await api(env.handler, "/api/auth/me", { cookie: globalCookie });
-    expect(globalMe.json).toEqual({
+    expect(globalMe.json).toMatchObject({
       authenticated: true,
       user: "g-operator",
       role: "operator",
       authEnabled: true,
     });
+    expect(globalMe.json.factories).toBeUndefined();
     expect((await api(env.handler, `/api/v1/factories/${FACTORY_B}`, { cookie: globalCookie })).status).toBe(200);
     expect(
       (
@@ -544,12 +554,13 @@ auth:
     const legacyMe = await api(env.handler, "/api/auth/me", {
       cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(legacyCookieValue)}`,
     });
-    expect(legacyMe.json).toEqual({
+    expect(legacyMe.json).toMatchObject({
       authenticated: true,
       user: "legacy-op",
       role: "operator",
       authEnabled: true,
     });
+    expect(legacyMe.json.factories).toBeUndefined();
     expect(
       (
         await api(env.handler, `/api/v1/factories/${FACTORY_B}`, {

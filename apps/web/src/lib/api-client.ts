@@ -66,21 +66,93 @@ import type {
 
 export type AuthRole =
   | "admin"
+  | "member"
   | "operator"
   | "viewer"
   | "owner"
   | "manager"
   | "approver";
 
+export interface AuthProviders {
+  emailPassword: boolean;
+  google: boolean;
+  github: boolean;
+}
+
 export interface AuthMeResponse {
   authenticated: boolean;
+  /** Display identity (email) kept for older UI code; use name/email/userId for new code. */
   user: string | null;
+  userId?: string | null;
+  name?: string | null;
+  email?: string | null;
   role: AuthRole | null;
+  method?: string | null;
   authEnabled: boolean;
   /** Present for factory-scoped keys and sessions; undefined means all factories. */
   factories?: string[];
+  /** True on a fresh install until the first instance admin signs up. */
+  bootstrapRequired?: boolean;
+  providers?: AuthProviders;
   /** Other machines can use the server without signing in, and nobody chose that. */
   signInNotSetUp?: boolean;
+}
+
+export interface AccountProfile {
+  id: string;
+  name: string;
+  email: string;
+  role: "admin" | "member";
+  disabled?: boolean;
+  emailVerified?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AccountApiKey {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  createdAt: string;
+  lastUsedAt?: string;
+  revokedAt?: string;
+  expiresAt?: string;
+}
+
+export interface AccountSession {
+  id: string;
+  createdAt: string;
+  expiresAt: string;
+  ipAddress?: string;
+  userAgent?: string;
+  current: boolean;
+}
+
+export interface AdminUserRecord {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  image?: string;
+  role: "admin" | "member" | "viewer" | "operator";
+  disabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminInvitationRecord {
+  id: string;
+  email: string;
+  role: "admin" | "member";
+  invitedBy?: string;
+  expiresAt?: string;
+  acceptedAt?: string;
+  acceptedBy?: string;
+  revokedAt?: string;
+  createdAt: string;
+  status: "pending" | "accepted" | "revoked" | "expired";
+  token?: string;
+  inviteUrl?: string;
 }
 
 export class ApiError extends Error {
@@ -130,13 +202,10 @@ function isHtmlPayload(contentType: string, text: string): boolean {
 }
 
 function extractErrorMessage(parsed: unknown, fallbackStatus: number): string {
-  if (
-    typeof parsed === "object" &&
-    parsed !== null &&
-    "error" in parsed &&
-    typeof (parsed as { error?: unknown }).error === "string"
-  ) {
-    return (parsed as { error: string }).error;
+  if (typeof parsed === "object" && parsed !== null) {
+    const record = parsed as { error?: unknown; message?: unknown };
+    if (typeof record.error === "string") return record.error;
+    if (typeof record.message === "string") return record.message;
   }
   return `Request failed (${fallbackStatus})`;
 }
@@ -227,15 +296,83 @@ async function postFactoryEditPr(
 
 export const api = {
   getAuthMe: () => requestJson<AuthMeResponse>("/api/auth/me"),
-  login: (apiKey: string) =>
-    requestJson<AuthMeResponse>("/api/auth/login", {
+  signUpEmail: (body: { name: string; email: string; password: string }) =>
+    requestJson<{ user: { id: string; email: string; role?: string } }>("/api/auth/sign-up/email", {
       method: "POST",
-      body: JSON.stringify({ apiKey }),
+      body: JSON.stringify(body),
+    }),
+  signInEmail: (body: { email: string; password: string }) =>
+    requestJson<{ user: { id: string; email: string; role?: string } }>("/api/auth/sign-in/email", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  signInSocial: (provider: "google" | "github", callbackURL = "/") =>
+    requestJson<{ url: string; redirect: boolean }>("/api/auth/sign-in/social", {
+      method: "POST",
+      body: JSON.stringify({ provider, callbackURL, disableRedirect: true }),
+    }),
+  claimInvite: (token: string) =>
+    requestJson<{ valid: boolean; email?: string; role?: "admin" | "member"; reason?: string }>(
+      `/api/auth/invite?token=${encodeURIComponent(token)}`,
+    ),
+  changePassword: (body: { currentPassword: string; newPassword: string; revokeOtherSessions?: boolean }) =>
+    requestJson<{ user: unknown }>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
   logout: () =>
-    requestJson<{ ok: boolean; authenticated: boolean }>("/api/auth/logout", {
+    requestJson<{ success?: boolean; ok?: boolean }>("/api/auth/sign-out", {
       method: "POST",
       body: JSON.stringify({}),
+    }),
+  getAccount: () =>
+    requestJson<{ user: AccountProfile; providers?: AuthProviders }>("/api/v1/account"),
+  listApiKeys: () =>
+    requestJson<{ apiKeys: AccountApiKey[] }>("/api/v1/account/api-keys"),
+  createApiKey: (name: string) =>
+    requestJson<{ key: string; token: string; apiKey: AccountApiKey & { key?: string } }>(
+      "/api/v1/account/api-keys",
+      { method: "POST", body: JSON.stringify({ name }) },
+    ),
+  revokeApiKey: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/v1/account/api-keys/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  listSessions: () =>
+    requestJson<{ sessions: AccountSession[] }>("/api/v1/account/sessions"),
+  revokeSession: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/v1/account/sessions/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  listUsers: () =>
+    requestJson<{ users: AdminUserRecord[] }>("/api/v1/users"),
+  updateUser: (id: string, patch: { role?: "admin" | "member"; disabled?: boolean; name?: string }) =>
+    requestJson<{ user: AdminUserRecord }>(`/api/v1/users/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteUser: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/v1/users/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  listInvitations: () =>
+    requestJson<{ invitations: AdminInvitationRecord[] }>("/api/v1/invitations"),
+  createInvitation: (body: { email: string; role?: "admin" | "member"; expiresInHours?: number }) =>
+    requestJson<{ invitation: AdminInvitationRecord; token: string; inviteUrl: string }>(
+      "/api/v1/invitations",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  regenerateInvitation: (id: string, expiresInHours?: number) =>
+    requestJson<{ invitation: AdminInvitationRecord; token: string; inviteUrl: string }>(
+      `/api/v1/invitations/${encodeURIComponent(id)}/regenerate`,
+      {
+        method: "POST",
+        body: JSON.stringify(expiresInHours === undefined ? {} : { expiresInHours }),
+      },
+    ),
+  revokeInvitation: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/v1/invitations/${encodeURIComponent(id)}`, {
+      method: "DELETE",
     }),
   getHealth: () => requestJson<HealthProbeResponse>("/api/health"),
   getFactory: () => requestJson<FactoryResponse>("/api/factory"),

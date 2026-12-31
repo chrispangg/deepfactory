@@ -37,7 +37,6 @@ const GROUP_ORDER = [
   "trigger",
   "runners",
   "serve",
-  "admin-key",
 ] as const;
 
 const CANONICAL_EXAMPLES = [

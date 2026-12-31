@@ -175,7 +175,7 @@ What Pi can't do in DeepFactory:
 - **Use its settings in the image.** DeepFactory gives Pi its own settings folder, so it ignores `~/.pi/agent`, including a login saved there.
 - **Say which model it uses at the start.** A run without a `model` doesn't show the one Pi chose.
 
-DeepFactory stages Pi's `settings.json` with a slightly longer retry budget for transient connection errors (`retry.maxRetries: 4`, `retry.baseDelayMs: 3000`). If Pi still reports `Connection error`, `ECONNREFUSED`, or `ETIMEDOUT` before any assistant output, tool call, or usage, DeepFactory classifies it as transient and retries the turn once with a non-fatal `MODEL_CONNECTION_RETRY` event. After the agent has produced activity it doesn't retry automatically, to avoid duplicate work or spend.
+DeepFactory stages Pi's `settings.json` with a slightly longer retry budget for transient connection errors (`retry.maxRetries: 4`, `retry.baseDelayMs: 3000`). If Pi still reports `Connection error`, `ECONNREFUSED`, or `ETIMEDOUT` before any assistant text, tool call, or tool result, DeepFactory classifies it as transient and retries the turn on a fresh sandbox (up to the pre-agent attempt cap, three by default) with a non-fatal `MODEL_CONNECTION_RETRY` event. A `usage` event Pi emits for the failed model request alone does not count as agent activity. After the agent has produced real activity it doesn't retry automatically, to avoid duplicate work or spend.
 
 ## Declarative Custom CLI Harnesses
 

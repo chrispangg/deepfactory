@@ -5,9 +5,20 @@ import type { NormalizedEvent, UsageMetrics } from "@deepagentsdk/factory-protoc
 // 1. Control Plane Authentication & RBAC
 // ---------------------------------------------------------------------------
 
-export type AuthRole = "admin" | "operator" | "viewer";
+/**
+ * Instance admins manage users, invitations, roles and server settings. Members are standard
+ * signed-in users who can run tasks, answer gates and use benchmarks like the old operator role.
+ * `operator` and `viewer` remain accepted for older runtime configs and tests, and static
+ * factory-scoped keys use `owner`, `manager`, `approver`, or `viewer`.
+ */
+export type AuthRole = "admin" | "member" | "operator" | "viewer";
 export type FactoryRole = "owner" | "manager" | "approver" | "viewer";
 export type PrincipalRole = AuthRole | FactoryRole;
+
+export interface OAuthProviderConfig {
+  clientId?: string;
+  clientSecret?: string;
+}
 
 export interface ControlPlaneApiKeyEntry {
   key: string;
@@ -19,27 +30,44 @@ export interface ControlPlaneApiKeyEntry {
 
 export interface ControlPlaneAuthConfig {
   enabled?: boolean;
+  /** Static API keys (legacy/global or factory-scoped). Personal keys live in Better Auth accounts. */
   apiKeys?: ControlPlaneApiKeyEntry[];
-  /** Shared HMAC secret for signing sf_session cookies. */
+  /** Shared secret for signing Better Auth sessions and static sf_session cookies. Use DEEPFACTORY_SESSION_SECRET across replicas. */
   sessionSecret?: string;
-  /** Session cookie lifetime in seconds (default 7 days). */
+  /** Session lifetime in seconds (default 7 days). */
   sessionTtlSec?: number;
-  /** Override Secure flag on sf_session cookie (defaults to auto-detect HTTPS). */
+  /** Override Secure flag on cookies (defaults to auto-detect HTTPS). */
   secureCookie?: boolean;
+  /** Extra browser origins allowed to call the auth endpoints. */
+  trustedOrigins?: string[];
+  /** Public Control Plane URL used for OAuth callbacks (defaults to the incoming request host). */
+  publicUrl?: string;
+  google?: OAuthProviderConfig;
+  github?: OAuthProviderConfig;
 }
 
 export interface ResolvedControlPlaneAuthConfig {
   readonly __resolved: true;
   enabled: boolean;
   apiKeys: ControlPlaneApiKeyEntry[];
-  sessionSecret: string;
+  sessionSecret?: string;
   sessionTtlSec: number;
   secureCookie?: boolean;
+  trustedOrigins: string[];
+  publicUrl?: string;
+  google?: OAuthProviderConfig;
+  github?: OAuthProviderConfig;
 }
 
 export interface AuthenticatedPrincipal {
+  /** Display identity kept for older API payloads (the user's email or key user). */
   user: string;
+  userId: string;
+  name: string;
+  email: string;
   role: PrincipalRole;
+  /** True only for instance admins. */
+  isAdmin: boolean;
   method: "bearer" | "api-key" | "query-token" | "session-cookie";
   /** Undefined = all factories (global key); non-empty = only these factory IDs. */
   factories?: string[];
@@ -56,11 +84,15 @@ const DEFAULT_SESSION_TTL_SEC = 7 * 24 * 60 * 60;
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 export function isAuthRole(value: unknown): value is AuthRole {
-  return value === "admin" || value === "operator" || value === "viewer";
+  return value === "admin" || value === "member" || value === "operator" || value === "viewer";
 }
 
 export function isFactoryRole(value: unknown): value is FactoryRole {
   return value === "owner" || value === "manager" || value === "approver" || value === "viewer";
+}
+
+function isValidRole(value: string): value is AuthRole {
+  return isAuthRole(value);
 }
 
 export function isFactoryScopedPrincipal(
@@ -109,6 +141,14 @@ function constantTimeEquals(a: string, b: string): boolean {
   const hashA = sha256Buffer(a);
   const hashB = sha256Buffer(b);
   return timingSafeEqual(hashA, hashB);
+}
+
+export function sha256Hex(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+export function constantTimeStringEquals(a: string, b: string): boolean {
+  return constantTimeEquals(a, b);
 }
 
 function toBase64Url(buf: Buffer | string): string {
@@ -320,6 +360,29 @@ export function readAuthChoice(
  * Resolves effective Control Plane auth settings from `runtime.yaml` and environment variables.
  * Without keys or a choice, sign-in is off here. `setUpSignIn` decides that case when the server starts.
  */
+function parseTrustedOrigins(config?: ControlPlaneAuthConfig, env: Record<string, string | undefined> = process.env): string[] {
+  const fromEnv = (env.DEEPFACTORY_TRUSTED_ORIGINS ?? "")
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  const fromConfig = (config?.trustedOrigins ?? [])
+    .map((origin) => String(origin).trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  return [...new Set([...fromConfig, ...fromEnv])];
+}
+
+function normalizeProviderConfig(
+  config: OAuthProviderConfig | undefined,
+  envId: string,
+  envSecret: string,
+  env: Record<string, string | undefined>,
+): OAuthProviderConfig | undefined {
+  const clientId = (config?.clientId ?? env[envId] ?? "").trim();
+  const clientSecret = (config?.clientSecret ?? env[envSecret] ?? "").trim();
+  if (!clientId || !clientSecret) return undefined;
+  return { clientId, clientSecret };
+}
+
 export function resolveControlPlaneAuthConfig(
   config?: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig,
   env: Record<string, string | undefined> = process.env,
@@ -349,15 +412,16 @@ export function resolveControlPlaneAuthConfig(
   }
 
   const enabled = readAuthChoice(config, env) ?? mergedKeys.length > 0;
-
   const explicitSecret = config?.sessionSecret?.trim() || env.DEEPFACTORY_SESSION_SECRET?.trim();
+  // Static keys need a stable signing secret even when no explicit secret is configured.
+  // With only Better Auth accounts we leave it unset so the accounts service persists one.
   const sessionSecret =
     explicitSecret ||
     (mergedKeys.length > 0
       ? createHash("sha256")
           .update(`sf_session_secret:${mergedKeys.map((k) => k.key).sort().join("\n")}`)
           .digest("hex")
-      : randomBytes(32).toString("hex"));
+      : undefined);
 
   const sessionTtlSec =
     typeof config?.sessionTtlSec === "number" &&
@@ -365,14 +429,21 @@ export function resolveControlPlaneAuthConfig(
     config.sessionTtlSec > 0
       ? Math.floor(config.sessionTtlSec)
       : DEFAULT_SESSION_TTL_SEC;
+  const publicUrlRaw = (config?.publicUrl ?? env.DEEPFACTORY_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  const google = normalizeProviderConfig(config?.google, "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", env);
+  const github = normalizeProviderConfig(config?.github, "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", env);
 
   return {
     __resolved: true,
     enabled,
     apiKeys: mergedKeys,
-    sessionSecret,
+    ...(sessionSecret ? { sessionSecret } : {}),
     sessionTtlSec,
     ...(config?.secureCookie !== undefined ? { secureCookie: config.secureCookie } : {}),
+    trustedOrigins: parseTrustedOrigins(config, env),
+    ...(publicUrlRaw ? { publicUrl: publicUrlRaw } : {}),
+    ...(google ? { google } : {}),
+    ...(github ? { github } : {}),
   };
 }
 
@@ -489,34 +560,49 @@ export function parseCookieHeader(header: string | null): Record<string, string>
   return out;
 }
 
-export function buildSetSessionCookieHeader(
+export function buildSetCookieHeader(
+  name: string,
   value: string,
-  options?: { maxAgeSec?: number; secure?: boolean },
+  options?: { maxAgeSec?: number; secure?: boolean; path?: string; sameSite?: string; httpOnly?: boolean },
 ): string {
   const parts = [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
+    `${name}=${encodeURIComponent(value)}`,
+    `Path=${options?.path ?? "/"}`,
+    ...(options?.httpOnly === false ? [] : ["HttpOnly"]),
+    `SameSite=${options?.sameSite ?? "Lax"}`,
     `Max-Age=${options?.maxAgeSec ?? DEFAULT_SESSION_TTL_SEC}`,
   ];
   if (options?.secure) parts.push("Secure");
   return parts.join("; ");
 }
 
-export function buildClearSessionCookieHeader(options?: { secure?: boolean }): string {
+export function buildClearCookieHeader(
+  name: string,
+  options?: { secure?: boolean; path?: string; sameSite?: string; httpOnly?: boolean },
+): string {
   const parts = [
-    `${SESSION_COOKIE_NAME}=`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
+    `${name}=`,
+    `Path=${options?.path ?? "/"}`,
+    ...(options?.httpOnly === false ? [] : ["HttpOnly"]),
+    `SameSite=${options?.sameSite ?? "Lax"}`,
     "Max-Age=0",
   ];
   if (options?.secure) parts.push("Secure");
   return parts.join("; ");
 }
 
-function isSseStreamRequest(req: Request, url: URL): boolean {
+export function buildSetSessionCookieHeader(
+  value: string,
+  options?: { maxAgeSec?: number; secure?: boolean },
+): string {
+  return buildSetCookieHeader(SESSION_COOKIE_NAME, value, options);
+}
+
+export function buildClearSessionCookieHeader(options?: { secure?: boolean }): string {
+  return buildClearCookieHeader(SESSION_COOKIE_NAME, options);
+}
+
+export function isSseStreamRequest(req: Request, url: URL): boolean {
   if (req.method.toUpperCase() !== "GET") return false;
   if (url.pathname.endsWith("/stream")) return true;
   const accept = req.headers.get("accept") ?? "";
@@ -529,7 +615,11 @@ function principalFromEntry(
 ): AuthenticatedPrincipal {
   return {
     user: entry.user,
+    userId: `static-key:${entry.user}`,
+    name: entry.user,
+    email: entry.user,
     role: entry.role,
+    isAdmin: entry.role === "admin" && !entry.factories,
     method,
     ...(entry.factories ? { factories: [...entry.factories] } : {}),
   };
@@ -574,12 +664,16 @@ export function authenticateCredentials(
   // 4. Signed session cookie (sf_session)
   const cookies = parseCookieHeader(req.headers.get("cookie"));
   const sessionCookie = cookies[SESSION_COOKIE_NAME];
-  if (sessionCookie) {
+  if (sessionCookie && resolved.sessionSecret) {
     const verified = verifySessionCookieValue(sessionCookie, resolved.sessionSecret);
     if (verified) {
       return {
         user: verified.user,
+        userId: `static-session:${verified.user}`,
+        name: verified.user,
+        email: verified.user,
         role: verified.role,
+        isAdmin: verified.role === "admin" && !verified.factories,
         method: "session-cookie",
         ...(verified.factories ? { factories: [...verified.factories] } : {}),
       };
@@ -589,28 +683,23 @@ export function authenticateCredentials(
   return null;
 }
 
-/**
- * Authenticates an incoming Control Plane API request and enforces RBAC
- * (`viewer` read-only vs `operator` / `admin` mutations).
- */
-export function authenticateRequest(
+/** Enforces the role rules for an authenticated Control Plane API request. */
+export function checkAuthenticatedRequest(
   req: Request,
-  config?: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig,
+  authEnabled: boolean,
+  principal: AuthenticatedPrincipal | null,
 ): AuthCheckResult {
-  const resolved = resolveControlPlaneAuthConfig(config);
-  if (!resolved.enabled) {
+  if (!authEnabled) {
     return { ok: true, authEnabled: false, principal: null };
   }
-
-  const principal = authenticateCredentials(req, resolved);
   if (!principal) {
     return {
       ok: false,
       status: 401,
-      error: "Authentication required. Provide Authorization: Bearer <key>, X-API-Key, or sign in.",
+      error:
+        "Authentication required. Sign in or provide a personal API key via Authorization: Bearer <key>, X-API-Key, or ?token= on SSE streams.",
     };
   }
-
   if (MUTATING_METHODS.has(req.method.toUpperCase()) && principal.role === "viewer") {
     const pathname = new URL(req.url).pathname;
     if (/^\/api\/gates\/[^/]+\/respond$/.test(pathname)) {
@@ -628,8 +717,36 @@ export function authenticateRequest(
       error: `Forbidden: role '${principal.role}' has read-only access and cannot perform ${req.method.toUpperCase()} requests.`,
     };
   }
-
   return { ok: true, authEnabled: true, principal };
+}
+
+/**
+ * Kept as a compatibility wrapper for callers that only need the role check. Full request
+ * authentication (Better Auth session + personal API key + static key lookup) lives in `accounts.ts`.
+ */
+export function authenticateRequest(
+  req: Request,
+  config?: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig,
+  principal?: AuthenticatedPrincipal | null,
+): AuthCheckResult {
+  const resolved = resolveControlPlaneAuthConfig(config);
+  if (!resolved.enabled) {
+    return { ok: true, authEnabled: false, principal: null };
+  }
+  if (principal !== undefined) {
+    return checkAuthenticatedRequest(req, true, principal);
+  }
+  return checkAuthenticatedRequest(req, true, authenticateCredentials(req, resolved));
+}
+
+export function authenticateCredentialsSync(
+  req: Request,
+  config?: ControlPlaneAuthConfig | ResolvedControlPlaneAuthConfig,
+  principal?: AuthenticatedPrincipal | null,
+): AuthenticatedPrincipal | null {
+  const resolved = resolveControlPlaneAuthConfig(config);
+  if (!resolved.enabled) return null;
+  return principal ?? authenticateCredentials(req, resolved);
 }
 
 /**
@@ -697,7 +814,7 @@ function roleAllowsCapability(
   capability: FactoryCapability,
 ): boolean {
   if (!scoped) {
-    if (role === "admin" || role === "operator") return true;
+    if (role === "admin" || role === "operator" || role === "member") return true;
     if (role === "viewer") return capability === "read";
     return false;
   }
@@ -976,13 +1093,20 @@ function toSecretPattern(secret: string): string {
  * nested objects, and NormalizedEvent payloads before persistence or SSE broadcast.
  * Colours, other terminal codes and invisible characters inside a secret don't hide it.
  */
+const BUILT_IN_TOKEN_PATTERNS = [
+  String.raw`df_pat_[A-Za-z0-9_-]{12,}`,
+  String.raw`df_inv_[A-Za-z0-9_-]{12,}`,
+];
+
 export class SecretRedactor {
   private readonly pattern: RegExp | null;
 
   constructor(secrets: Record<string, string> = {}) {
     const patterns = collectSecretPatterns(secrets);
-    this.pattern =
-      patterns.length > 0 ? new RegExp(patterns.map(toSecretPattern).join("|"), "g") : null;
+    this.pattern = new RegExp(
+      [...patterns.map(toSecretPattern), ...BUILT_IN_TOKEN_PATTERNS].join("|"),
+      "g",
+    );
   }
 
   get hasSecrets(): boolean {

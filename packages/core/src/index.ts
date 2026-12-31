@@ -3,8 +3,10 @@ export {
   authenticateRequest,
   authorizeFactory,
   authorizeFactoryCapability,
+  buildClearCookieHeader,
   buildClearSessionCookieHeader,
-  buildSetSessionCookieHeader,
+  buildSetCookieHeader,
+  checkAuthenticatedRequest,
   checkRunBudget,
   createSessionCookieValue,
   isAuthRole,
@@ -16,6 +18,8 @@ export {
   parseApiKeysEnv,
   parseCookieHeader,
   parseFactoryKeysEnv,
+  constantTimeStringEquals,
+  readAuthChoice,
   REDACTED_PLACEHOLDER,
   redactEvent,
   redactString,
@@ -23,6 +27,7 @@ export {
   resolveControlPlaneAuthConfig,
   resolveEffectiveBudget,
   SecretRedactor,
+  sha256Hex,
   SESSION_COOKIE_NAME,
   verifyApiKey,
   verifySessionCookieValue,
@@ -37,10 +42,24 @@ export {
   type FactoryCapability,
   type FactoryRole,
   type PrincipalRole,
+  type OAuthProviderConfig,
   type ResolvedControlPlaneAuthConfig,
   type RunBudgetConfig,
   type SessionCookiePayload,
 } from "./auth-guardrails.ts";
+export {
+  ACCOUNT_ROLE_ADMIN,
+  ACCOUNT_ROLE_MEMBER,
+  createAccountsService,
+  INVITE_COOKIE_NAME,
+  type AccountRole,
+  type AccountsService,
+  type AccountsUser,
+  type CreatedInvitation,
+  type CreatedPersonalApiKey,
+  type PublicInvitation,
+  type PublicPersonalApiKey,
+} from "./accounts.ts";
 export {
   AutomationDispatcher,
   formatTriggerPrompt,
@@ -393,7 +412,7 @@ export {
   type StagedHarnessFiles,
   type StageHarnessFilesParams,
 } from "./harness-runtime-dir.ts";
-export { readAdminKey, setUpSignIn, type SignIn } from "./sign-in.ts";
+export { setUpSignIn, type SignIn } from "./sign-in.ts";
 export {
   buildRepoFactoryLimits,
   confineRepoFactory,

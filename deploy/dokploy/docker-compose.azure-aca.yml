@@ -63,7 +63,7 @@ services:
       AZURE_TENANT_ID: ${AZURE_TENANT_ID:?Set AZURE_TENANT_ID}
       AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:?Set AZURE_CLIENT_ID}
       AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:?Set AZURE_CLIENT_SECRET}
-      # Without API keys, a new install makes an admin key and prints it in the log. These are passed on
+      # Better Auth accounts: the first user to sign up becomes the instance admin. These are passed on
       # only when .env sets them, because an empty value would hide one from runtime.yaml or the secrets file.
       DEEPFACTORY_API_KEYS:
       SPECFOUNDRY_API_KEYS: # old name
@@ -73,6 +73,12 @@ services:
       SPECFOUNDRY_AUTH_ENABLED: # old name
       DEEPFACTORY_SESSION_SECRET:
       SPECFOUNDRY_SESSION_SECRET: # old name
+      DEEPFACTORY_PUBLIC_URL:
+      # Sign-in with Google / GitHub OAuth (optional; email + password always works)
+      GOOGLE_CLIENT_ID:
+      GOOGLE_CLIENT_SECRET:
+      GITHUB_CLIENT_ID:
+      GITHUB_CLIENT_SECRET:
       # Optional external key for provider keys saved in Settings → Providers. Unset means one is made
       # in /data/provider-credentials.key beside the encrypted credentials file (both 0600).
       DEEPFACTORY_CREDENTIALS_KEY:

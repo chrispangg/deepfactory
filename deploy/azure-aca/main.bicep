@@ -19,8 +19,8 @@ param pgAdminPassword string
 
 @secure()
 @minLength(16)
-@description('Keys that open the Control Plane, which has a public address: <user>:<role>:<key>, separated by commas')
-param apiKeys string
+@description('Shared secret for signing Better Auth sessions across Control Plane replicas')
+param sessionSecret string
 
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${namePrefix}-identity'
@@ -149,7 +149,7 @@ resource controlPlane 'Microsoft.App/containerApps@2024-03-01' = {
         targetPort: 4310
       }
       secrets: [
-        { name: 'api-keys', value: apiKeys }
+        { name: 'session-secret', value: sessionSecret }
       ]
     }
     template: {
@@ -162,7 +162,8 @@ resource controlPlane 'Microsoft.App/containerApps@2024-03-01' = {
             memory: '1Gi'
           }
           env: [
-            { name: 'DEEPFACTORY_API_KEYS', secretRef: 'api-keys' }
+            { name: 'DEEPFACTORY_AUTH_ENABLED', value: 'true' }
+            { name: 'DEEPFACTORY_SESSION_SECRET', secretRef: 'session-secret' }
             { name: 'AZURE_CLIENT_ID', value: identity.properties.clientId }
             { name: 'AZURE_KEY_VAULT_NAME', value: keyVault.name }
             { name: 'AZURE_STORAGE_ACCOUNT', value: storage.name }

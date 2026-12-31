@@ -16,6 +16,7 @@ import {
   RepoSecretStore,
   type ControlPlaneAuthConfig,
 } from "../src/index.ts";
+import { seedTestAccounts } from "./auth-helpers.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 const cleanups: Array<() => void> = [];
@@ -39,6 +40,13 @@ function createServer(opts?: {
 
   const stateStore = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => stateStore.close());
+  if (opts?.auth?.enabled !== false) {
+    seedTestAccounts(stateStore, [
+      { name: "ada", role: "admin", key: "sk-admin" },
+      { name: "omar", role: "member", key: "sk-operator" },
+      { name: "vera", role: "viewer", key: "sk-viewer" },
+    ]);
+  }
   const artifactStore = new LocalFsArtifactStore(join(dir, "artifacts"));
   const secretProvider = new EnvSecretProvider({ env: {} });
   const secrets = new RepoSecretStore(join(dir, "repo-secrets"));
@@ -124,14 +132,7 @@ describe("RepoSecretStore.listAll", () => {
 });
 
 describe("Admin-only /api/v1/repo-secrets and server factory write RBAC", () => {
-  const auth: ControlPlaneAuthConfig = {
-    enabled: true,
-    apiKeys: [
-      { key: "sk-admin", user: "ada", role: "admin" },
-      { key: "sk-operator", user: "omar", role: "operator" },
-      { key: "sk-viewer", user: "vera", role: "viewer" },
-    ],
-  };
+  const auth: ControlPlaneAuthConfig = { enabled: true };
 
   test("rejects unauthenticated with 401 and operator/viewer with 403 on all /api/v1/repo-secrets methods", async () => {
     const { handler } = createServer({ auth });

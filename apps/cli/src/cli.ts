@@ -25,8 +25,6 @@ import {
   resolveWorkerModel,
   RunWorkerPool,
   stageHarnessFiles,
-  readAdminKey,
-  resolveControlPlaneAuthConfig,
   setUpSignIn,
   type SignIn,
   startControlPlaneServer,
@@ -402,31 +400,24 @@ function formatOutcome({ task, openGates, scores, missingScores }: RunTaskOutcom
   ].join("\n");
 }
 
-function describeSignIn({ auth, newKey, usesSavedKey, notSetUp }: SignIn): string {
-  if (newKey) {
-    return [
-      "on, with a new admin key:",
-      "",
-      `    ${newKey}`,
-      "",
-      `  Use it to sign in. \`${COMMAND} admin-key\` shows it again. To choose your own keys, set DEEPFACTORY_API_KEYS.`,
-      "",
-    ].join("\n");
+function describeSignIn({ auth, notSetUp }: SignIn): string {
+  if (auth.enabled) {
+    return "on (first user becomes instance admin; register via invite links after that)";
   }
-  if (usesSavedKey) return `on. \`${COMMAND} admin-key\` shows the admin key`;
   if (notSetUp) {
     return [
       "off",
       "",
       "  WARNING: Sign-in is off, and other machines can connect to this server. Anyone who can reach it",
       "  can read every run, start runs with your keys, and open pull requests.",
-      "  To turn it on, set DEEPFACTORY_API_KEYS, or set DEEPFACTORY_AUTH_ENABLED=true to have a key made.",
-      "  If something else already protects this server, set DEEPFACTORY_AUTH_ENABLED=false to hide this.",
+      "  Remove DEEPFACTORY_AUTH_ENABLED=false to require accounts, or leave it false if something else",
+      "  already protects this server.",
       "",
     ].join("\n");
   }
-  return auth.enabled ? "on" : "off";
+  return "off (DEEPFACTORY_AUTH_ENABLED=false)";
 }
+
 
 function createHarnessAdapter(type: string): HarnessAdapter {
   const harnesses = createHarnessesFromConfig();
@@ -562,7 +553,7 @@ const SERVER_COMMANDS = new Set([
   "blueprint",
 ]);
 /** The ones that only show or change what's on this machine, where someone may expect a server's. */
-const LOCAL_RECORD_COMMANDS = new Set(["scores", "admin-key"]);
+const LOCAL_RECORD_COMMANDS = new Set(["scores"]);
 const LOCAL_WORK_COMMANDS = new Set([...LOCAL_RECORD_COMMANDS, "run", "trigger", "benchmark", "doctor", "serve"]);
 
 /** Reads --env-file, and refuses what the command would otherwise ignore. Returns an error to show, if any. */
@@ -627,7 +618,6 @@ const KNOWN_COMMANDS = [
   "trigger",
   "runners",
   "serve",
-  "admin-key",
   "setup",
   "docs",
   "help",
@@ -705,7 +695,6 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   trigger: ["payload", "runtime", "harness", "sandbox", "db", "artifacts", "json"],
   runners: ["registry", "push", "dry-run", "json"],
   serve: ["host", "port", "web-dir", "runtime", "harness", "sandbox", "db", "artifacts", "secrets-file", "json"],
-  "admin-key": ["runtime", "db", "artifacts", "json"],
   setup: ["agent", "project", "global", "dry-run", "force", "json", "format", "jq"],
   docs: ["format", "json", "jq"],
   api: ["body", "query", "header", "remote", "server", "token", "idempotency-key", "format", "json", "jq", "exit-codes", "yes", "env-file"],
@@ -2388,37 +2377,6 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
   }
 
   // === runs ===
-  if (command === "admin-key") {
-    let rt: Awaited<ReturnType<typeof bootstrapRuntime>>;
-    try {
-      rt = await bootstrapRuntime({
-        factoryDir: resolveCliFactoryDir(flags, positional[0]),
-        runtimePath: resolveRuntimeFlag(flags),
-        defaultSandbox: "local",
-        overrides: buildRuntimeOverrides(flags),
-      });
-    } catch (err) {
-      throw asCliError(err, 1, "unexpected");
-    }
-    try {
-      if (resolveControlPlaneAuthConfig(rt.profile.auth).apiKeys.length > 0) {
-        throw new CliError("The server uses the keys you set, not one it made.", 1, "bad_input");
-      }
-      const key = await readAdminKey(rt.stateStore);
-      if (!key) {
-        throw new CliError(
-          "The server hasn't made an admin key. Set DEEPFACTORY_AUTH_ENABLED=true and restart it to get one.",
-          1,
-          "not_found",
-          { nextCommand: `set DEEPFACTORY_AUTH_ENABLED=true and restart the server, then run ${COMMAND} admin-key` },
-        );
-      }
-      io.stdout(`${key}\n`);
-      return 0;
-    } finally {
-      await rt.close();
-    }
-  }
 
   if (command === "runs") {
     const remoteFlag = ["server", "token", "remote"].find((flag) => flags[flag]);
@@ -2923,6 +2881,12 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       mcpTokenSecret: rt.profile.server?.mcpTokenSecret ?? process.env.DEEPFACTORY_MCP_SECRET,
       mcpControlPlaneUrl: rt.profile.server?.internalUrl ?? process.env.DEEPFACTORY_INTERNAL_URL,
       auth: signIn.auth,
+      publicUrl:
+        rt.profile.server?.publicUrl ??
+        process.env.DEEPFACTORY_PUBLIC_URL ??
+        (rt.port && rt.port !== 0
+          ? `http://${rt.host === "0.0.0.0" ? "127.0.0.1" : rt.host}:${rt.port}`
+          : undefined),
       signInNotSetUp: signIn.notSetUp,
       secretProvider: rt.secretProvider,
       providerCredentials: rt.providerCredentials,

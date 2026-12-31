@@ -18,6 +18,7 @@ import {
   hydrateWorkspaceRepo,
 } from "../src/index.ts";
 import { findRepo } from "../src/repo-spec.ts";
+import { seedTestAccounts } from "./auth-helpers.ts";
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 const KEYS = { alice: "key-alice", bob: "key-bob", vera: "key-vera" };
@@ -60,6 +61,13 @@ function startServer({ hasSignIn = true, codeHost = "https://github.com", token 
   const { factory } = compiled;
   const stateStore = new SqliteStateStore(join(dir, "state.db"));
   cleanups.push(() => stateStore.close());
+  if (hasSignIn) {
+    seedTestAccounts(stateStore, [
+      { name: "alice", role: "member", key: KEYS.alice },
+      { name: "bob", role: "member", key: KEYS.bob },
+      { name: "vera", role: "viewer", key: KEYS.vera },
+    ]);
+  }
   const harness = new SlowMockHarness();
   const secretProvider = new EnvSecretProvider({ env: token ? { GITHUB_TOKEN: token } : {} });
   const shared = {
@@ -78,14 +86,7 @@ function startServer({ hasSignIn = true, codeHost = "https://github.com", token 
     orchestrator,
     runEngine,
     codeForges: { github: new GitHubCodeForgeAdapter({ secretProvider, webBaseUrl: codeHost }) },
-    auth: {
-      enabled: hasSignIn,
-      apiKeys: Object.entries(KEYS).map(([user, key]) => ({
-        key,
-        user,
-        role: user === "vera" ? ("viewer" as const) : ("operator" as const),
-      })),
-    },
+    auth: { enabled: hasSignIn },
   });
   const call = async <T>(path: string, options: { as?: keyof typeof KEYS; body?: unknown } = {}) => {
     const response = await handler(

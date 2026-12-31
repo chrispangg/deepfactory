@@ -43,7 +43,7 @@ const READ_ONLY: AuthCapabilities = {
 };
 
 const SCOPED_ROLE_CAPABILITIES: Record<
-  Exclude<PrincipalRole, "admin" | "operator">,
+  Exclude<PrincipalRole, "admin" | "member" | "operator">,
   Omit<AuthCapabilities, "isScoped">
 > = {
   owner: {
@@ -109,6 +109,6 @@ export function authCapabilities(auth: AuthMeResponse | null | undefined): AuthC
     if (!isScopedRole(auth.role)) return { ...READ_ONLY, isScoped: true };
     return { ...SCOPED_ROLE_CAPABILITIES[auth.role], isScoped: true };
   }
-  if (auth.role === "admin" || auth.role === "operator") return FULL_ACCESS;
+  if (auth.role === "admin" || auth.role === "member" || auth.role === "operator") return FULL_ACCESS;
   return READ_ONLY;
 }
