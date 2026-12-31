@@ -257,16 +257,26 @@ describe("a Pi connection failure before any activity", () => {
   };
   const success = { type: "agent_end", messages: [assistant({ stopReason: "stop" })], willRetry: false };
 
-  function createRetrying(options: { activity?: boolean } = {}) {
+  function createRetrying(options: { activity?: "text" | "tool"; failedUsage?: boolean } = {}) {
     const pi = new PiHarnessAdapter();
     let attempts = 0;
+    const failedUsage = {
+      type: "message_end",
+      message: assistant({ stopReason: "error", errorMessage: "Connection error.: AggregateError (ECONNREFUSED)" }),
+    };
+    const activityLine =
+      options.activity === "text"
+        ? { type: "message_update", assistantMessageEvent: { type: "text_end", content: "Working" } }
+        : options.activity === "tool"
+          ? { type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "true" } }
+          : undefined;
     pi.buildCommand = (req) => {
       if (req.prompt === "Say hello.") return { cmd: ["sh", "-c", "exit 0"], env: {} };
       attempts += 1;
-      const lines = options.activity
-        ? [{ type: "message_update", assistantMessageEvent: { type: "text_end", content: "Working" } }, connectionFailure]
+      const lines = activityLine
+        ? [activityLine, ...(options.failedUsage ? [failedUsage] : []), connectionFailure]
         : attempts === 1
-          ? [connectionFailure]
+          ? [...(options.failedUsage ? [failedUsage] : []), connectionFailure]
           : [success];
       const script = `${lines.map((line) => `echo '${JSON.stringify(line)}'`).join("\n")}\nexit 0`;
       return { cmd: ["sh", "-c", script], env: {} };
@@ -292,8 +302,42 @@ describe("a Pi connection failure before any activity", () => {
     expect((await stateStore.listRunMessages(runId)).map(({ status }) => status)).toEqual(["completed"]);
   });
 
+  test("is retried when Pi emitted usage for the failed model call before any work", async () => {
+    const { engine, start, readEvents, attempts } = createRetrying({ failedUsage: true });
+    const runId = await start("Do the work");
+    expect((await engine.executeRun(runId)).status).toBe("succeeded");
+    expect(attempts()).toBe(2);
+    expect(await readEvents(runId)).toContainEqual(
+      expect.objectContaining({
+        kind: "error",
+        code: "MODEL_CONNECTION_RETRY",
+        fatal: false,
+        metadata: expect.objectContaining({
+          attempt: 1,
+          classification: "transient",
+          retryable: true,
+          code: "AGENT_MODEL_CONNECTION",
+          phase: "model_connect",
+        }),
+      }),
+    );
+  });
+
   test("is not retried after the agent produced activity", async () => {
-    const { engine, start, readEvents, attempts } = createRetrying({ activity: true });
+    const { engine, start, readEvents, attempts } = createRetrying({ activity: "text" });
+    const runId = await start("Do the work");
+    expect(await engine.executeRun(runId)).toMatchObject({
+      status: "failed",
+      errorCode: "HARNESS_REPORTED_FAILURE",
+    });
+    expect(attempts()).toBe(1);
+    expect(
+      (await readEvents(runId)).some((event) => event.kind === "error" && event.code === "MODEL_CONNECTION_RETRY"),
+    ).toBe(false);
+  });
+
+  test("is not retried after a tool call even if Pi emitted usage", async () => {
+    const { engine, start, readEvents, attempts } = createRetrying({ activity: "tool", failedUsage: true });
     const runId = await start("Do the work");
     expect(await engine.executeRun(runId)).toMatchObject({
       status: "failed",

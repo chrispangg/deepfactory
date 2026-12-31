@@ -1,4 +1,5 @@
 import type { HarnessAdapter, SandboxHandle } from "@deepagentsdk/factory-protocol";
+import { isTransientPiConnectionError } from "./pi-harness.ts";
 
 /** Total attempts for the pre-agent sandbox lifecycle (first try plus two fresh-sandbox retries). */
 export const PRE_AGENT_MAX_ATTEMPTS = 3;
@@ -46,6 +47,10 @@ export interface PreAgentErrorClassification {
 export interface PreAgentClassificationContext {
   /** The harness being staged, used to distinguish an explicit runtimeDir config from placement EACCES. */
   harness?: HarnessAdapter;
+  /** Failure code reported by the runner when the error itself doesn't carry one. */
+  errorCode?: string;
+  /** Whether real agent activity (assistant text, tool calls/results) happened before this error. */
+  sawAgentActivity?: boolean;
 }
 
 export interface PreAgentDiagnosticsInput {
@@ -305,6 +310,30 @@ export function classifyPreAgentError(
     )
   ) {
     return { retryable: false, classification: "fatal", code: "PERMISSION_DENIED", reason };
+  }
+
+  const failureCode = code ?? context.errorCode;
+  const harnessReportedFailure =
+    failureCode === "HARNESS_REPORTED_FAILURE" ||
+    context.errorCode === "HARNESS_REPORTED_FAILURE" ||
+    err.name === "HarnessReportedFailure" ||
+    /\bHARNESS_REPORTED_FAILURE\b/.test(rawReason) ||
+    /^Agent '[^']+' failed:/i.test(rawReason);
+  if (harnessReportedFailure) {
+    const transientPreActivity =
+      context.sawAgentActivity !== true && isTransientPiConnectionError(rawReason);
+    return {
+      retryable: transientPreActivity,
+      classification: transientPreActivity ? "transient" : "fatal",
+      code: transientPreActivity
+        ? PRE_AGENT_MODEL_CONNECTION_CODE
+        : failureCode === "HARNESS_REPORTED_FAILURE"
+          ? failureCode
+          : "HARNESS_REPORTED_FAILURE",
+      reason,
+      ...(errorMetadata ? { metadata: errorMetadata } : {}),
+      ...(sandboxId ? { sandboxId } : {}),
+    };
   }
 
   if (TRANSIENT_NETWORK.test(rawReason) || TRANSIENT_DETAIL.test(rawReason)) {

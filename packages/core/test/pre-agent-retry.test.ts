@@ -522,6 +522,262 @@ describe("pre-agent retry boundary", () => {
     );
   });
 
+  test("retries a failed Pi model call that emitted usage but no agent activity", async () => {
+    const provider = setupProvider();
+    const pi = new PiHarnessAdapter();
+    (pi as unknown as { findModelRoutes?: unknown }).findModelRoutes = undefined;
+    let attempts = 0;
+    const connectionFailure = {
+      type: "agent_end",
+      messages: [
+        {
+          role: "assistant",
+          stopReason: "error",
+          errorMessage: "Connection error.: AggregateError (ECONNREFUSED)",
+        },
+      ],
+      willRetry: false,
+    };
+    pi.buildCommand = () => {
+      attempts += 1;
+      const lines =
+        attempts === 1
+          ? [
+              { type: "session", id: "session-failed" },
+              {
+                type: "message_end",
+                message: {
+                  role: "assistant",
+                  stopReason: "error",
+                  errorMessage: "Connection error.: AggregateError (ECONNREFUSED)",
+                  usage: { input: 500, output: 50, cacheRead: 400, cacheWrite: 100, cost: { total: 0.00179 } },
+                },
+              },
+              connectionFailure,
+            ]
+          : [{ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }], willRetry: false }];
+      return {
+        cmd: ["sh", "-c", `${lines.map((line) => `echo '${JSON.stringify(line)}'`).join("\n")}\nexit 0`],
+        env: {},
+      };
+    };
+    const { engine, start, events } = createEngine({ provider, harness: pi });
+    const runId = await start({ prompt: "Do the work" });
+    const run = await engine.executeRun(runId);
+
+    expect(run.status).toBe("succeeded");
+    expect(attempts).toBe(2);
+    expect(provider.allocateCalls).toBe(2);
+    expect(provider.releasedAtAllocate[1]).toContain(provider.handles[0]!.sandboxId);
+    const all = await events(runId);
+    expect(all).toContainEqual(
+      expect.objectContaining({
+        kind: "error",
+        code: "MODEL_CONNECTION_RETRY",
+        fatal: false,
+        metadata: expect.objectContaining({
+          attempt: 1,
+          attempts: 1,
+          maxAttempts: 3,
+          classification: "transient",
+          retryable: true,
+          code: "AGENT_MODEL_CONNECTION",
+          provider: "local",
+          region: "test",
+          image: "local-test",
+          sandboxId: provider.handles[0]!.sandboxId,
+          sandboxUid: 1000,
+          phase: "model_connect",
+        }),
+      }),
+    );
+    expect(all).toContainEqual(
+      expect.objectContaining({
+        kind: "error",
+        code: "PRE_AGENT_RETRY",
+        fatal: false,
+        metadata: expect.objectContaining({
+          attempt: 1,
+          nextAttempt: 2,
+          maxAttempts: 3,
+          classification: "transient",
+          retryable: true,
+          code: "AGENT_MODEL_CONNECTION",
+          provider: "local",
+          region: "test",
+          image: "local-test",
+        }),
+      }),
+    );
+  });
+
+  test("caps pre-activity Pi model connection retries with transient diagnostics", async () => {
+    const provider = setupProvider();
+    const pi = new PiHarnessAdapter();
+    (pi as unknown as { findModelRoutes?: unknown }).findModelRoutes = undefined;
+    let attempts = 0;
+    pi.buildCommand = () => {
+      attempts += 1;
+      const lines = [
+        {
+          type: "message_end",
+          message: {
+            role: "assistant",
+            stopReason: "error",
+            errorMessage: "Connection error.: AggregateError (ECONNREFUSED)",
+            usage: { input: 500, output: 50, cacheRead: 400, cacheWrite: 100 },
+          },
+        },
+        {
+          type: "agent_end",
+          messages: [
+            {
+              role: "assistant",
+              stopReason: "error",
+              errorMessage: "Connection error.: AggregateError (ECONNREFUSED)",
+            },
+          ],
+          willRetry: false,
+        },
+      ];
+      return {
+        cmd: ["sh", "-c", `${lines.map((line) => `echo '${JSON.stringify(line)}'`).join("\n")}\nexit 0`],
+        env: {},
+      };
+    };
+    const { engine, start, events } = createEngine({ provider, harness: pi });
+    const runId = await start({ prompt: "Do the work" });
+    const run = await engine.executeRun(runId);
+
+    expect(run.status).toBe("failed");
+    expect(run.errorCode).toBe("HARNESS_REPORTED_FAILURE");
+    expect(attempts).toBe(3);
+    expect(provider.allocateCalls).toBe(3);
+    expect(run.outputs?.preAgentDiagnostics).toMatchObject({
+      attempts: 3,
+      maxAttempts: 3,
+      classification: "transient",
+      retryable: true,
+      code: "AGENT_MODEL_CONNECTION",
+      phase: "model_connect",
+      provider: "local",
+      region: "test",
+      image: "local-test",
+      sandboxId: provider.handles[2]!.sandboxId,
+      sandboxUid: 1000,
+      retries: [
+        { attempt: 1, code: "AGENT_MODEL_CONNECTION", classification: "transient", retryable: true },
+        { attempt: 2, code: "AGENT_MODEL_CONNECTION", classification: "transient", retryable: true },
+      ],
+    });
+    const all = await events(runId);
+    expect(all.filter((event) => event.kind === "error" && event.code === "MODEL_CONNECTION_RETRY")).toHaveLength(2);
+    expect(all.filter((event) => event.kind === "error" && event.code === "PRE_AGENT_RETRY")).toHaveLength(2);
+    expect(all.at(-1)).toMatchObject({
+      kind: "run_status",
+      status: "failed",
+      metadata: {
+        attempts: 3,
+        classification: "transient",
+        retryable: true,
+        code: "AGENT_MODEL_CONNECTION",
+        provider: "local",
+        region: "test",
+        sandboxId: provider.handles[2]!.sandboxId,
+      },
+    });
+  });
+
+  test("retries a pre-activity HARNESS_REPORTED_FAILURE connection error from the outer error path", async () => {
+    const provider = setupProvider();
+    const pi = new PiHarnessAdapter();
+    (pi as unknown as { findModelRoutes?: unknown }).findModelRoutes = undefined;
+    let attempts = 0;
+    pi.buildCommand = () => {
+      attempts += 1;
+      return {
+        cmd: ["sh", "-c", attempts === 1 ? "echo trigger" : "exit 0"],
+        env: {},
+      };
+    };
+    pi.parseOutputLine = (line) => {
+      if (line.includes("trigger")) {
+        throw Object.assign(
+          new Error("Agent 'pi' failed: Connection error.: AggregateError (ECONNREFUSED)"),
+          { code: "HARNESS_REPORTED_FAILURE" },
+        );
+      }
+      return null;
+    };
+    const { engine, start, events } = createEngine({ provider, harness: pi });
+    const runId = await start({ prompt: "Do the work" });
+    const run = await engine.executeRun(runId);
+
+    expect(run.status).toBe("succeeded");
+    expect(attempts).toBe(2);
+    expect(provider.allocateCalls).toBe(2);
+    expect(provider.releasedAtAllocate[1]).toContain(provider.handles[0]!.sandboxId);
+    expect(await events(runId)).toContainEqual(
+      expect.objectContaining({
+        kind: "error",
+        code: "MODEL_CONNECTION_RETRY",
+        fatal: false,
+        metadata: expect.objectContaining({
+          attempt: 1,
+          classification: "transient",
+          retryable: true,
+          code: "AGENT_MODEL_CONNECTION",
+          provider: "local",
+          sandboxId: provider.handles[0]!.sandboxId,
+        }),
+      }),
+    );
+  });
+
+  test("does not retry a HARNESS_REPORTED_FAILURE connection error after agent activity", async () => {
+    const provider = setupProvider();
+    const pi = new PiHarnessAdapter();
+    (pi as unknown as { findModelRoutes?: unknown }).findModelRoutes = undefined;
+    let attempts = 0;
+    pi.buildCommand = () => {
+      attempts += 1;
+      return { cmd: ["sh", "-c", "echo active; echo trigger"], env: {} };
+    };
+    pi.parseOutputLine = (line) => {
+      if (line.includes("active")) return { kind: "assistant_text", text: "Working" };
+      if (line.includes("trigger")) {
+        throw Object.assign(
+          new Error("Agent 'pi' failed: Connection error.: AggregateError (ECONNREFUSED)"),
+          { code: "HARNESS_REPORTED_FAILURE" },
+        );
+      }
+      return null;
+    };
+    const { engine, start, events } = createEngine({ provider, harness: pi });
+    const runId = await start({ prompt: "Do the work" });
+    const run = await engine.executeRun(runId);
+
+    expect(run.status).toBe("failed");
+    expect(run.errorCode).toBe("HARNESS_REPORTED_FAILURE");
+    expect(attempts).toBe(1);
+    expect(provider.allocateCalls).toBe(1);
+    const all = await events(runId);
+    expect(
+      all.some(
+        (event) =>
+          event.kind === "error" &&
+          (event.code === "PRE_AGENT_RETRY" || event.code === "MODEL_CONNECTION_RETRY"),
+      ),
+    ).toBe(false);
+    expect(run.outputs?.preAgentDiagnostics).toMatchObject({
+      attempts: 1,
+      classification: "fatal",
+      code: "HARNESS_REPORTED_FAILURE",
+      provider: "local",
+      sandboxId: provider.handles[0]!.sandboxId,
+    });
+  });
+
   test("does not retry a model connection failure after agent activity", async () => {
     const provider = setupProvider();
     const pi = new PiHarnessAdapter();
@@ -531,6 +787,72 @@ describe("pre-agent retry boundary", () => {
       attempts += 1;
       const lines = [
         { type: "message_update", assistantMessageEvent: { type: "text_end", content: "Working" } },
+        {
+          type: "agent_end",
+          messages: [
+            {
+              role: "assistant",
+              stopReason: "error",
+              errorMessage: "Connection error.: AggregateError (ECONNREFUSED)",
+            },
+          ],
+          willRetry: false,
+        },
+      ];
+      return {
+        cmd: ["sh", "-c", `${lines.map((line) => `echo '${JSON.stringify(line)}'`).join("\n")}\nexit 0`],
+        env: {},
+      };
+    };
+    const { engine, start, events } = createEngine({ provider, harness: pi });
+    const runId = await start({ prompt: "Do the work" });
+    const run = await engine.executeRun(runId);
+
+    expect(run.status).toBe("failed");
+    expect(run.errorCode).toBe("HARNESS_REPORTED_FAILURE");
+    expect(attempts).toBe(1);
+    expect(provider.allocateCalls).toBe(1);
+    const all = await events(runId);
+    expect(
+      all.some(
+        (event) =>
+          event.kind === "error" &&
+          (event.code === "PRE_AGENT_RETRY" || event.code === "MODEL_CONNECTION_RETRY"),
+      ),
+    ).toBe(false);
+    expect(all.at(-1)).toMatchObject({
+      kind: "run_status",
+      status: "failed",
+      metadata: {
+        attempts: 1,
+        classification: "fatal",
+        code: "HARNESS_REPORTED_FAILURE",
+        provider: "local",
+        region: "test",
+        image: "local-test",
+        sandboxId: provider.handles[0]!.sandboxId,
+        sandboxUid: 1000,
+      },
+    });
+  });
+
+  test("does not retry a model connection failure after a tool call and usage", async () => {
+    const provider = setupProvider();
+    const pi = new PiHarnessAdapter();
+    (pi as unknown as { findModelRoutes?: unknown }).findModelRoutes = undefined;
+    let attempts = 0;
+    pi.buildCommand = () => {
+      attempts += 1;
+      const lines = [
+        {
+          type: "message_end",
+          message: {
+            role: "assistant",
+            stopReason: "toolUse",
+            usage: { input: 500, output: 50, cacheRead: 400, cacheWrite: 100 },
+          },
+        },
+        { type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "true" } },
         {
           type: "agent_end",
           messages: [
@@ -710,6 +1032,29 @@ describe("pre-agent classifier and diagnostics helpers", () => {
     expect(
       classifyPreAgentError(new Error("git: command not found")),
     ).toMatchObject({ retryable: false, classification: "fatal" });
+  });
+
+  test("treats a pre-activity HARNESS_REPORTED_FAILURE Pi connection error as transient", () => {
+    const failure = Object.assign(
+      new Error("Agent 'pi' failed: Connection error.: AggregateError (ECONNREFUSED)"),
+      { code: "HARNESS_REPORTED_FAILURE" },
+    );
+    expect(classifyPreAgentError(failure)).toMatchObject({
+      retryable: true,
+      classification: "transient",
+      code: "AGENT_MODEL_CONNECTION",
+    });
+    expect(classifyPreAgentError(failure, { sawAgentActivity: true })).toMatchObject({
+      retryable: false,
+      classification: "fatal",
+      code: "HARNESS_REPORTED_FAILURE",
+    });
+    expect(
+      classifyPreAgentError({
+        code: "HARNESS_REPORTED_FAILURE",
+        message: "Agent 'pi' failed: Your credit balance is too low (HTTP 400)",
+      }),
+    ).toMatchObject({ retryable: false, classification: "fatal", code: "HARNESS_REPORTED_FAILURE" });
   });
 
   test("builds redacted placement diagnostics and sanitizes credentials", () => {
