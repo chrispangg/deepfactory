@@ -3179,13 +3179,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           prompt,
           triggerSource: body.triggerSource ?? "web",
           ...(body.workspaceId ? { workspaceId: body.workspaceId } : {}),
+          ...(isAuthEnforced && principalUserId ? { ownerUserId: principalUserId } : {}),
           ...(body.startStage ? { startStage: body.startStage } : {}),
           ...(chosen.repo ? { repo: chosen.repo } : {}),
           ...(chosen.factorySource ? { factorySource: chosen.factorySource } : {}),
           ...(chosen.factoryFiles ? { factoryFiles: chosen.factoryFiles } : {}),
           ...(budget ? { budget } : {}),
         });
-        if (isAuthEnforced && principalUserId) {
+        if (isAuthEnforced && principalUserId && !task.ownerUserId) {
           task.ownerUserId = principalUserId;
           await deps.stateStore.tenancy?.setTaskOwner(task.id, principalUserId);
         }
@@ -5759,17 +5760,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             externalRef: body.externalRef,
             parentRunId: body.parentRunId,
             ...(effectiveWorkspaceId ? { workspaceId: effectiveWorkspaceId } : {}),
+            ...(isAuthEnforced && principalUserId ? { ownerUserId: principalUserId } : {}),
             author: getAuthor(body.author),
             ...(body.budget ? { budget: body.budget } : {}),
           },
           { deferWake: sync },
         );
         if (isAuthEnforced && principalUserId) {
-          const owner = parentRun?.ownerUserId && parentRun.ownerUserId !== principalUserId
-            ? principalUserId
-            : principalUserId;
-          created.run.ownerUserId = owner;
-          await deps.stateStore.tenancy?.setRunOwner(created.run.id, owner);
+          created.run.ownerUserId = principalUserId;
+          await deps.stateStore.tenancy?.setRunOwner(created.run.id, principalUserId);
         }
 
         if (sync) {

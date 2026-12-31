@@ -131,6 +131,8 @@ export interface StartTaskRequest {
   prompt: string;
   /** Optional Factory Manager workspace ID owning this Blueprint task. */
   workspaceId?: string;
+  /** User who created this task; used for personal-space authorization. */
+  ownerUserId?: string;
   /** Optional Project Task Board ID linked to this Blueprint task for automatic status/PR syncing. */
   projectTaskId?: string;
   /** Optional explicit normalized Workspace Library paths stage runs are permitted to write. */
@@ -528,6 +530,7 @@ export class BlueprintOrchestrator {
       id: taskId,
       snapshotId,
       ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}),
+      ...(req.ownerUserId ? { ownerUserId: req.ownerUserId } : {}),
       ...(req.factorySource ? { factorySource: req.factorySource } : {}),
       triggerSource: req.triggerSource ?? "cli",
       ...(triggerPayload ? { triggerPayload } : {}),

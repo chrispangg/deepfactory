@@ -181,6 +181,8 @@ export interface CreateCloudRunRequest {
   parentRunId?: string;
   /** Optional Factory Manager workspace ID owning this independent worker run. */
   workspaceId?: string;
+  /** User who created this run; used for personal-space authorization. */
+  ownerUserId?: string;
   /** Optional Project Task Board ID linked to this run for automatic status/PR syncing. */
   projectTaskId?: string;
   /** Optional explicit normalized Workspace Library paths this worker run is permitted to write. */
@@ -744,6 +746,13 @@ export class CloudAgentRunEngine {
     }
 
     const parent = req.parentRunId ? await this.stateStore.getRun(req.parentRunId) : null;
+    const task = req.taskId
+      ? await this.stateStore.getTask(req.taskId)
+      : parent?.taskId
+        ? await this.stateStore.getTask(parent.taskId)
+        : null;
+    const workspaceId = req.workspaceId ?? task?.workspaceId ?? parent?.workspaceId;
+    const ownerUserId = req.ownerUserId ?? task?.ownerUserId ?? parent?.ownerUserId;
     const factorySource = req.factorySource ?? parent?.factorySource;
     const parentVersion = parent && !req.factory ? await this.findFactoryVersion(parent) : undefined;
     const effectiveFactory = req.factory ?? parentVersion?.compiledIr ?? this.factory;
@@ -797,7 +806,8 @@ export class CloudAgentRunEngine {
     const run: RunRecord = {
       id: runId,
       ...(req.taskId ? { taskId: req.taskId } : {}),
-      ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}),
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(ownerUserId ? { ownerUserId } : {}),
       ...(req.parentRunId ? { parentRunId: req.parentRunId } : {}),
       ...(req.sessionId ? { sessionId: req.sessionId } : {}),
       scopePath: req.scopePath ?? [],

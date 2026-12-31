@@ -412,6 +412,63 @@ describe("Phase 2 tenancy, roles and authorization", () => {
 
       // Viewer reads but cannot mutate; owner can promote to editor.
       expect((await ctx.request(`/api/v1/workspaces/${bobWs.id}`, { headers: { cookie: carol.cookie } })).status).toBe(200);
+
+      // Task runs inherit the task's shared workspace, so a viewer can open the task's chat/runs.
+      const sharedTaskRes = await ctx.request("/api/tasks", {
+        method: "POST",
+        headers: { cookie: bob.cookie },
+        body: JSON.stringify({
+          prompt: "Add a database schema migration for shared run visibility",
+          workspaceId: bobWs.id,
+        }),
+      });
+      expect(sharedTaskRes.status).toBe(201);
+      const sharedTaskId = String((sharedTaskRes.body.task as { id: string }).id);
+      expect((sharedTaskRes.body.openGate as { id?: string } | undefined)?.id).toBeTruthy();
+      const sharedTaskDetail = await ctx.request(`/api/tasks/${sharedTaskId}`, {
+        headers: { cookie: carol.cookie },
+      });
+      expect(sharedTaskDetail.status).toBe(200);
+      const sharedTaskRuns = sharedTaskDetail.body.runs as Array<{
+        id: string;
+        workspaceId?: string;
+        ownerUserId?: string;
+      }>;
+      expect(sharedTaskRuns.length).toBeGreaterThan(0);
+      for (const run of sharedTaskRuns) {
+        expect(run.workspaceId).toBe(bobWs.id);
+        expect((await ctx.request(`/api/v1/runs/${run.id}`, { headers: { cookie: carol.cookie } })).status).toBe(200);
+        expect((await ctx.request(`/api/v1/runs/${run.id}`, { headers: { cookie: bob.cookie } })).status).toBe(200);
+        expect((await ctx.request(`/api/v1/runs/${run.id}`, { headers: { cookie: admin.cookie } })).status).toBe(403);
+      }
+
+      // Personal task runs inherit the creator's personal ownership instead of becoming unreadable.
+      const personalTaskRes = await ctx.request("/api/tasks", {
+        method: "POST",
+        headers: { cookie: bob.cookie },
+        body: JSON.stringify({ prompt: "Add a database schema migration for personal run visibility" }),
+      });
+      expect(personalTaskRes.status).toBe(201);
+      const personalTaskId = String((personalTaskRes.body.task as { id: string }).id);
+      const personalTaskDetail = await ctx.request(`/api/tasks/${personalTaskId}`, {
+        headers: { cookie: bob.cookie },
+      });
+      expect(personalTaskDetail.status).toBe(200);
+      expect((personalTaskDetail.body.task as { ownerUserId?: string }).ownerUserId).toBe(bob.userId);
+      const personalTaskRuns = personalTaskDetail.body.runs as Array<{
+        id: string;
+        workspaceId?: string;
+        ownerUserId?: string;
+      }>;
+      expect(personalTaskRuns.length).toBeGreaterThan(0);
+      for (const run of personalTaskRuns) {
+        expect(run.workspaceId).toBeUndefined();
+        expect(run.ownerUserId).toBe(bob.userId);
+        expect((await ctx.request(`/api/v1/runs/${run.id}`, { headers: { cookie: bob.cookie } })).status).toBe(200);
+        expect((await ctx.request(`/api/v1/runs/${run.id}`, { headers: { cookie: carol.cookie } })).status).toBe(403);
+        expect((await ctx.request(`/api/v1/runs/${run.id}`, { headers: { cookie: admin.cookie } })).status).toBe(403);
+      }
+
       for (const [method, path, body] of [
         ["PATCH", `/api/v1/workspaces/${bobWs.id}`, { name: "Viewer edit" }],
         ["POST", `/api/v1/workspaces/${bobWs.id}/messages`, { content: "Viewer message" }],
