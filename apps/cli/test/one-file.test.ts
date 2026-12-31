@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -28,8 +28,13 @@ function start(args: string[], env: Record<string, string> = {}) {
   });
 }
 
-async function run(args: string[], env?: Record<string, string>) {
-  const proc = start(args, env);
+async function run(args: string[], env?: Record<string, string>, cwd = join(root, "repo")) {
+  const proc = Bun.spawn([file, ...args], {
+    cwd,
+    env: { ...getEnv({ home: root }), PATH: "/usr/bin:/bin", ...env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -126,4 +131,53 @@ test("reads nothing from the folder it runs in", async () => {
 
 test("runs a script as Bun, which a sandbox's network forwarder needs when the server is in a container", async () => {
   expect(await run(["-e", "console.log(typeof fetch)"], { BUN_BE_BUN: "1" })).toEqual({ code: 0, stdout: "function\n", stderr: "" });
+});
+
+test("bundles the coordinator skill and runs setup/docs agents from a temp cwd", async () => {
+  const work = join(root, "agent-work");
+  const home = join(root, "home");
+  mkdirSync(work, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  const sourceSkill = readFileSync(
+    resolve(import.meta.dir, "../../../.agents/skills/deepfactory-coordinator/SKILL.md"),
+    "utf8",
+  );
+
+  const docs = await run(["docs", "agents", "--format", "json"], { DEEPFACTORY_NO_SETUP_HINT: "1" }, work);
+  expect(docs.code, docs.stderr).toBe(0);
+  expect(docs.stderr).toBe("");
+  const reference = JSON.parse(docs.stdout) as {
+    version: string;
+    commandGroups: Array<{ group: string }>;
+    examples: string[];
+  };
+  expect((await run(["--version"])).stdout).toBe(`deepfactory ${reference.version}\n`);
+  expect(reference.commandGroups.map((group) => group.group)).toContain("factory");
+  expect(reference.commandGroups.map((group) => group.group)).toContain("setup");
+  expect(reference.examples.join("\n")).toContain("deepfactory api GET /api/v1/factories/<id>/tasks");
+
+  const dry = await run(
+    ["setup", "--agent", "pi", "--project", "--dry-run", "--json"],
+    { HOME: home, DEEPFACTORY_NO_SETUP_HINT: "1" },
+    work,
+  );
+  expect(dry.code, dry.stderr).toBe(0);
+  const target = join(work, ".agents/skills/deepfactory-coordinator/SKILL.md");
+  expect(JSON.parse(dry.stdout)).toMatchObject({
+    dryRun: true,
+    installed: [{ agent: "pi", scope: "project", path: target, action: "would-install" }],
+  });
+  expect(existsSync(target)).toBe(false);
+
+  const installed = await run(
+    ["setup", "--agent", "pi", "--project", "--force"],
+    { HOME: home, DEEPFACTORY_NO_SETUP_HINT: "1" },
+    work,
+  );
+  expect(installed.code, installed.stderr).toBe(0);
+  expect(readFileSync(target, "utf8")).toBe(sourceSkill);
+
+  const help = await run(["--help"]);
+  expect(help.stdout).toContain("deepfactory setup");
+  expect(help.stdout).toContain("deepfactory docs");
 });

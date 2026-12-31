@@ -178,6 +178,35 @@ deepfactory library put MEMORY.md --factory docs --content "# Notes\nPrefer smal
 
 Use `deepfactory gate list --factory docs --status open` and `deepfactory gate respond <gate-id> --factory docs --answer approved` to review human gates with an owner/approver key. A factory-scoped `manager` key can manage Tasks, Runs, and the Library but cannot answer gates or change Factory settings. See the [CLI Reference](/docs/reference/cli#factory-manager-cli-factory-task-runs-blueprint-library-gate-inbox) for every command and flag.
 
+## Use the CLI with a Coding Agent
+
+Coding agents (Claude Code, Codex, Cursor, Pi, and DeepFactory project agents) can drive a Factory through the `deepfactory` CLI. Install or update the bundled coordinator skill and print the version-matched agent reference:
+
+```bash
+deepfactory remote add local http://localhost:4310
+deepfactory setup --agent claude-code --project --dry-run
+deepfactory setup --agent claude-code --project
+# Detect agents instead of naming one: deepfactory setup --project
+# Other targets: --agent cursor | codex | pi ; use --global for user-level installs
+deepfactory docs agents
+deepfactory factory list --format json
+```
+
+Use a factory-scoped **manager** key for coding agents (the CLI redacts keys and never prints them). For scripts and agents, set `DEEPFACTORY_EXIT_CODES=agent` or pass `--exit-codes=agent` so failures use the typed exit-code table (`1` bad input, `2` auth, `3` not found, `4` conflict, `5` timeout, `6` unavailable, `7` rate limited, `8` needs human approval, `9` work failed/cancelled). The coordinator skill guides an agent through the workflow:
+
+```bash
+deepfactory factory status --factory docs --format json
+deepfactory task create "Fix retries" --factory docs --description-file - <<'EOF'
+Reproduce the retry failure, add regression tests, and update mapped docs.
+EOF
+# Creation does not start work; start explicitly when the brief is ready:
+deepfactory task start DF-1 --factory docs --kind blueprint
+deepfactory runs follow <run-id> --exit-codes=agent
+deepfactory inbox --factory docs --format json
+```
+
+**Gates are human-only.** When a run pauses for approval, the agent reads the gate prompt/expectedOutputs with `deepfactory gate list --factory docs --status open --format json`, summarizes the decision to you, and waits. Answer in the Control Plane UI or with an owner/approver key: `deepfactory gate respond <gate-id> --factory docs --answer approved --note "Looks good"`. A manager key cannot answer gates (`403 GATE_APPROVAL_REQUIRES_HUMAN`) and agents must never self-approve. See [Agent Setup & Reference](/docs/reference/cli#agent-setup-and-reference) and [Factory Manager](/docs/cloud-runs/factory-manager) for the full workflow.
+
 ## Next Steps
 
 - Add, test and replace provider keys in [Providers](/docs/foundry-config/providers).

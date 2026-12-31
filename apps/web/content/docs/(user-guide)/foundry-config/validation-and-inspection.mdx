@@ -109,6 +109,18 @@ DeepFactory Doctor:
   [OK] runtime-profile: state=sqlite, artifacts=local-fs, secrets=env, sandbox=docker
 ```
 
+## Agent Setup & Reference
+
+Coding agents driving a Factory can install the bundled coordinator skill and print the version-matched agent reference without a server or network:
+
+```bash
+deepfactory setup --agent pi --project --dry-run
+deepfactory setup --agent pi --project
+deepfactory docs agents --format json
+```
+
+Supported targets are Claude Code (`.claude/skills/` or `~/.claude/skills/`), Cursor (`.cursor/skills/` or `~/.cursor/skills/`), Codex (`.codex/skills/` or `$CODEX_HOME/skills/`) and Pi/DeepFactory project agents (`.agents/skills/` or `~/.pi/agent/skills/`). Existing differing skills require `--force`; `--dry-run` plans without writing, and `setup` never writes keys/config or `AGENTS.md`. See [Agent Setup & Reference](/docs/reference/cli#agent-setup-and-reference) for flags, detection, and JSON output, and [Factory Manager](/docs/cloud-runs/factory-manager) for the coordinator workflow and gate handoff.
+
 ## Recommended CI Gate
 
 Add `validate` and `runners build --dry-run` to your factory repository's pull request workflow:

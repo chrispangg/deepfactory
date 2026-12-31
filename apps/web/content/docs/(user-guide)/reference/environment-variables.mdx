@@ -38,6 +38,7 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 | `DEEPFACTORY_API_TOKEN` | — | Default `--token` Bearer key for the same commands. Never printed; redacted from CLI errors/logs |
 | `DEEPFACTORY_EXIT_CODES` | `legacy` | CLI exit-code mode: `legacy` keeps existing `0/1/2/3/130/143` codes; `agent` maps typed failures to `1`-`9` (`1` bad input, `2` auth, `3` not found, `4` conflict, `5` timeout, `6` unavailable, `7` rate limited, `8` approval required, `9` work failed/cancelled). `--exit-codes` wins over this variable |
 | `DEEPFACTORY_IDEMPOTENCY_KEY` | — | Default `Idempotency-Key` value for mutating CLI requests (`--idempotency-key` wins). Create commands generate one if absent and include it in ambiguous-failure hints. The key is only printed when an ambiguous failure needs it for a safe retry |
+| `DEEPFACTORY_NO_SETUP_HINT` | — | Set to `1` to suppress the stderr hint that suggests `deepfactory setup` when a coding-agent environment marker is present but the coordinator skill is not installed. JSON output (`--format json`, `--json`, `--jq`) suppresses the hint automatically |
 
 ## State, Artifacts & Secrets
 

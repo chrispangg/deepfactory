@@ -58,6 +58,7 @@ import packageJson from "../package.json";
 import { checkRepoFactory } from "./check-repo.ts";
 import { CliError, classifyFetchError, exitCodeFor, type ExitMode, type FailureKind } from "./cli-error.ts";
 import { runApiCommand } from "./api-command.ts";
+import { runDocsCommand } from "./docs-agents.ts";
 import { didYouMeanSuffix } from "./did-you-mean.ts";
 import { runFactoryCommand } from "./factory-commands.ts";
 import { runInboxCommand, runRemoteGateCommand } from "./gate-commands.ts";
@@ -79,6 +80,7 @@ import { bootstrapRuntime, createHarnessesFromConfig } from "./runtime.ts";
 import { ambiguousFailureHint, idempotencyHeaders, idempotencyKeyForCreate, providedIdempotencyKey } from "./safety.ts";
 import { requestRemoteServer, type RequestOptions } from "./server-api.ts";
 import { requestServer } from "./server-request.ts";
+import { runSetupCommand, setupHintFor } from "./setup.ts";
 import { runWorkCommand, WORK_COMMANDS } from "./work.ts";
 
 export interface CliIo {
@@ -184,6 +186,7 @@ const VALUE_FLAGS = new Set([
   "to",
   "run",
   "limit",
+  "agent",
 ]);
 
 const REPEATABLE_FLAGS = new Set([
@@ -196,6 +199,7 @@ const REPEATABLE_FLAGS = new Set([
   "pr-json",
   "add-repo",
   "remove-repo",
+  "agent",
 ]);
 
 function getExplicitFactoryFlag(flags: Record<string, string | boolean>): string | undefined {
@@ -624,6 +628,8 @@ const KNOWN_COMMANDS = [
   "runners",
   "serve",
   "admin-key",
+  "setup",
+  "docs",
   "help",
 ] as const;
 
@@ -700,6 +706,8 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   runners: ["registry", "push", "dry-run", "json"],
   serve: ["host", "port", "web-dir", "runtime", "harness", "sandbox", "db", "artifacts", "secrets-file", "json"],
   "admin-key": ["runtime", "db", "artifacts", "json"],
+  setup: ["agent", "project", "global", "dry-run", "force", "json", "format", "jq"],
+  docs: ["format", "json", "jq"],
   api: ["body", "query", "header", "remote", "server", "token", "idempotency-key", "format", "json", "jq", "exit-codes", "yes", "env-file"],
 };
 
@@ -961,6 +969,10 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return mapped;
       }
     }
+    if (code === 0 && shouldEmitSetupHint(argv, pre)) {
+      const hint = setupHintFor(process.env, process.cwd());
+      if (hint) io.stderr(hint);
+    }
     return code;
   } catch (err) {
     const mapped =
@@ -970,6 +982,19 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     writeCliError(io, errorFlags, err, { mode: exitMode, exitCode: mapped, secrets });
     return mapped;
   }
+}
+
+function shouldEmitSetupHint(
+  argv: string[],
+  pre: Record<string, string | boolean>,
+): boolean {
+  if (pre.help === true) return false;
+  if (pre.json === true || pre.format === "json" || pre.jq !== undefined) return false;
+  if (argv.includes("--help") || argv.includes("-h")) return false;
+  const command = argv[0];
+  if (!command || command.startsWith("-")) return false;
+  if (["setup", "docs", "help"].includes(command)) return false;
+  return true;
 }
 
 function resolveExitModeLocal(flagValue: string | boolean | undefined): ExitMode {
@@ -1021,6 +1046,7 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
     printCommandHelp(io, command, positional);
     return 0;
   }
+  if (command === "docs" && flags.format === "markdown") flags.format = "text";
   normalizeOutputFlags(flags);
   if (!(KNOWN_COMMANDS as readonly string[]).includes(command)) {
     throw new CliError(
@@ -1041,6 +1067,8 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
     const code = await runRemoteCommand(io, positional, flags);
     return code === 0 ? 0 : exitCodeFor("bad_input", code, exitMode);
   }
+  if (command === "docs") return runDocsCommand(io, positional, flags, exitMode);
+  if (command === "setup") return runSetupCommand(io, positional, flags, repeated, exitMode);
   if (command === "api") return runApiCommand(io, positional, flags, repeated, exitMode);
   if (WORK_COMMANDS.has(command)) return runWorkCommand(io, command, positional, flags, repeated, exitMode);
 

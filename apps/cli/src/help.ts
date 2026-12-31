@@ -1,7 +1,7 @@
 import type { CliIo } from "./cli.ts";
 import { COMMAND } from "./names.ts";
 
-const COMMON_OUTPUT_HELP = [
+export const COMMON_OUTPUT_HELP = [
   "Global flags:",
   "  --format text|json        Machine-readable output (--json is an alias for --format json)",
   "  --jq <expr>               Filter JSON output (. / .foo / .foo.bar / .[0] / .[] / | / select(.x == \"y\") / {id,status})",
@@ -17,6 +17,10 @@ export function printGlobalHelp(io: CliIo): void {
   io.stdout(
     [
       `${COMMAND} — Open Factory Spec (v0.2.0) runtime CLI`,
+      "",
+      "Agent setup & reference:",
+      `  ${COMMAND} setup    [--agent <claude-code|cursor|codex|pi>]... [--project|--global] [--dry-run] [--force] [--json]  Install or update the coordinator skill`,
+      `  ${COMMAND} docs     agents [--format text|markdown|json]  Print the agent CLI reference for this version`,
       "",
       "Send work to a server:",
       `  ${COMMAND} remote   [add|use|login|remove] ...        Connect to servers`,
@@ -75,7 +79,7 @@ export function printGlobalHelp(io: CliIo): void {
   );
 }
 
-interface CommandHelp {
+export interface CommandHelp {
   title: string;
   usage: string[];
   description: string;
@@ -83,7 +87,7 @@ interface CommandHelp {
   examples?: string[];
 }
 
-const COMMANDS: Record<string, CommandHelp> = {
+export const COMMAND_HELP: Record<string, CommandHelp> = {
   remote: {
     title: "deepfactory remote",
     usage: [
@@ -121,6 +125,40 @@ const COMMANDS: Record<string, CommandHelp> = {
   stop: { title: "deepfactory stop", usage: ["deepfactory stop [id]"], description: "Stop the selected task/run." },
   list: { title: "deepfactory list", usage: ["deepfactory list [--all] [--limit <n>]"], description: "List this repo's work (needs-you first). --json keeps the { requests: [...] } shape.", flags: [["--all", "All repos"], ["--limit <n>", "How many (default 20)"]] },
   open: { title: "deepfactory open", usage: ["deepfactory open [id]"], description: "Print and open the chat URL." },
+  setup: {
+    title: "deepfactory setup",
+    usage: [
+      `deepfactory setup [--agent <claude-code|cursor|codex|pi>]... [--project|--global] [--dry-run] [--force] [--json]`,
+    ],
+    description:
+      "Install or update the bundled DeepFactory coordinator skill for coding agents. Detects project/global agent environments unless --agent is given; never writes keys, config, or AGENTS.md. Existing differing skills require --force.",
+    flags: [
+      ["--agent <name>", "Target agent; repeatable (claude-code, cursor, codex, pi)"],
+      ["--project/--global", "Install in the git/cwd project or HOME (default: project in a git repo, else global)"],
+      ["--dry-run", "Show planned paths/actions without writing files"],
+      ["--force", "Overwrite an existing coordinator skill that differs from the bundled version"],
+      ["--json", "Machine-readable result { installed, scope, dryRun, nextSteps }"],
+    ],
+    examples: [
+      `deepfactory setup --agent pi --project --dry-run`,
+      `deepfactory setup --agent claude-code --agent cursor --force`,
+      `deepfactory setup --json`,
+    ],
+  },
+  docs: {
+    title: "deepfactory docs",
+    usage: [`deepfactory docs agents [--format text|markdown|json] [--jq <expr>]`],
+    description:
+      "Print a reference for coding agents generated from this CLI version: command groups/flags, exit-code table, JSON/jq/cursor conventions, canonical examples, and setup instructions. Needs no server or network.",
+    flags: [
+      ["--format text|markdown|json", "Output format (default: text markdown-like; markdown is an alias for text)"],
+      ["--jq <expr>", "Filter JSON output (implies --format json)"],
+    ],
+    examples: [
+      `deepfactory docs agents`,
+      `deepfactory docs agents --format json --jq '.commandGroups[].name'`,
+    ],
+  },
   api: {
     title: "deepfactory api",
     usage: [
@@ -323,7 +361,7 @@ function printRecord(io: CliIo, help: CommandHelp, extraSubcommand?: string): vo
 }
 
 export function printCommandHelp(io: CliIo, command: string, positional: string[]): void {
-  const help = COMMANDS[command];
+  const help = COMMAND_HELP[command];
   if (!help) {
     printGlobalHelp(io);
     return;

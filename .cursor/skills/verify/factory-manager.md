@@ -57,3 +57,9 @@
 - UI capability gating for auth-off, global roles, and factory-scoped `owner`/`manager`/`approver`/`viewer` sessions: `apps/web/test/auth-roles.test.ts`.
 - Browser assertions for Factories nav/New factory dialog, sample Task detail linked runs/PRs, canonical Factory Settings save, dark/light mode, and sample mode: `apps/web/e2e/factory-manager.e2e.ts`, `apps/web/e2e/home.e2e.ts`, `apps/web/e2e/chat.e2e.ts`.
 - Real Playwright Chromium before/after screenshots (light/dark) committed under `docs/assets/factory-cli-refinement/`: sidebar + New factory dialog, Manager Task detail linked runs/PRs, and Factory definition selector.
+
+## Coordinator Skill & Agent Setup (Ticket 7)
+
+- CLI-first coordinator skill `.agents/skills/deepfactory-coordinator/SKILL.md`: manager-scoped connect/exit-code workflow, non-triggering `task create` vs explicit `task start --kind blueprint|agent`, unified Runs tracking, human-only gate handoff, PR review/merge, Library maintenance, hosted default manager `factory message`, safe-agent/ticket-brief rules. Canonical examples smoke-tested against a local mock server in `apps/cli/test/factory-cli.test.ts` (Ticket 7 block).
+- `deepfactory setup` installs the embedded skill for Claude Code/Cursor/Codex/Pi project/global targets with `--agent`, `--project`/`--global`, `--dry-run`, `--force`, `--json`, idempotent identical installs, differing-file hash/diff refusal, no-target error, and runtime stderr hint suppression (`DEEPFACTORY_NO_SETUP_HINT`, JSON): `apps/cli/test/agent-cli.test.ts`, `apps/cli/test/one-file.test.ts`.
+- `deepfactory docs agents` prints the version-matched reference from CLI help/exit-code/setup metadata with text/markdown/json formats; docs updated in `reference/cli.mdx`, `quickstart.mdx`, `foundry-config/validation-and-inspection.mdx`, `cloud-runs/factory-manager.mdx`, `reference/environment-variables.mdx`, `developers/contributing.mdx`, and `README.md`. Details in [agent-cli.md](agent-cli.md).

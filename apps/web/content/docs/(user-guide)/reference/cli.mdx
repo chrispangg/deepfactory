@@ -177,6 +177,63 @@ deepfactory api info factories.lst           # unknown operation -> "Did you mea
 
 The catalog covers health/auth/version, repos, Factories, Tasks, Library, Runs (agent & Blueprint, including sessions/followups/cancel/retry/interrupt/children/mailbox), gates, questions, automations, scores, benchmarks, repo secrets, providers/onboarding, platform files/analytics/webhooks, and the multi-agent MCP bridge. A contract test asserts every catalog method/path (and alias) resolves to a real server route.
 
+## Agent Setup and Reference
+
+### `deepfactory docs agents`
+
+Print a compact reference generated from the installed CLI version: command groups and flags, the agent exit-code table, JSON/jq/cursor conventions, canonical Factory/Task/Runs/Library examples, and setup instructions. It needs no server, network, or saved config and exits `0`.
+
+```bash
+deepfactory docs agents
+deepfactory docs agents --format json
+deepfactory docs agents --format json --jq '.commandGroups[].name'
+```
+
+| Flag | Description |
+| --- | --- |
+| `--format text\|markdown\|json` | Output format. Default `text` is markdown-like; `markdown` is an alias for `text`; `json` emits the structured reference (`version`, `connect`, `output`, `exitCodes`, `commandGroups`, `examples`, `setup`, ...) |
+| `--jq <expr>` | Filter JSON output (implies `--format json`) |
+
+The reference is generated from the same command help metadata, exit-code mapping, setup target matrix, and `package.json` version as the shipped CLI, so `deepfactory --version` and `deepfactory docs agents` stay in sync.
+
+### `deepfactory setup`
+
+Install or update the bundled coordinator skill (`.agents/skills/deepfactory-coordinator/SKILL.md`) into coding-agent environments. The skill is embedded in the CLI and single-file binary, so it works from any directory without repository files.
+
+```bash
+deepfactory setup --project --dry-run
+deepfactory setup --agent claude-code --project
+deepfactory setup --agent pi --agent cursor --global --force --json
+```
+
+| Flag | Description |
+| --- | --- |
+| `--agent <name>` | Target agent; repeatable (`claude-code`, `cursor`, `codex`, `pi`). Omit to detect agents in the selected scope |
+| `--project` / `--global` | Install in the project (git root when inside a repository, else current directory) or the user's `HOME`/agent directory. Default: project inside a git repo, otherwise global |
+| `--dry-run` | Show planned paths/actions (`would-install`, `would-update`, `up-to-date`) without writing files or creating directories |
+| `--force` | Overwrite an existing coordinator skill whose content differs from the bundled version |
+| `--json` | Machine-readable result: `{ dryRun, scope, skill, installed: [{ agent, label, scope, path, action, sha256 }], nextSteps }` |
+
+Supported targets:
+
+| Agent | Project path | Global path | Detection markers |
+| --- | --- | --- | --- |
+| `claude-code` | `.claude/skills/deepfactory-coordinator/SKILL.md` | `~/.claude/skills/deepfactory-coordinator/SKILL.md` | `.claude/` dir, `CLAUDECODE` |
+| `cursor` | `.cursor/skills/deepfactory-coordinator/SKILL.md` | `~/.cursor/skills/deepfactory-coordinator/SKILL.md` | `.cursor/` dir, `CURSOR_TRACE_ID`, `CURSOR_AGENT` |
+| `codex` | `.codex/skills/deepfactory-coordinator/SKILL.md` | `$CODEX_HOME/skills/deepfactory-coordinator/SKILL.md` (default `~/.codex/...`) | `.codex/` dir, `CODEX_HOME`, `CODEX_SANDBOX` |
+| `pi` | `.agents/skills/deepfactory-coordinator/SKILL.md` | `~/.pi/agent/skills/deepfactory-coordinator/SKILL.md` (`$PI_CODING_AGENT_DIR/skills/...` when set) | `.agents/` dir, `PI_CODING_AGENT`, `PI_CODING_AGENT_DIR`, `PI_SESSION_*` |
+
+Behavior and safety:
+
+- **Idempotent:** an identical installed skill is reported `up-to-date` and not rewritten. A differing file is never silently overwritten: the CLI prints a concise sha256/line diff summary and exits `1` until you pass `--force`. All targets are checked before any write, so a conflict leaves every target unchanged.
+- **Atomic writes:** missing directories are created only when writing; the file is written to a temporary name in the target directory and renamed into place.
+- **No config/key writes:** `setup` only writes the skill's `SKILL.md`; it never writes API keys, remotes/config, or `AGENTS.md`, and never modifies other files.
+- **No detected target:** without `--agent`, when no marker or installed agent directory is found in the selected scope, the command lists every supported target/path and exits `1` with a concrete `--agent` example.
+- **Next steps:** text output prints installed/updated paths and next commands (`deepfactory docs agents`, `deepfactory remote add <name> <url>`, `deepfactory factory list`).
+- **Runtime hint:** when a known coding-agent environment variable marker is present but the skill is not installed for that context, successful CLI commands print one line on stderr suggesting `deepfactory setup`. It is suppressed automatically in JSON output (`--format json`, `--json`, `--jq`) and by `DEEPFACTORY_NO_SETUP_HINT=1`; stdout stays pure data.
+
+The coordinator skill itself is a CLI-first operational guide for coding agents: discover the Factory, create Tasks without starting work, start Agent/Blueprint Runs explicitly, follow and report them, hand gates to a human/approver, review/merge PRs, and maintain the Library safely. Read `.agents/skills/deepfactory-coordinator/SKILL.md` in the repository for the source, or run `deepfactory docs agents` after installing any version.
+
 ## Factory Validation & Inspection
 
 ### `deepfactory validate [dir]`

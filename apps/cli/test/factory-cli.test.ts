@@ -1818,3 +1818,252 @@ describe("Ticket 5: Remote gates, inbox, scoped auth, and machine contract", () 
     expect(putFail.stderr).toContain("--idempotency-key cli-");
   }, 30_000);
 });
+
+describe("Ticket 7: coordinator skill examples", () => {
+  test("canonical skill workflow works against a local mock server", async () => {
+    const server = await createTestServer();
+    const base = [...serverArgs(server.url), "--format", "json"];
+    const createdFactory = await captureCli(["factory", "create", "--name", "docs", ...base]);
+    expect(createdFactory.code, createdFactory.stderr).toBe(0);
+    const factoryId = (JSON.parse(createdFactory.stdout) as { factory: { id: string } }).factory.id;
+
+    // Task creation with a stdin brief does not start work.
+    const plain = await spawnCliWithStdin(
+      [
+        "task",
+        "create",
+        "Fix retries",
+        "--factory",
+        "docs",
+        "--description-file",
+        "-",
+        ...base,
+      ],
+      "Reproduce the retry failure, add regression tests, and update mapped docs.\n",
+    );
+    expect(plain.code, plain.stderr).toBe(0);
+    const plainJson = JSON.parse(plain.stdout) as {
+      task: { taskKey: string; linkedRunIds: string[] };
+      run?: { id: string };
+      nextCommands: string[];
+    };
+    expect(plainJson.task.taskKey).toBe("DF-1");
+    expect(plainJson.task.linkedRunIds).toEqual([]);
+    expect(plainJson.run).toBeUndefined();
+    const emptyRuns = await captureCli(["runs", "list", "--factory", "docs", ...base]);
+    expect(emptyRuns.code).toBe(0);
+    expect(JSON.parse(emptyRuns.stdout)).toEqual([]);
+
+    // Explicit Blueprint start on the existing Task.
+    const startedBp = await captureCli([
+      "task",
+      "start",
+      "DF-1",
+      "--factory",
+      "docs",
+      "--kind",
+      "blueprint",
+      ...base,
+    ]);
+    expect(startedBp.code, startedBp.stderr).toBe(0);
+    const bpJson = JSON.parse(startedBp.stdout) as {
+      run: { id: string; kind: string; status: string };
+      nextCommands: string[];
+    };
+    expect(bpJson.run.kind).toBe("blueprint");
+    expect(bpJson.nextCommands).toContain(`deepfactory runs follow ${bpJson.run.id}`);
+
+    // Create and start a linked Agent Run.
+    const startedAgent = await captureCli([
+      "task",
+      "create",
+      "Audit retry handling",
+      "--factory",
+      "docs",
+      "--start",
+      "--kind",
+      "agent",
+      "--worker",
+      "implementer",
+      "--harness",
+      "mock",
+      "--prompt",
+      "Audit retry handling and report findings",
+      ...base,
+    ]);
+    expect(startedAgent.code, startedAgent.stderr).toBe(0);
+    const agentJson = JSON.parse(startedAgent.stdout) as {
+      task: { taskKey: string; linkedRunIds: string[] };
+      run: { id: string; kind: string; status: string };
+    };
+    expect(agentJson.run.kind).toBe("agent");
+    expect(agentJson.task.linkedRunIds).toContain(agentJson.run.id);
+
+    const shown = await captureCli(["runs", "show", agentJson.run.id, ...base]);
+    expect(shown.code, shown.stderr).toBe(0);
+    expect(JSON.parse(shown.stdout)).toMatchObject({
+      kind: "agent",
+      run: { id: agentJson.run.id },
+    });
+    const taskRuns = await captureCli(["runs", "list", "--factory", "docs", "--task", "DF-1", ...base]);
+    expect(taskRuns.code).toBe(0);
+    expect((JSON.parse(taskRuns.stdout) as Array<{ id: string }>).map((run) => run.id)).toContain(bpJson.run.id);
+    const events = await captureCli(["runs", "events", bpJson.run.id, ...base]);
+    expect(events.code, events.stderr).toBe(0);
+    expect(Array.isArray(JSON.parse(events.stdout))).toBe(true);
+
+    // Library put/get/rollback.
+    const put1 = await captureCli([
+      "library",
+      "put",
+      "MEMORY.md",
+      "--factory",
+      "docs",
+      "--content",
+      "# Memory v1",
+      "--summary",
+      "initial",
+      ...base,
+    ]);
+    expect(put1.code, put1.stderr).toBe(0);
+    const put2 = await captureCli([
+      "library",
+      "put",
+      "MEMORY.md",
+      "--factory",
+      "docs",
+      "--content",
+      "# Memory v2",
+      "--summary",
+      "update",
+      ...base,
+    ]);
+    expect(put2.code, put2.stderr).toBe(0);
+    const got2 = await captureCli(["library", "get", "MEMORY.md", "--factory", "docs", ...base]);
+    expect(got2.code, got2.stderr).toBe(0);
+    expect((JSON.parse(got2.stdout) as { content: string }).content).toBe("# Memory v2");
+    const rolledBack = await captureCli([
+      "library",
+      "rollback",
+      "MEMORY.md",
+      "--factory",
+      "docs",
+      "--to",
+      "1",
+      "--summary",
+      "restore v1",
+      ...base,
+    ]);
+    expect(rolledBack.code, rolledBack.stderr).toBe(0);
+    const got1 = await captureCli(["library", "get", "MEMORY.md", "--factory", "docs", ...base]);
+    expect((JSON.parse(got1.stdout) as { content: string }).content).toBe("# Memory v1");
+
+    // Factory status, inbox, and hosted manager message.
+    const status = await captureCli(["factory", "status", "--factory", "docs", ...base]);
+    expect(status.code, status.stderr).toBe(0);
+    const statusJson = JSON.parse(status.stdout) as {
+      factory: { id: string; name: string };
+      counts: { tasks: { total: number } };
+    };
+    expect(statusJson.factory).toMatchObject({ id: factoryId, name: "docs" });
+    expect(statusJson.counts.tasks.total).toBe(2);
+    const inbox = await captureCli(["inbox", "--factory", "docs", ...base]);
+    expect(inbox.code, inbox.stderr).toBe(0);
+    expect(Array.isArray(JSON.parse(inbox.stdout))).toBe(true);
+    const message = await captureCli([
+      "factory",
+      "message",
+      "--factory",
+      "docs",
+      "Focus on the retry work first",
+      ...base,
+    ]);
+    expect(message.code, message.stderr).toBe(0);
+
+    // A Blueprint Run pausing on a human gate: list, follow exit 8, and respond.
+    const gateTask = await captureCli([
+      "task",
+      "create",
+      "Schema migration",
+      "--factory",
+      "docs",
+      "--start",
+      "--kind",
+      "blueprint",
+      "--prompt",
+      "Add database schema migration for preferences",
+      ...base,
+    ]);
+    expect(gateTask.code, gateTask.stderr).toBe(0);
+    const gateRunId = (JSON.parse(gateTask.stdout) as { run: { id: string } }).run.id;
+    await waitUntil(async () => {
+      const run = await server.stateStore.getBlueprintRun(gateRunId);
+      return run?.status === "waiting_on_gate";
+    });
+    const gates = await captureCli([
+      "gate",
+      "list",
+      "--factory",
+      "docs",
+      "--status",
+      "open",
+      ...base,
+    ]);
+    expect(gates.code, gates.stderr).toBe(0);
+    const gateRows = JSON.parse(gates.stdout) as Array<{
+      id: string;
+      gateName: string;
+      prompt: string;
+      expectedOutputs: string;
+    }>;
+    const gate = gateRows.find((entry) => entry.gateName === "schema_signoff");
+    expect(gate).toBeDefined();
+    expect(gate!.prompt.length).toBeGreaterThan(0);
+    expect(typeof gate!.expectedOutputs).toBe("string");
+    const followGate = await captureCli([
+      "runs",
+      "follow",
+      gateRunId,
+      "--exit-codes=agent",
+      ...base,
+    ]);
+    expect(followGate.code).toBe(8);
+    const followGateJson = JSON.parse(followGate.stdout) as {
+      kind: string;
+      approvals?: Array<{ stage: string; question: string }>;
+    };
+    expect(followGateJson.kind).toBe("blueprint");
+    expect(followGateJson.approvals?.length).toBeGreaterThan(0);
+    const diff = await captureCli(["runs", "diff", gateRunId, ...base]);
+    expect(diff.code, diff.stderr).toBe(0);
+    expect(JSON.parse(diff.stdout)).toHaveProperty("unifiedDiff");
+    const responded = await captureCli([
+      "gate",
+      "respond",
+      gate!.id,
+      "--factory",
+      "docs",
+      "--answer",
+      "approved",
+      "--note",
+      "Looks good",
+      ...base,
+    ]);
+    expect(responded.code, responded.stderr).toBe(0);
+
+    // REST fallback example.
+    const apiTasks = await captureCli([
+      "api",
+      "GET",
+      `/api/v1/factories/${factoryId}/tasks`,
+      ...base,
+    ]);
+    expect(apiTasks.code, apiTasks.stderr).toBe(0);
+    const apiTasksJson = JSON.parse(apiTasks.stdout) as {
+      tasks: Array<{ title: string }>;
+    };
+    expect(apiTasksJson.tasks.map((task) => task.title)).toEqual(
+      expect.arrayContaining(["Fix retries", "Audit retry handling"]),
+    );
+  }, 30_000);
+});

@@ -25,6 +25,20 @@ deepfactory library put docs/runbook.md --factory storefront --file ./runbook.md
 - `library` manages the versioned Factory Library with text/binary file support, optimistic `--expected-version`/`--if-match`, `--if-not-exists`, revision history, and rollback (which appends a new revision).
 - Human gates stay separate: remote `gate list`/`gate respond` require an owner/approver or global operator/admin key (`manager` gets `403 GATE_APPROVAL_REQUIRES_HUMAN`) and never auto-approve. A factory-scoped `manager` key is the intended credential for coding agents driving Tasks, Runs, and the Library.
 
+### Coding Agent Workflow & Coordinator Skill
+
+Every Factory ships with a default hosted Factory Manager chat/wake loop (`coordinator.enabled: true` by default). A coding agent can coordinate through the CLI with a factory-scoped **manager** key, following the bundled coordinator skill (`.agents/skills/deepfactory-coordinator/SKILL.md`):
+
+```bash
+deepfactory setup --agent claude-code --project   # or cursor | codex | pi; --global for user level
+deepfactory docs agents                           # version-matched command/flag/exit-code reference
+deepfactory factory message --factory storefront "Prioritize the retry bug and record your plan in MEMORY.md"
+```
+
+- Use direct deterministic commands (`task`, `runs`, `library`, `gate list`) for concrete work; use `factory message` when the hosted default Factory Manager should wake to coordinate, update memory/Tasks, or plan. The agent can inspect the manager chat with `deepfactory factory show --factory storefront --messages`.
+- `deepfactory setup` installs the same skill into Claude Code, Codex, Cursor, or Pi/`.agents` project/global locations, is idempotent, supports `--dry-run`/`--json`, and refuses to overwrite a differing existing skill without `--force`. It never writes keys/config or `AGENTS.md`. See [Agent Setup & Reference](/docs/reference/cli#agent-setup-and-reference).
+- **Gate handoff stays human:** when `runs follow`, `inbox`, `factory status`, or `gate list` shows an open gate, the coding agent must not answer it. It reads the gate's `prompt` and `expectedOutputs`, summarizes the decision/risk to the user, and asks the user to approve/revise in the UI or with an approver/owner key via `gate respond`. Only an explicitly user-authorized human answer through an approver/owner credential is allowed; `manager` keys receive `403 GATE_APPROVAL_REQUIRES_HUMAN`, and agent exit-code mode reports `8` (needs human approval) when follow blocks without a TTY.
+
 ## Creating a Factory (Zero YAML)
 
 The Factory Manager is enabled by default (`coordinator.enabled: true` in `runtime.yaml`).
