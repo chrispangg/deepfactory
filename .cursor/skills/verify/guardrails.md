@@ -13,3 +13,4 @@
 - How tokens are counted is in [model-keys.md](model-keys.md).
 - A whole task's limit is in [blueprint-stop-retry-limits.md](blueprint-stop-retry-limits.md).
 - Redaction also finds secrets split by terminal codes or invisible characters, raw or JSON-escaped, personal/invite token shapes (`df_pat_`, `df_inv_`), and leaves other output unchanged. The same test file covers it, with a speed check on large hostile output. It doesn't cover a secret split between two events, which still gets through.
+- Private Factory Manager context is scoped per `(factoryId, userId)`: non-member instance admins get `403` on Factory detail/context, `/api/questions` and SSE filter other users' private questions/messages, personal Factory context is owner-only, and legacy unscoped manager data migrates to the Factory owner: `packages/core/test/factory-private-context.test.ts`.

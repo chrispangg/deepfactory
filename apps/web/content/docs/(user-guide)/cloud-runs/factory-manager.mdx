@@ -5,6 +5,16 @@ description: Run an always-available, non-blocking Factory Manager at /manager f
 
 **Factory Manager** (`/manager?id=<factoryId>`) gives every project or repository a persistent, non-blocking manager chat for incoming work and factory health. Instead of holding a sandbox container open between turns, the Factory Manager dispatches work into independent background worker runs and Blueprint Runs, stays immediately ready for your next message, and wakes automatically when children finish or open human approval gates. Blueprint Runs are then coordinated by their own **Factory Foreman**, while stage workers do the implementation and review.
 
+## Private Manager Context
+
+The `/manager` chat is **Private to you** for every member, including in shared Factories. The shared panels (**Tasks**, **Library**, **Repos**, **Runs**) follow explicit Factory membership roles; each user's Manager transcript, tool activity, wake summaries, questions, preferences and rolling `session_summary` are scoped to `(factoryId, userId)`.
+
+- **Caller-only API:** `GET /api/v1/factories/:id` returns only the caller's `messages`, `managerContext`, `role` and enriched `members`. `GET/PATCH /api/v1/factories/:id/context` reads/patches the caller's own `preferences` (`privateInstructions`, `includeSharedLibrary`) and `sessionSummary`; no route accepts another user's id, and non-members (including instance admins) get `403`.
+- **Isolated SSE and questions:** factory and global SSE streams only deliver `factory_message_updated`/manager question frames owned by the authenticated user; `/api/questions` filters other users' private questions and rejects cross-user answers with `403`.
+- **Prompt isolation:** the Factory Manager turn runner loads only the requesting user's private context/messages; private instructions stay out of other members' prompts and shared Library documents. Background wakes (`child_run_finished`, gate/task hooks) route to the shared Factory owner's private context; user messages and replies stay with their sender. `includeSharedLibrary: false` omits shared `MEMORY.md` from that user's Manager prompt.
+- **UI:** `/manager` labels the chat **Private to you** vs the shared Tasks/Library/Repos/Runs chips, and **Settings → Manager context** edits your private instructions, shared-MEMORY preference and session summary. Legacy unscoped messages/events/questions/session summaries migrate to the Factory owner's private context and the shared `session_summary` column is cleared.
+- **Persistence:** `factory_messages.user_id`, `coordinator_events.user_id`, `user_questions.user_id`, and `factory_user_context` (`preferences_json`, `session_summary`) on SQLite and PostgreSQL migration `0026_factory_user_context_pg.sql`.
+
 ## Driving the Factory Manager from the CLI
 
 Everything on this page is also available remotely through the `deepfactory` CLI ([CLI Reference](/docs/reference/cli#factory-manager-cli-factory-task-runs-blueprint-library-gate-inbox)):

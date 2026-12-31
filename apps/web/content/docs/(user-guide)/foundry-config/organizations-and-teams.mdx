@@ -49,9 +49,19 @@ Personal Factories are owner-only and reject invitations (`409 PERSONAL_FACTORY`
 | Teams | `GET/POST /api/v1/organizations/:id/teams`, `GET/PATCH/DELETE /api/v1/teams/:id` |
 | Team members & invites | `GET/POST /api/v1/teams/:id/members`, `PATCH/DELETE /api/v1/teams/:id/members/:userId`, `GET/POST /api/v1/teams/:id/invitations`, `POST/DELETE /api/v1/teams/:id/invitations/:invitationId/revoke` |
 | Factory members & invites | `GET/POST /api/v1/factories/:id/members`, `PATCH/DELETE /api/v1/factories/:id/members/:userId`, `GET/POST /api/v1/factories/:id/invitations`, `POST/DELETE /api/v1/factories/:id/invitations/:invitationId/revoke` |
-| Acceptance & discovery | `GET /api/v1/invitations/pending`, `POST /api/v1/invitations/accept`, `GET /api/v1/me/factories` (alias `/api/v1/account/factories`) |
+| Invitation lifecycle | `POST /api/v1/organizations/:id/invitations/:invitationId/regenerate` (also teams/Factories), `GET /api/v1/scoped-invitations` (instance admin metadata) |
+| Private Manager context | `GET/PATCH /api/v1/factories/:id/context` (caller-only preferences + session summary) |
+| Acceptance & discovery | `GET /api/v1/invitations/pending`, `POST /api/v1/invitations/accept`, `GET /api/v1/me/factories` (alias `/api/v1/account/factories`), `DELETE /api/v1/factories/:id` (shared Factory only, owner/admin; Personal Factory returns `409 PERSONAL_FACTORY`) |
 
 See the [REST API reference](/docs/reference/rest-api#accounts-personal-api-keys-users-invitations) for request bodies, error codes, and pagination, and [Security & Networking](/docs/self-hosting/security-and-networking#roles) for the full role/capability matrix.
+
+## Control Plane Surfaces
+
+- **Factory switcher** — top bar on desktop and in the sidebar/phone drawer and `/manager` phone header. It groups **Personal Factory** and **Shared Factories** with organization/team context, persists the active selection in `localStorage` (`deepfactory:active-context`), defaults to the user's Personal Factory when available, and supports **New Factory** and **Factories & access**.
+- **Factories & access** (`/settings/factories`, legacy `/settings/workspaces` redirects) — creates organizations/teams/shared Factories, edits member roles (`owner`/`manager`/`approver`/`viewer`), adds existing users by email, creates copyable one-time invite links, and lists pending/expired/revoked invitations with regenerate and revoke actions. Personal Factories are owner-only and show no member/invite/delete controls; shared Factories can be deleted only by owners (or instance/org/team admins with metadata rights) and never by managers/viewers.
+- **Invite acceptance** — `/invite/<token>` (static-export query-safe) validates the one-time token, prefills the invited email in signup/OAuth, shows scope/role/target to signed-in users, blocks email mismatches, and reports used/expired/revoked links.
+- **Settings → Account** summarizes organizations, teams, Personal Factory and shared Factories with role badges and links to Factories & access. **Settings → Admin → Users** keeps account controls and lists scoped invitations (scope/target/role) without granting content access.
+- **Private Factory Manager context** — every member has a private per-`(Factory, user)` Manager conversation, preferences (`privateInstructions`, `includeSharedLibrary`), rolling `session_summary`, questions and SSE delivery. Other members and non-member admins cannot read or answer it. See [Factory Manager](/docs/cloud-runs/factory-manager#private-manager-context).
 
 ## Legacy Migration
 

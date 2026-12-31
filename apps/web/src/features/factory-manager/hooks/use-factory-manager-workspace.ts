@@ -646,6 +646,53 @@ export function useFactoryManagerWorkspace(
     [factoryId],
   );
 
+  const updateManagerContext = useCallback(
+    async (patch: {
+      preferences?: Record<string, unknown>;
+      sessionSummary?: string | null;
+    }): Promise<boolean> => {
+      setActionError(null);
+      if (isSampleMode) {
+        setDetail((current) =>
+          current
+            ? {
+                ...current,
+                managerContext: {
+                  factoryId,
+                  userId: current.managerContext?.userId ?? "local",
+                  preferences: {
+                    ...(current.managerContext?.preferences ?? {}),
+                    ...(patch.preferences ?? {}),
+                  },
+                  ...(patch.sessionSummary !== undefined
+                    ? patch.sessionSummary
+                      ? { sessionSummary: patch.sessionSummary }
+                      : {}
+                    : current.managerContext?.sessionSummary
+                      ? { sessionSummary: current.managerContext.sessionSummary }
+                      : {}),
+                  createdAt: current.managerContext?.createdAt ?? new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                },
+              }
+            : current,
+        );
+        return true;
+      }
+      try {
+        const { context } = await api.updateFactoryContext(factoryId, patch);
+        setDetail((current) =>
+          current ? { ...current, managerContext: context } : current,
+        );
+        return true;
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+        return false;
+      }
+    },
+    [factoryId, isSampleMode],
+  );
+
   return {
     detail,
     projectTasks,
@@ -674,5 +721,6 @@ export function useFactoryManagerWorkspace(
     deleteDocument,
     rollbackDocument,
     promoteFactoryPr,
+    updateManagerContext,
   };
 }

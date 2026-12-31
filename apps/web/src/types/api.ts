@@ -941,14 +941,120 @@ export interface OnboardingUpdateRequest {
   step?: "add-key" | "choose-default" | "done";
 }
 
-// Factory Manager Workspaces (/api/v1/workspaces)
+// Factory Manager (/api/v1/factories)
 export type FactoryStatus = "active" | "paused" | "archived";
 export type FactoryDefinitionMode = "auto" | "repo" | "server";
 export type FactoryMessageRole = "user" | "assistant" | "system";
+export type FactoryKind = "personal" | "shared";
+export type FactoryRole = "owner" | "manager" | "approver" | "viewer";
+export type OrganizationRole = "owner" | "admin" | "member";
+export type TeamRole = "admin" | "member";
+export type InvitationScope = "instance" | "organization" | "team" | "factory";
+
+export interface OrganizationRecord {
+  id: string;
+  name: string;
+  slug?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  role?: OrganizationRole | null;
+}
+
+export interface OrganizationMemberRecord {
+  id?: string;
+  organizationId: string;
+  userId: string;
+  role: OrganizationRole;
+  name?: string;
+  email?: string;
+  createdAt: string;
+}
+
+export interface TeamRecord {
+  id: string;
+  organizationId: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  role?: TeamRole | OrganizationRole | null;
+  memberCount?: number;
+}
+
+export interface TeamMemberRecord {
+  id?: string;
+  teamId: string;
+  userId: string;
+  role: TeamRole;
+  organizationId?: string;
+  name?: string;
+  email?: string;
+  createdAt: string;
+}
+
+export interface FactoryMemberRecord {
+  id?: string;
+  updatedAt?: string;
+  factoryId: string;
+  userId: string;
+  role: FactoryRole;
+  name?: string;
+  email?: string;
+  createdAt: string;
+}
+
+export interface OrganizationFactoryMetadata {
+  id: string;
+  name: string;
+  organizationId?: string;
+  teamId?: string;
+  ownerUserId?: string;
+  kind: FactoryKind;
+  status: FactoryStatus;
+  version: number;
+  memberCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationDetailResponse {
+  organization: OrganizationRecord;
+  members: OrganizationMemberRecord[];
+  teams: TeamRecord[];
+  factories?: OrganizationFactoryMetadata[];
+  settings?: Record<string, unknown>;
+  role: OrganizationRole | null;
+}
+
+export interface TeamDetailResponse {
+  team: TeamRecord;
+  members: TeamMemberRecord[];
+  organizationId?: string;
+}
+
+export interface FactoryUserContextRecord {
+  factoryId: string;
+  userId: string;
+  preferences: Record<string, unknown>;
+  sessionSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FactoryInviteCandidate {
+  userId: string;
+  name: string;
+  email: string;
+  sourceRole?: string;
+}
 
 export interface FactoryRecord {
   id: string;
   name: string;
+  organizationId?: string;
+  teamId?: string;
+  ownerUserId?: string;
+  kind?: FactoryKind;
   goal?: string;
   instructions?: string;
   definitionMode: FactoryDefinitionMode;
@@ -990,6 +1096,7 @@ export interface FactoryMessageRecord {
   seq: number;
   role: FactoryMessageRole;
   content: string;
+  userId?: string;
   toolCalls?: FactoryToolCallSummary[];
   triggerEventIds?: string[];
   usage?: {
@@ -1003,11 +1110,14 @@ export interface FactoryMessageRecord {
 
 export interface FactoryDetailResponse {
   factory: FactoryRecord;
+  role?: FactoryRole | null;
+  members?: FactoryMemberRecord[];
+  managerContext?: FactoryUserContextRecord;
   messages: FactoryMessageRecord[];
   runs: RunRecord[];
   blueprintRuns: BlueprintRunRecord[];
   gates: GateRecord[];
-  /** Open AskUserQuestion records from the workspace's runs and tasks. */
+  /** Open AskUserQuestion records from the Factory's runs and tasks. */
   questions?: UserQuestionRecord[];
 }
 
@@ -1018,6 +1128,8 @@ export interface CreateFactoryRequest {
   repos?: RunRepoSpec[];
   definitionMode?: FactoryDefinitionMode;
   definitionName?: string;
+  organizationId?: string;
+  teamId?: string;
 }
 
 export interface UpdateFactoryRequest {

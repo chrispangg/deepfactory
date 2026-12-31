@@ -14,6 +14,7 @@ The HTTP server is split into two modules in `packages/core/src/`:
 
 Every route under `/api/*` and `/api/v1/*` placed after the auth middleware in `server.ts` automatically inherits:
 - Better Auth session cookie or personal API key authentication (`accounts.resolvePrincipal` / `checkAuthenticatedRequest`).
+- Tenancy UI lives in `apps/web/src/features/tenancy/` (`factory-switcher.tsx`, `factory-access-view.tsx`, `members-invite-panel.tsx`, `utils/roles.ts`), app-layer wiring in `apps/web/src/app/(control-plane)/_components/factory-switcher.tsx` and `/settings/factories`, with persisted active Factory context in `src/lib/active-context.ts`. `src/features/auth/components/invite-accept-view.tsx` handles `/invite/<token>`; private Manager context lives in `features/factory-manager/components/workspace-settings-panel.tsx` and `use-factory-manager-workspace.ts`. Feature code imports only `shared` (`@/components`, `@/lib`, `@/types`) so `bun run imports:check` stays green.
 - RBAC enforcement (`viewer` read-only vs `operator`/`admin` mutations).
 - Cross-site `Sec-Fetch-Site` CSRF rejection on mutating methods.
 

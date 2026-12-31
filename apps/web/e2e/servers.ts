@@ -15,3 +15,4 @@ export const VIEWER_KEY = "e2e-viewer-key";
 export const SHARED_FACTORY_ID = "ws-e2e-shared";
 export const OPERATOR_KEY = "e2e-operator-key";
 export const ADMIN_KEY = "e2e-admin-key";
+export const SAM_KEY = "e2e-sam-key";

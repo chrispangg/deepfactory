@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronRight, FolderGit2, Plus, X } from "lucide-react";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -16,6 +16,8 @@ import { Textarea } from "@/components/ui/textarea";
 import type {
   CreateFactoryRequest,
   FactoryInfo,
+  OrganizationRecord,
+  TeamRecord,
   RunRepoSpec,
   FactoryDefinitionMode,
 } from "@/types/api";
@@ -79,15 +81,23 @@ export function NewFactoryDialog({
   open,
   onOpenChange,
   factory,
+  organizations = [],
+  teams = [],
+  defaultOrganizationId,
   onCreate,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   factory: FactoryInfo | undefined;
+  organizations?: OrganizationRecord[];
+  teams?: TeamRecord[];
+  defaultOrganizationId?: string;
   onCreate: (payload: CreateFactoryRequest) => Promise<boolean>;
 }) {
   const [name, setName] = useState("");
   const [goalAndInstructions, setGoalAndInstructions] = useState("");
+  const [organizationId, setOrganizationId] = useState(defaultOrganizationId ?? "");
+  const [teamId, setTeamId] = useState("");
   const [definitionMode, setDefinitionMode] = useState<FactoryDefinitionMode>("auto");
   const [definitionName, setDefinitionName] = useState("");
   const [repos, setRepos] = useState<RunRepoSpec[]>([]);
@@ -104,6 +114,14 @@ export function NewFactoryDialog({
   const goalInstructionsId = useId();
   const factoryChoiceId = useId();
   const definitionNameId = useId();
+  const organizationIdField = useId();
+  const teamIdField = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    setOrganizationId(defaultOrganizationId ?? "");
+    setTeamId("");
+  }, [open, defaultOrganizationId]);
 
   const knownRepos = factory?.repositories ?? [];
   const attachedKeys = new Set(repos.map(repoKey));
@@ -117,6 +135,8 @@ export function NewFactoryDialog({
     setDefinitionMode("auto");
     setDefinitionName("");
     setRepos([]);
+    setOrganizationId(defaultOrganizationId ?? "");
+    setTeamId("");
     setPickerValue(PICKER_NONE);
     setShowCustomInput(false);
     setCustomRepo("");
@@ -194,6 +214,8 @@ export function NewFactoryDialog({
         ...(instructions ? { instructions } : {}),
         repos: nextRepos,
         definitionMode,
+        ...(organizationId ? { organizationId } : {}),
+        ...(teamId ? { teamId } : {}),
         ...(definitionName.trim() ? { definitionName: definitionName.trim() } : {}),
       });
       if (ok) {
@@ -236,7 +258,7 @@ export function NewFactoryDialog({
             New factory
           </DialogTitle>
           <DialogDescription className="font-sans text-xs text-muted-foreground">
-            Zero-YAML factory for the Factory Manager. Attach 0, 1, or multiple repositories and start coordinating immediately.
+            Factory Manager workspace · 0..N repos.
           </DialogDescription>
         </DialogHeader>
 
@@ -257,6 +279,54 @@ export function NewFactoryDialog({
               className="font-mono text-xs"
             />
           </div>
+
+          {(organizations.length > 0 || teams.length > 0) && (
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label htmlFor={organizationIdField} className={FIELD_LABEL_CLASS}>
+                  Organization
+                </label>
+                <select
+                  id={organizationIdField}
+                  value={organizationId}
+                  onChange={(e) => {
+                    setOrganizationId(e.target.value);
+                    setTeamId("");
+                  }}
+                  disabled={submitting}
+                  className={SELECT_CLASS}
+                >
+                  <option value="">Workspace org</option>
+                  {organizations.map((org) => (
+                    <option key={org.id} value={org.id}>
+                      {org.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor={teamIdField} className={FIELD_LABEL_CLASS}>
+                  Team (optional)
+                </label>
+                <select
+                  id={teamIdField}
+                  value={teamId}
+                  onChange={(e) => setTeamId(e.target.value)}
+                  disabled={submitting || !organizationId}
+                  className={SELECT_CLASS}
+                >
+                  <option value="">No team</option>
+                  {teams
+                    .filter((team) => !organizationId || team.organizationId === organizationId)
+                    .map((team) => (
+                      <option key={team.id} value={team.id}>
+                        {team.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
+          )}
 
           {/* Field 2: Repository(s) — default single picker with None + multi-repo support */}
           <div className="space-y-2">
