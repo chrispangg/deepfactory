@@ -51,7 +51,7 @@ GITHUB_TOKEN=ghp_...
 
 To keep the encryption key for stored provider keys outside the volume, set `DEEPFACTORY_CREDENTIALS_KEY` in `.env` to a comma-separated `<kid>:<base64 of 32 bytes>` list. See [Rotating the Credential Key](/docs/foundry-config/providers#rotating-the-credential-key).
 
-`DEEPFACTORY_API_KEYS`, `DEEPFACTORY_SESSION_SECRET` and `GITHUB_TOKEN` reach the server only when they're set. Without API keys, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log. To check that sign-in is on, see [Checking That Auth Is On](/docs/self-hosting/security-and-networking#checking-that-auth-is-on).
+`DEEPFACTORY_API_KEYS`, `DEEPFACTORY_FACTORY_KEYS`, `DEEPFACTORY_SESSION_SECRET` and `GITHUB_TOKEN` reach the server only when they're set. Without API keys, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log. To check that sign-in is on, see [Checking That Auth Is On](/docs/self-hosting/security-and-networking#checking-that-auth-is-on).
 
 A variable in `.env` does nothing unless the Compose file lists it under the service's `environment:`. To pass on one it doesn't list, such as `GITLAB_TOKEN`, add it in `docker-compose.override.yml`:
 

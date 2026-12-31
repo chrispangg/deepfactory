@@ -310,12 +310,22 @@ auth:
   secureCookie: true    # auto-detects HTTPS when omitted
   apiKeys:
     - user: alice
-      role: admin       # "admin" | "operator" | "viewer"
+      role: admin       # global: "admin" | "operator" | "viewer"
       key: ${ALICE_API_KEY}
     - user: ci-bot
       role: operator
       key: ${CI_API_KEY}
+    - user: agent
+      role: manager      # factory-scoped: "owner" | "manager" | "approver" | "viewer"
+      key: ${AGENT_KEY}
+      factories: [ws-1234, ws-abcd]
+    - user: approver
+      role: approver
+      key: ${APPROVER_KEY}
+      factories: [ws-1234]
 ```
+
+Omit `factories` for a global key. A key with `factories` must name at least one factory ID and use a factory role (`owner`, `manager`, `approver`, or `viewer`); global roles (`admin`, `operator`) cannot be scoped and factory roles cannot omit `factories`. Invalid combinations stop the server with a clear error, without printing key values. Scoped keys only see and act on their factories; see the [permission matrix](/docs/self-hosting/security-and-networking#factory-scoped-keys-roles).
 
 Without `enabled` or any keys, DeepFactory [decides when it starts](/docs/self-hosting/security-and-networking#when-no-keys-are-set).
 

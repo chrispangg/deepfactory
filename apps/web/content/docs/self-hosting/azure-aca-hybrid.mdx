@@ -44,7 +44,7 @@ Repos can't [bring their own factory](/docs/foundry-config/repo-factories#what-t
 | `AZURE_CLIENT_ID` | Entra ID Service Principal application (client) ID with `Azure ContainerApps Session Executor` role on the session pool |
 | `AZURE_CLIENT_SECRET` | Service Principal client secret |
 | `AZURE_ACR_REGISTRY` | Optional Azure Container Registry hostname (e.g. `acme.azurecr.io`) |
-| `DEEPFACTORY_API_KEYS` | Optional. Without it, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log |
+| `DEEPFACTORY_API_KEYS` | Optional. Without it, a new install [makes an admin key](/docs/self-hosting/security-and-networking#when-no-keys-are-set) and prints it in the log. Also accepts scoped `<user>:<role>@<factoryId>:<key>` entries |
 | `DEEPFACTORY_SESSION_SECRET` | Optional secret for signing login cookies |
 | `GITHUB_TOKEN` | Optional GitHub token for private repositories and pull requests (`GH_TOKEN` also works). Can be added in **Settings → Providers** instead of here |
 

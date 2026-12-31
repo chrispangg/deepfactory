@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import type { SandboxLimits, TaskBudget } from "@deepagentsdk/factory-protocol";
-import type { ControlPlaneAuthConfig, RunBudgetConfig } from "./auth-guardrails.ts";
+import {
+  normalizeControlPlaneApiKeyEntry,
+  type ControlPlaneApiKeyEntry,
+  type ControlPlaneAuthConfig,
+  type RunBudgetConfig,
+} from "./auth-guardrails.ts";
 import type { CustomHarnessConfig } from "./custom-harnesses.ts";
 import type { ModelPrices } from "./model-usage.ts";
 import { parseRepoBudget, type RepoBudget } from "./repo-budget.ts";
@@ -407,10 +412,25 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     if (ttl !== undefined) profile.auth.sessionTtlSec = ttl;
     const secureCookie = coerceBoolean((profile.auth as { secureCookie?: unknown }).secureCookie);
     if (secureCookie !== undefined) profile.auth.secureCookie = secureCookie;
-    if (Array.isArray(profile.auth.apiKeys)) {
-      profile.auth.apiKeys = profile.auth.apiKeys.filter(
-        (entry) => typeof entry?.key === "string" && entry.key.trim().length > 0,
-      );
+    if (profile.auth.apiKeys !== undefined) {
+      if (!Array.isArray(profile.auth.apiKeys)) {
+        throw new Error("runtime.yaml 'auth.apiKeys' must be a list.");
+      }
+      const normalized: ControlPlaneApiKeyEntry[] = [];
+      for (let index = 0; index < profile.auth.apiKeys.length; index += 1) {
+        const entry = normalizeControlPlaneApiKeyEntry(
+          profile.auth.apiKeys[index] as {
+            key?: unknown;
+            user?: unknown;
+            role?: unknown;
+            factories?: unknown;
+          },
+          `runtime.yaml 'auth.apiKeys[${index}]'`,
+          { defaultRole: "operator" },
+        );
+        if (entry) normalized.push(entry);
+      }
+      profile.auth.apiKeys = normalized;
     }
   }
 

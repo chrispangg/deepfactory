@@ -6,11 +6,15 @@ import type { NormalizedEvent, UsageMetrics } from "@deepagentsdk/factory-protoc
 // ---------------------------------------------------------------------------
 
 export type AuthRole = "admin" | "operator" | "viewer";
+export type FactoryRole = "owner" | "manager" | "approver" | "viewer";
+export type PrincipalRole = AuthRole | FactoryRole;
 
 export interface ControlPlaneApiKeyEntry {
   key: string;
   user: string;
-  role: AuthRole;
+  role: PrincipalRole;
+  /** Undefined = all factories (global key); non-empty = only these factory IDs. */
+  factories?: string[];
 }
 
 export interface ControlPlaneAuthConfig {
@@ -35,22 +39,66 @@ export interface ResolvedControlPlaneAuthConfig {
 
 export interface AuthenticatedPrincipal {
   user: string;
-  role: AuthRole;
+  role: PrincipalRole;
   method: "bearer" | "api-key" | "query-token" | "session-cookie";
+  /** Undefined = all factories (global key); non-empty = only these factory IDs. */
+  factories?: string[];
 }
 
 export type AuthCheckResult =
   | { ok: true; authEnabled: false; principal: null }
   | { ok: true; authEnabled: true; principal: AuthenticatedPrincipal }
-  | { ok: false; status: 401 | 403; error: string };
+  | { ok: false; status: 401 | 403; error: string; code?: string };
 
 export const SESSION_COOKIE_NAME = "sf_session";
 const SESSION_TOKEN_PREFIX = "sf_sess_";
 const DEFAULT_SESSION_TTL_SEC = 7 * 24 * 60 * 60;
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-function isValidRole(value: string): value is AuthRole {
+export function isAuthRole(value: unknown): value is AuthRole {
   return value === "admin" || value === "operator" || value === "viewer";
+}
+
+export function isFactoryRole(value: unknown): value is FactoryRole {
+  return value === "owner" || value === "manager" || value === "approver" || value === "viewer";
+}
+
+export function isFactoryScopedPrincipal(
+  principal: Pick<AuthenticatedPrincipal, "factories"> | null | undefined,
+): boolean {
+  return Array.isArray(principal?.factories);
+}
+
+/** Whether a principal may read a resource owned by `factoryId`. Global keys and auth-off allow all. */
+export function isFactoryInScope(
+  principal: AuthenticatedPrincipal | null | undefined,
+  factoryId: string | undefined,
+): boolean {
+  if (!principal) return true;
+  if (principal.factories === undefined) return true;
+  return Boolean(factoryId && principal.factories.includes(factoryId));
+}
+
+/** Normalizes a factory scope list, rejecting empty/invalid IDs. */
+export function normalizeFactoryIds(raw: unknown, label: string): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`${label} must be a non-empty list of factory IDs.`);
+  }
+  const ids: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      throw new Error(`${label} entries must be non-empty strings.`);
+    }
+    const id = item.trim();
+    if (!id) {
+      throw new Error(`${label} entries must be non-empty strings.`);
+    }
+    if (/[+\s,@]/.test(id)) {
+      throw new Error(`${label} contains an invalid factory ID '${id}'.`);
+    }
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
 }
 
 function sha256Buffer(value: string): Buffer {
@@ -77,32 +125,95 @@ function signSessionPayload(encodedPayload: string, secret: string): string {
   return toBase64Url(createHmac("sha256", secret).update(encodedPayload).digest());
 }
 
-/**
- * Parses comma-separated `DEEPFACTORY_API_KEYS` entries.
- * Supports either bare `<key>` (defaults to user `admin`, role `admin`)
- * or `<user>:<role>:<key>` where role is `admin` | `operator` | `viewer`.
- */
-export function parseApiKeysEnv(raw: string | undefined): ControlPlaneApiKeyEntry[] {
+function parseRoleSegment(
+  raw: string,
+  context: string,
+  opts?: { requireScope?: boolean },
+): { role: PrincipalRole; factories?: string[] } {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error(`${context}: role is required.`);
+  const at = trimmed.indexOf("@");
+  if (at !== -1) {
+    if (trimmed.indexOf("@", at + 1) !== -1) {
+      throw new Error(`${context}: role segment '${trimmed}' has more than one '@'.`);
+    }
+    const rolePart = trimmed.slice(0, at).trim();
+    const factoriesPart = trimmed.slice(at + 1).trim();
+    if (!isFactoryRole(rolePart)) {
+      throw new Error(
+        `${context}: role '${rolePart || "(empty)"}' cannot be scoped to factories. Use owner, manager, approver, or viewer.`,
+      );
+    }
+    if (!factoriesPart) {
+      throw new Error(`${context}: expected at least one factory ID after '@' in role '${trimmed}'.`);
+    }
+    const factories = normalizeFactoryIds(factoriesPart.split("+"), `${context} factories`);
+    return { role: rolePart, factories };
+  }
+  if (isAuthRole(trimmed)) {
+    if (opts?.requireScope) {
+      throw new Error(
+        `${context}: role '${trimmed}' is global; factory-scoped keys need <owner|manager|approver|viewer>@<factoryId>[+<factoryId>...].`,
+      );
+    }
+    return { role: trimmed };
+  }
+  if (isFactoryRole(trimmed)) {
+    throw new Error(
+      `${context}: factory role '${trimmed}' requires '@<factoryId>[+<factoryId>...].`,
+    );
+  }
+  throw new Error(
+    `${context}: unknown role '${trimmed}'. Expected admin, operator, viewer, or a factory role (owner, manager, approver, viewer) with '@<factoryId>'.`,
+  );
+}
+
+function parseApiKeyEntriesEnv(
+  raw: string | undefined,
+  opts: { envName: string; requireFactoryScope?: boolean },
+): ControlPlaneApiKeyEntry[] {
   if (!raw || !raw.trim()) return [];
   const entries: ControlPlaneApiKeyEntry[] = [];
   let bareCount = 0;
+  const formatError = `${opts.envName} entries must look like <user>:<owner|manager|approver|viewer>@<factoryId>[+<factoryId>...]:<key>.`;
 
-  for (const part of raw.split(",")) {
+  for (const [index, part] of raw.split(",").entries()) {
     const trimmed = part.trim();
     if (!trimmed) continue;
+    const context = `${opts.envName} entry ${index + 1}`;
 
     const firstColon = trimmed.indexOf(":");
     const secondColon = firstColon >= 0 ? trimmed.indexOf(":", firstColon + 1) : -1;
     if (firstColon > 0 && secondColon > firstColon + 1) {
       const user = trimmed.slice(0, firstColon).trim();
-      const maybeRole = trimmed.slice(firstColon + 1, secondColon).trim();
+      const roleSegment = trimmed.slice(firstColon + 1, secondColon).trim();
       const key = trimmed.slice(secondColon + 1).trim();
-      if (user && isValidRole(maybeRole) && key) {
-        entries.push({ user, role: maybeRole, key });
-        continue;
+      if (user && key) {
+        const looksLikeRole =
+          opts.requireFactoryScope ||
+          roleSegment.includes("@") ||
+          isAuthRole(roleSegment) ||
+          isFactoryRole(roleSegment);
+        if (looksLikeRole) {
+          const parsed = parseRoleSegment(roleSegment, context, {
+            requireScope: opts.requireFactoryScope,
+          });
+          entries.push({
+            user,
+            role: parsed.role,
+            key,
+            ...(parsed.factories ? { factories: parsed.factories } : {}),
+          });
+          continue;
+        }
       }
     }
 
+    if (opts.requireFactoryScope) {
+      throw new Error(`${context}: ${formatError}`);
+    }
+
+    // Keep the legacy bare-key behavior for DEEPFACTORY_API_KEYS.
     bareCount += 1;
     entries.push({
       user: bareCount === 1 ? "admin" : `api-user-${bareCount}`,
@@ -112,6 +223,79 @@ export function parseApiKeysEnv(raw: string | undefined): ControlPlaneApiKeyEntr
   }
 
   return entries;
+}
+
+/**
+ * Parses comma-separated `DEEPFACTORY_API_KEYS` entries.
+ * Supports bare `<key>` (defaults to user `admin`, role `admin`), `<user>:<role>:<key>`
+ * where role is `admin` | `operator` | `viewer`, or an optional factory scope
+ * `<user>:<role>@<factoryId>[+<factoryId>...]:<key>`.
+ */
+export function parseApiKeysEnv(raw: string | undefined): ControlPlaneApiKeyEntry[] {
+  return parseApiKeyEntriesEnv(raw, { envName: "DEEPFACTORY_API_KEYS" });
+}
+
+/** Parses comma-separated factory-scoped `DEEPFACTORY_FACTORY_KEYS` entries. */
+export function parseFactoryKeysEnv(raw: string | undefined): ControlPlaneApiKeyEntry[] {
+  return parseApiKeyEntriesEnv(raw, {
+    envName: "DEEPFACTORY_FACTORY_KEYS",
+    requireFactoryScope: true,
+  });
+}
+
+/** Validates and normalizes one runtime.yaml or programmatic API key entry. */
+export function normalizeControlPlaneApiKeyEntry(
+  entry:
+    | {
+        key?: unknown;
+        user?: unknown;
+        role?: unknown;
+        factories?: unknown;
+      }
+    | null
+    | undefined,
+  label: string,
+  opts?: { defaultUser?: string; defaultRole?: PrincipalRole },
+): ControlPlaneApiKeyEntry | null {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error(`${label} must be an object with 'key' and 'role'.`);
+  }
+  const rawKey = entry.key;
+  if (typeof rawKey !== "string") return null;
+  const key = rawKey.trim();
+  if (!key) return null;
+
+  const user =
+    typeof entry.user === "string" && entry.user.trim()
+      ? entry.user.trim()
+      : (opts?.defaultUser ?? "api-user");
+
+  const rawRole = entry.role;
+  if (rawRole !== undefined && typeof rawRole !== "string") {
+    throw new Error(`${label}.role must be a string.`);
+  }
+  const roleText = typeof rawRole === "string" ? rawRole.trim() : "";
+
+  if (entry.factories !== undefined) {
+    if (!isFactoryRole(roleText)) {
+      throw new Error(
+        `${label}: role '${roleText || "(missing)"}' cannot be limited to factories. Use owner, manager, approver, or viewer.`,
+      );
+    }
+    const factories = normalizeFactoryIds(entry.factories, `${label}.factories`);
+    return { key, user, role: roleText, factories };
+  }
+
+  const role = roleText || opts?.defaultRole || "operator";
+  if (isAuthRole(role)) {
+    return { key, user, role };
+  }
+  if (isFactoryRole(role)) {
+    throw new Error(`${label}: factory role '${role}' requires a non-empty 'factories' list.`);
+  }
+  throw new Error(
+    `${label}: unknown role '${role}'. Expected admin, operator, viewer, or a factory role with 'factories'.`,
+  );
 }
 
 function isResolvedConfig(
@@ -143,15 +327,20 @@ export function resolveControlPlaneAuthConfig(
   if (isResolvedConfig(config)) return config;
 
   const normalizedConfigKeys: ControlPlaneApiKeyEntry[] = [];
-  for (const entry of config?.apiKeys ?? []) {
-    const key = typeof entry?.key === "string" ? entry.key.trim() : "";
-    if (!key) continue;
-    const user = typeof entry.user === "string" && entry.user.trim() ? entry.user.trim() : "api-user";
-    const role: AuthRole = isValidRole(entry.role) ? entry.role : "operator";
-    normalizedConfigKeys.push({ key, user, role });
+  const configKeys = config?.apiKeys ?? [];
+  for (let index = 0; index < configKeys.length; index += 1) {
+    const normalized = normalizeControlPlaneApiKeyEntry(
+      configKeys[index],
+      `auth.apiKeys[${index}]`,
+      { defaultRole: "operator" },
+    );
+    if (normalized) normalizedConfigKeys.push(normalized);
   }
 
-  const envKeys = parseApiKeysEnv(env.DEEPFACTORY_API_KEYS);
+  const envKeys = [
+    ...parseApiKeysEnv(env.DEEPFACTORY_API_KEYS),
+    ...parseFactoryKeysEnv(env.DEEPFACTORY_FACTORY_KEYS),
+  ];
   const mergedKeys: ControlPlaneApiKeyEntry[] = [...normalizedConfigKeys];
   for (const envEntry of envKeys) {
     if (!mergedKeys.some((existing) => constantTimeEquals(existing.key, envEntry.key))) {
@@ -206,19 +395,31 @@ export function verifyApiKey(
 
 export interface SessionCookiePayload {
   user: string;
-  role: AuthRole;
+  role: PrincipalRole;
   exp: number;
+  /** Present only for factory-scoped sessions; absence means a global session. */
+  factories?: string[];
 }
 
 export function createSessionCookieValue(
-  principal: { user: string; role: AuthRole },
+  principal: { user: string; role: PrincipalRole; factories?: string[] },
   secret: string,
   ttlSec = DEFAULT_SESSION_TTL_SEC,
 ): string {
+  let factories: string[] | undefined;
+  if (principal.factories !== undefined) {
+    if (!isFactoryRole(principal.role)) {
+      throw new Error(`Role '${principal.role}' cannot be scoped to factories in a session cookie.`);
+    }
+    factories = normalizeFactoryIds(principal.factories, "session factories");
+  } else if (!isAuthRole(principal.role)) {
+    throw new Error(`Factory role '${principal.role}' requires a factories scope in a session cookie.`);
+  }
   const payload: SessionCookiePayload = {
     user: principal.user,
     role: principal.role,
     exp: Math.floor(Date.now() / 1000) + ttlSec,
+    ...(factories ? { factories } : {}),
   };
   const encoded = toBase64Url(JSON.stringify(payload));
   const sig = signSessionPayload(encoded, secret);
@@ -248,10 +449,22 @@ export function verifySessionCookieValue(
   try {
     const parsed = JSON.parse(fromBase64Url(encoded).toString("utf8")) as Partial<SessionCookiePayload>;
     if (typeof parsed.user !== "string" || !parsed.user.trim()) return null;
-    if (typeof parsed.role !== "string" || !isValidRole(parsed.role)) return null;
+    if (typeof parsed.role !== "string") return null;
     if (typeof parsed.exp !== "number" || !Number.isFinite(parsed.exp)) return null;
     if (parsed.exp < nowSec) return null;
-    return { user: parsed.user, role: parsed.role, exp: parsed.exp };
+    let factories: string[] | undefined;
+    if (parsed.factories !== undefined) {
+      if (!isFactoryRole(parsed.role)) return null;
+      factories = normalizeFactoryIds(parsed.factories, "session factories");
+    } else if (!isAuthRole(parsed.role)) {
+      return null;
+    }
+    return {
+      user: parsed.user,
+      role: parsed.role as PrincipalRole,
+      exp: parsed.exp,
+      ...(factories ? { factories } : {}),
+    };
   } catch {
     return null;
   }
@@ -310,6 +523,18 @@ function isSseStreamRequest(req: Request, url: URL): boolean {
   return accept.includes("text/event-stream");
 }
 
+function principalFromEntry(
+  entry: ControlPlaneApiKeyEntry,
+  method: AuthenticatedPrincipal["method"],
+): AuthenticatedPrincipal {
+  return {
+    user: entry.user,
+    role: entry.role,
+    method,
+    ...(entry.factories ? { factories: [...entry.factories] } : {}),
+  };
+}
+
 /**
  * Extracts and validates caller credentials without enforcing HTTP method RBAC.
  * Used by `GET /api/auth/me` and internally by `authenticateRequest`.
@@ -326,18 +551,14 @@ export function authenticateCredentials(
   if (authHeader.toLowerCase().startsWith("bearer ")) {
     const token = authHeader.slice(7).trim();
     const matched = verifyApiKey(token, resolved);
-    if (matched) {
-      return { user: matched.user, role: matched.role, method: "bearer" };
-    }
+    if (matched) return principalFromEntry(matched, "bearer");
   }
 
   // 2. X-API-Key: <key>
   const apiKeyHeader = req.headers.get("x-api-key");
   if (apiKeyHeader) {
     const matched = verifyApiKey(apiKeyHeader, resolved);
-    if (matched) {
-      return { user: matched.user, role: matched.role, method: "api-key" };
-    }
+    if (matched) return principalFromEntry(matched, "api-key");
   }
 
   // 3. ?token=<key> for SSE EventSource endpoints
@@ -346,9 +567,7 @@ export function authenticateCredentials(
     const queryToken = url.searchParams.get("token");
     if (queryToken) {
       const matched = verifyApiKey(queryToken, resolved);
-      if (matched) {
-        return { user: matched.user, role: matched.role, method: "query-token" };
-      }
+      if (matched) return principalFromEntry(matched, "query-token");
     }
   }
 
@@ -358,7 +577,12 @@ export function authenticateCredentials(
   if (sessionCookie) {
     const verified = verifySessionCookieValue(sessionCookie, resolved.sessionSecret);
     if (verified) {
-      return { user: verified.user, role: verified.role, method: "session-cookie" };
+      return {
+        user: verified.user,
+        role: verified.role,
+        method: "session-cookie",
+        ...(verified.factories ? { factories: [...verified.factories] } : {}),
+      };
     }
   }
 
@@ -388,9 +612,19 @@ export function authenticateRequest(
   }
 
   if (MUTATING_METHODS.has(req.method.toUpperCase()) && principal.role === "viewer") {
+    const pathname = new URL(req.url).pathname;
+    if (/^\/api\/gates\/[^/]+\/respond$/.test(pathname)) {
+      return {
+        ok: false,
+        status: 403,
+        code: "GATE_APPROVAL_REQUIRES_HUMAN",
+        error: `Forbidden: role '${principal.role}' cannot answer approval gates. Use an owner, approver, or global operator/admin key, or answer in the web app.`,
+      };
+    }
     return {
       ok: false,
       status: 403,
+      code: "FORBIDDEN_ROLE",
       error: `Forbidden: role '${principal.role}' has read-only access and cannot perform ${req.method.toUpperCase()} requests.`,
     };
   }
@@ -405,15 +639,204 @@ export function authenticateRequest(
 export function requireAdminRole(
   authEnabled: boolean,
   principal: AuthenticatedPrincipal | null,
-): { ok: true } | { ok: false; status: 403; error: string } {
+): { ok: true } | { ok: false; status: 403; error: string; code: "FORBIDDEN_ROLE" } {
   if (!authEnabled) return { ok: true };
-  if (principal?.role === "admin") return { ok: true };
+  if (principal?.role === "admin" && principal.factories === undefined) return { ok: true };
   const role = principal?.role ?? "unauthenticated";
   return {
     ok: false,
     status: 403,
     error: `Forbidden: role '${role}' does not have admin access.`,
+    code: "FORBIDDEN_ROLE",
   };
+}
+
+export type FactoryCapability =
+  | "read"
+  | "manageFactory"
+  | "manageTasks"
+  | "manageRuns"
+  | "manageLibrary"
+  | "messageManager"
+  | "answerGate"
+  | "createFactory";
+
+export type AuthorizationDenied = {
+  ok: false;
+  status: 401 | 403;
+  error: string;
+  code: "FORBIDDEN_SCOPE" | "FORBIDDEN_ROLE" | "GATE_APPROVAL_REQUIRES_HUMAN";
+};
+
+export type AuthorizationResult = { ok: true } | AuthorizationDenied;
+
+const FACTORY_ROLE_CAPABILITIES: Record<FactoryRole, ReadonlySet<FactoryCapability>> = {
+  owner: new Set([
+    "read",
+    "manageFactory",
+    "manageTasks",
+    "manageRuns",
+    "manageLibrary",
+    "messageManager",
+    "answerGate",
+  ]),
+  manager: new Set([
+    "read",
+    "manageTasks",
+    "manageRuns",
+    "manageLibrary",
+    "messageManager",
+  ]),
+  approver: new Set(["read", "answerGate"]),
+  viewer: new Set(["read"]),
+};
+
+function roleAllowsCapability(
+  role: PrincipalRole,
+  scoped: boolean,
+  capability: FactoryCapability,
+): boolean {
+  if (!scoped) {
+    if (role === "admin" || role === "operator") return true;
+    if (role === "viewer") return capability === "read";
+    return false;
+  }
+  if (!isFactoryRole(role)) return false;
+  if (capability === "createFactory") return false;
+  return FACTORY_ROLE_CAPABILITIES[role].has(capability);
+}
+
+function deniedAuthorization(
+  role: string,
+  capability: FactoryCapability,
+  detail?: string,
+): AuthorizationDenied {
+  if (capability === "answerGate") {
+    return {
+      ok: false,
+      status: 403,
+      code: "GATE_APPROVAL_REQUIRES_HUMAN",
+      error: `Forbidden: role '${role}' cannot answer approval gates. Use an owner, approver, or global operator/admin key, or answer in the web app.`,
+    };
+  }
+  if (capability === "createFactory") {
+    return {
+      ok: false,
+      status: 403,
+      code: "FORBIDDEN_ROLE",
+      error: detail ?? `Forbidden: role '${role}' cannot create factories.`,
+    };
+  }
+  return {
+    ok: false,
+    status: 403,
+    code: "FORBIDDEN_ROLE",
+    error: detail ?? `Forbidden: role '${role}' cannot perform this action.`,
+  };
+}
+
+/**
+ * Central factory-scope authorization helper. Auth-off allows everything; global admin/operator
+ * can do everything, global viewer is read-only, and scoped keys must include the factory ID and
+ * satisfy their factory role capability matrix.
+ */
+export function authorizeFactory(
+  _req: Request | null | undefined,
+  principal: AuthenticatedPrincipal | null,
+  authEnabled: boolean,
+  factoryId: string | null | undefined,
+  capability: FactoryCapability,
+): AuthorizationResult {
+  if (!authEnabled) return { ok: true };
+  if (!principal) {
+    return {
+      ok: false,
+      status: 401,
+      code: "FORBIDDEN_ROLE",
+      error: "Authentication required.",
+    };
+  }
+
+  const scoped = principal.factories !== undefined;
+  if (!scoped) {
+    if (!isAuthRole(principal.role)) {
+      return {
+        ok: false,
+        status: 403,
+        code: "FORBIDDEN_ROLE",
+        error: `Forbidden: role '${principal.role}' requires a factories scope.`,
+      };
+    }
+    if (roleAllowsCapability(principal.role, false, capability)) return { ok: true };
+    return deniedAuthorization(principal.role, capability);
+  }
+
+  if (!isFactoryRole(principal.role)) {
+    return {
+      ok: false,
+      status: 403,
+      code: "FORBIDDEN_ROLE",
+      error: `Forbidden: role '${principal.role}' cannot have a factory scope.`,
+    };
+  }
+  if (capability === "createFactory") {
+    return {
+      ok: false,
+      status: 403,
+      code: "FORBIDDEN_ROLE",
+      error: "Forbidden: factory-scoped keys cannot create factories.",
+    };
+  }
+  const allowedFactories = principal.factories ?? [];
+  if (!factoryId || !allowedFactories.includes(factoryId)) {
+    return {
+      ok: false,
+      status: 403,
+      code: "FORBIDDEN_SCOPE",
+      error: factoryId
+        ? `Forbidden: key is not scoped to factory '${factoryId}'.`
+        : "Forbidden: a factory ID is required for this factory-scoped key.",
+    };
+  }
+  if (roleAllowsCapability(principal.role, true, capability)) return { ok: true };
+  return deniedAuthorization(
+    principal.role,
+    capability,
+    `Forbidden: factory role '${principal.role}' cannot perform this action on factory '${factoryId}'.`,
+  );
+}
+
+/**
+ * Role-only check for server-level actions that are not tied to one factory (for example a repo
+ * check before starting work). Scoped roles keep their factory-role capabilities, but no factory
+ * membership check is made here.
+ */
+export function authorizeFactoryCapability(
+  _req: Request | null | undefined,
+  principal: AuthenticatedPrincipal | null,
+  authEnabled: boolean,
+  capability: FactoryCapability,
+): AuthorizationResult {
+  if (!authEnabled) return { ok: true };
+  if (!principal) {
+    return {
+      ok: false,
+      status: 401,
+      code: "FORBIDDEN_ROLE",
+      error: "Authentication required.",
+    };
+  }
+  const scoped = principal.factories !== undefined;
+  if (scoped ? !isFactoryRole(principal.role) : !isAuthRole(principal.role)) {
+    return {
+      ok: false,
+      status: 403,
+      code: "FORBIDDEN_ROLE",
+      error: `Forbidden: role '${principal.role}' has an invalid scope.`,
+    };
+  }
+  if (roleAllowsCapability(principal.role, scoped, capability)) return { ok: true };
+  return deniedAuthorization(principal.role, capability);
 }
 
 // ---------------------------------------------------------------------------

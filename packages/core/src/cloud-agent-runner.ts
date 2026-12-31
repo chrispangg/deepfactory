@@ -779,6 +779,13 @@ export class CloudAgentRunEngine {
     }
 
     const parent = req.parentRunId ? await this.stateStore.getRun(req.parentRunId) : null;
+    let inheritedFactoryId = req.factoryId;
+    if (!inheritedFactoryId && parent) {
+      inheritedFactoryId = parent.factoryId;
+      if (!inheritedFactoryId && parent.blueprintRunId) {
+        inheritedFactoryId = (await this.stateStore.getBlueprintRun(parent.blueprintRunId))?.factoryId;
+      }
+    }
     const definitionSource = req.definitionSource ?? parent?.definitionSource;
     const parentVersion = parent && !req.factory ? await this.findFactoryVersion(parent) : undefined;
     const effectiveFactory = req.factory ?? parentVersion?.compiledIr ?? this.factory;
@@ -832,7 +839,7 @@ export class CloudAgentRunEngine {
     const run: RunRecord = {
       id: runId,
       ...(req.blueprintRunId ? { blueprintRunId: req.blueprintRunId } : {}),
-      ...(req.factoryId ? { factoryId: req.factoryId } : {}),
+      ...(inheritedFactoryId ? { factoryId: inheritedFactoryId } : {}),
       ...(req.parentRunId ? { parentRunId: req.parentRunId } : {}),
       ...(req.sessionId ? { sessionId: req.sessionId } : {}),
       scopePath: req.scopePath ?? [],

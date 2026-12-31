@@ -35,6 +35,8 @@ CONTROL_PLANE_URL=https://foundry.example.com
 
 # Without these, a new install makes one admin key and prints it in the log
 DEEPFACTORY_API_KEYS=admin:admin:<32-char-secret>,ops:operator:<32-char-secret>,ro:viewer:<32-char-secret>
+# Optional factory-scoped keys: <user>:<owner|manager|approver|viewer>@<factoryId>[+...]:<key>
+# DEEPFACTORY_FACTORY_KEYS=agent:manager@ws-1234:sf_key_agent_...
 DEEPFACTORY_SESSION_SECRET=<64-hex-random-secret>
 
 # Harness — optional provider keys

@@ -60,6 +60,17 @@ blueprint:
             to: build
 ```
 
+## Factory-Scoped Access: Manager, Owner & Approver
+
+Factories can be driven through factory-scoped API keys (`DEEPFACTORY_FACTORY_KEYS` or runtime.yaml `auth.apiKeys[].factories`) limited to one or more factory IDs:
+
+- **`manager`** — the right scope for a coding agent or external CLI manager. It can message the hosted Factory Manager, create/update/delete Tasks, start/follow/cancel/retry Runs, and read/write the Factory Library inside its factories. It cannot change factory settings, archive, attach existing work, promote a `factory/` PR, create factories, or answer human gates.
+- **`owner`** — a human/trusted credential with all factory capabilities, including factory settings, attach/promote, and answering gates. Do not hand an `owner` key to a coding agent; use `manager` and still ask the user before approving gates.
+- **`approver`** — read-only inside its factories, plus answering human gates. It is read-only on agent questions; `manager` or `owner` answers those.
+- **`viewer`** — read-only inside its factories, with no gate answering.
+
+Global `admin`/`operator` keys and auth-disabled mode keep their existing behavior. Gate answering requires a global `operator`/`admin` key or a scoped `owner`/`approver`; managers and viewers get `403` with `GATE_APPROVAL_REQUIRES_HUMAN`. The hosted Factory Manager's coordinator HMAC token stays scoped to its factory, uses the existing narrower coordinator tool allowlist (including `create_task`/`update_task`/`list_tasks` and Library tools, and never `answer_gate`), and worker tokens keep their Library path ACLs and cannot call board or manager tools. Legacy `workspaceId` token claims still verify while new tokens carry `factoryId`. See the [permission matrix](/docs/self-hosting/security-and-networking#factory-scoped-keys-roles) and [REST API factory scope rules](/docs/reference/rest-api#authentication-csrf-rules).
+
 ## Non-Blocking Chat & Activity Cards
 
 When you message the Factory Manager, the manager turn executes on its own concurrency lane (using the fast server-side LLM tool-calling runner by default, or deterministic offline `mock` mode when running with `--harness mock` or with no model provider key configured).
@@ -79,7 +90,7 @@ Every factory (labelled Workspace in this UI) ships with a durable **Task Board*
 
 ## Docked Multi-Gate Approvals
 
-The Factory Manager never bypasses human approvals (`answer_gate` is intentionally excluded from coordinator tools). Whenever one or more child Blueprint Runs in the workspace pause on a human gate:
+The Factory Manager never bypasses human approvals (`answer_gate` is intentionally excluded from coordinator tools). External factory-scoped `manager` keys cannot answer gates either; use an `owner`/`approver` or global operator/admin key, or answer in the web app. Whenever one or more child Blueprint Runs in the workspace pause on a human gate:
 
 - The **Workspaces** sidebar row highlights with a Signal Red (`#ff4b2b`) approval count badge.
 - A **docked multi-gate approval bar** appears above the workspace message composer listing every open gate across all child Blueprints in the workspace.

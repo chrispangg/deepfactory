@@ -29,7 +29,8 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DEEPFACTORY_API_KEYS` | — | Comma-separated API keys: `<key>` (defaults to `admin`) or `<user>:<role>:<key>` where role is `admin`, `operator`, or `viewer` |
+| `DEEPFACTORY_API_KEYS` | — | Comma-separated global API keys: `<key>` (defaults to `admin`) or `<user>:<role>:<key>` where role is `admin`, `operator`, or `viewer`. Also accepts an optional scoped role segment `<role>@<factoryId>[+<factoryId>...]` |
+| `DEEPFACTORY_FACTORY_KEYS` | — | Comma-separated factory-scoped keys in `<user>:<owner\|manager\|approver\|viewer>@<factoryId>[+<factoryId>...]:<key>` form, such as `agent:manager@ws-1234+ws-abcd:<key>`. Scoped keys are limited to the listed factory IDs; invalid role/scope combinations fail at startup. Keys are never logged |
 | `DEEPFACTORY_AUTH_ENABLED` | [Depends on the server](/docs/self-hosting/security-and-networking#when-no-keys-are-set) | Turns sign-in on (`true`) or off (`false`). When it's on without any keys, the server makes an admin key |
 | `DEEPFACTORY_SESSION_SECRET` | Derived from keys or random | HMAC secret for signing `sf_session` HttpOnly cookies |
 | `DEEPFACTORY_SERVER_URL` | — | Default `--server` URL for `deepfactory agent`, `task` and [the commands that send and follow work](/docs/reference/cli#sending-work-deepfactory-send). Wins over the default remote |

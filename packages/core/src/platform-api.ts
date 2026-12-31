@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
   ArtifactStore,
+  BlueprintRunRecord,
   FactoryFileCategory,
   FactorySourceFile,
   RunRecord,
@@ -20,6 +21,7 @@ import type {
   WebhookDeliveryRecord,
 } from "@deepagentsdk/factory-protocol";
 import { compileFactory, type CompiledFactory, type Diagnostic, type ResolvedBlueprintStage } from "@deepagentsdk/factory-spec";
+import { authorizeFactory, type AuthenticatedPrincipal } from "./auth-guardrails.ts";
 import type { WorkspaceSnapshotBundle } from "./workspace-snapshot.ts";
 
 // ---------------------------------------------------------------------------
@@ -867,6 +869,10 @@ export interface PlatformApiContext {
   getSnapshotBundle?: (
     runId: string,
   ) => Promise<{ snapshotKey: string; bundle: WorkspaceSnapshotBundle } | null>;
+  authEnabled?: boolean;
+  principal?: AuthenticatedPrincipal | null;
+  resolveBlueprintRunFactoryId?: (task: BlueprintRunRecord) => Promise<string | undefined>;
+  resolveRunFactoryId?: (run: RunRecord) => Promise<string | undefined>;
 }
 
 function json(data: unknown, status = 200): Response {
@@ -898,11 +904,32 @@ export async function handlePlatformApiRequest(
     const requestedId = decodeURIComponent(runFilesMatch[1]!);
     let blueprintRunId: string | undefined;
     let run = await ctx.stateStore.getRun(requestedId);
+    if (run) {
+      const owningFactoryId = run.factoryId ?? (await ctx.resolveRunFactoryId?.(run));
+      const authz = authorizeFactory(
+        req,
+        ctx.principal ?? null,
+        ctx.authEnabled ?? false,
+        owningFactoryId,
+        "read",
+      );
+      if (!authz.ok) return json({ error: authz.error, code: authz.code }, authz.status);
+    }
     if (!run) {
       const blueprint = await ctx.stateStore.getBlueprintRun(requestedId);
       if (!blueprint) {
         return json({ error: `Run '${requestedId}' not found.` }, 404);
       }
+      const owningFactoryId =
+        blueprint.factoryId ?? (await ctx.resolveBlueprintRunFactoryId?.(blueprint));
+      const authz = authorizeFactory(
+        req,
+        ctx.principal ?? null,
+        ctx.authEnabled ?? false,
+        owningFactoryId,
+        "read",
+      );
+      if (!authz.ok) return json({ error: authz.error, code: authz.code }, authz.status);
       blueprintRunId = requestedId;
       const runs = await ctx.stateStore.listRunsForBlueprintRun(blueprint.id);
       const selectedParam =

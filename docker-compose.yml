@@ -85,6 +85,8 @@ services:
       # only when .env sets them, because an empty value would hide one from runtime.yaml or the secrets file.
       DEEPFACTORY_API_KEYS:
       SPECFOUNDRY_API_KEYS: # old name
+      DEEPFACTORY_FACTORY_KEYS:
+      SPECFOUNDRY_FACTORY_KEYS: # old name
       DEEPFACTORY_AUTH_ENABLED:
       SPECFOUNDRY_AUTH_ENABLED: # old name
       DEEPFACTORY_SESSION_SECRET:
