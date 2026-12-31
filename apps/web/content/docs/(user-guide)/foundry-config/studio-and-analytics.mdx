@@ -14,7 +14,7 @@ description: Inspect the server's factory and health, manage provider keys and p
 | Benchmarks | `/settings/admin/benchmarks` | Run and compare benchmark suites |
 | Analytics | `/settings/admin/analytics` | Track spend and inspect webhook deliveries; task detail sessions also show per-worker token and cost totals |
 
-**Providers** and **Repo secrets** are shown only to `admin` accounts when sign-in is on, and their APIs (`/api/v1/providers`, `/api/v1/repo-secrets`) return `403 Forbidden` to `operator` and `viewer` accounts. The other Admin pages are readable by every signed-in user, and [roles](/docs/self-hosting/security-and-networking#roles) decide who can run benchmarks or start work.
+**Providers** and **Repo secrets** are shown only to `admin` accounts when sign-in is on, and their APIs (`/api/v1/providers`, `/api/v1/repo-secrets`) return `403 Forbidden` to `member` and `viewer` accounts. The **Users** page (`/settings/admin/users`) is admin-only and manages accounts, roles and invitation links. The other Admin pages are readable by every signed-in user, and [roles](/docs/self-hosting/security-and-networking#roles) decide who can run benchmarks or start work.
 
 The first-run setup wizard is at `/onboarding`. It opens instead of the dashboard for an `admin` when sign-in is on and no provider key is stored or set in the environment.
 

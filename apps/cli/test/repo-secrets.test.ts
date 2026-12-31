@@ -6,14 +6,9 @@ import { runCli } from "../src/cli.ts";
 import { bootstrapRuntime } from "../src/runtime.ts";
 
 const root = mkdtempSync(join(tmpdir(), "deepfactory-repo-secrets-"));
-const signInKeys = process.env.DEEPFACTORY_API_KEYS;
-
-beforeAll(() => {
-  delete process.env.DEEPFACTORY_API_KEYS;
-});
+beforeAll(() => {});
 
 afterAll(() => {
-  if (signInKeys !== undefined) process.env.DEEPFACTORY_API_KEYS = signInKeys;
   rmSync(root, { recursive: true, force: true });
 });
 

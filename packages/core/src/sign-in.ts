@@ -1,20 +1,12 @@
-import { randomBytes } from "node:crypto";
-import type { StateStore } from "@deepagentsdk/factory-protocol";
-import {
-  type ControlPlaneAuthConfig,
-  readAuthChoice,
-  resolveControlPlaneAuthConfig,
-  type ResolvedControlPlaneAuthConfig,
+import type {
+  ControlPlaneAuthConfig,
+  ResolvedControlPlaneAuthConfig,
 } from "./auth-guardrails.ts";
-
-const ADMIN_KEY_SETTING = "admin-key";
+import { readAuthChoice, resolveControlPlaneAuthConfig } from "./auth-guardrails.ts";
 
 export interface SignIn {
   auth: ResolvedControlPlaneAuthConfig;
-  /** The admin key this start made. Later starts use the same one without showing it. */
-  newKey?: string;
-  usesSavedKey?: boolean;
-  /** Other machines can reach the server and use it without signing in, and nobody chose that. */
+  /** Other machines can reach an explicitly open server, and nobody chose that. */
   notSetUp?: boolean;
 }
 
@@ -23,47 +15,25 @@ function isLoopback(host: string): boolean {
 }
 
 /**
- * Decides who has to sign in when the server starts. Without any keys, a server that other machines
- * can reach uses one it made. One that was in use before DeepFactory made keys stays open, so that
- * an upgrade locks nobody out.
+ * Decides whether the Control Plane requires sign-in on this start. New installs require an
+ * account: the first person to sign in (email/password or OAuth) becomes the instance admin,
+ * then only invited users can sign up. `DEEPFACTORY_AUTH_ENABLED=false` explicitly opts out.
  */
 export async function setUpSignIn(options: {
   config?: ControlPlaneAuthConfig;
   host: string;
-  stateStore: StateStore;
+  stateStore?: unknown;
   env?: Record<string, string | undefined>;
 }): Promise<SignIn> {
-  const { config, host, stateStore, env = process.env } = options;
-  const auth = resolveControlPlaneAuthConfig(config, env);
+  const { config, host, env = process.env } = options;
   const choice = readAuthChoice(config, env);
-  const hasKeys = auth.apiKeys.length > 0;
-  const staysOff = choice === false || (choice === undefined && isLoopback(host));
-
-  let key = await readAdminKey(stateStore);
-  if (!key && !hasKeys && choice !== true && (await isInUse(stateStore))) {
-    return staysOff ? { auth } : { auth, notSetUp: true };
+  const enabled = choice ?? true;
+  const auth = resolveControlPlaneAuthConfig(
+    { ...config, enabled },
+    env,
+  );
+  if (!enabled && choice === undefined && !isLoopback(host)) {
+    return { auth, notSetUp: true };
   }
-
-  // Saved even when it isn't needed yet, so that the server doesn't open up if it later listens for
-  // other machines or loses its own keys. Another server on the same database may be starting too,
-  // and both have to use the same key.
-  const made = `sf_key_${randomBytes(24).toString("base64url")}`;
-  key ??= await stateStore.saveSettingOnce(ADMIN_KEY_SETTING, made);
-  if (hasKeys || staysOff) return { auth };
-  return {
-    auth: resolveControlPlaneAuthConfig(
-      { ...config, enabled: true, apiKeys: [{ user: "admin", role: "admin", key }] },
-      env,
-    ),
-    ...(key === made ? { newKey: key } : { usesSavedKey: true }),
-  };
-}
-
-export function readAdminKey(stateStore: StateStore): Promise<string | null> {
-  return stateStore.getSetting(ADMIN_KEY_SETTING);
-}
-
-async function isInUse(stateStore: StateStore): Promise<boolean> {
-  const [tasks, runs] = await Promise.all([stateStore.listTasks(1), stateStore.listRuns({ limit: 1 })]);
-  return tasks.length > 0 || runs.length > 0;
+  return { auth };
 }

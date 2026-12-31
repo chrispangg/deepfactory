@@ -7,6 +7,7 @@ import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-dock
 import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
 import { compileFactory } from "@deepagentsdk/factory-spec";
+import { seedTestAccounts } from "./auth-helpers.ts";
 import {
   BlueprintOrchestrator,
   ControlPlaneEventBus,
@@ -414,7 +415,7 @@ describe("the model gateway on the server's public path", () => {
         stateStore: store,
         orchestrator,
         runEngine: runEngine as unknown as Parameters<typeof createControlPlaneHandler>[0]["runEngine"],
-        auth: { apiKeys: [{ key: "admin-key", user: "admin", role: "admin" }] },
+        auth: { enabled: true },
       });
 
       const gatewayRes = await handler(

@@ -88,7 +88,7 @@ export async function record({ agent = SCRIPTED, pace = 700 } = {}): Promise<Rec
       // Without a key, approval conditions are judged by matching words, so every recording is alike.
       env: {
         ...process.env,
-        DEEPFACTORY_API_KEYS: "",
+        DEEPFACTORY_AUTH_ENABLED: "false",
         ...(agent === SCRIPTED && { ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" }),
       },
       stdout: "ignore",

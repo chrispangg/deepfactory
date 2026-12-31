@@ -1,5 +1,6 @@
 # Stores and secrets
 
+- Better Auth account/invitation/personal-key tables and AuthStore methods on SQLite + PostgreSQL (`0021_better_auth_pg.sql`): `packages/core/test/accounts.test.ts`, `apps/cli/test/sign-in.test.ts` (`DATABASES`), and `packages/adapter-store-drizzle/test/store.test.ts`.
 - `packages/adapter-secrets-env` conformance tests.
 - `LocalFsArtifactStore` conformance and path traversal, `SqliteStateStore` persistence and leases, the Postgres Drizzle DDL migrations (including `0017_foreman_workspaces_pg.sql` and `0018_workspace_tasks_and_library_pg.sql` fresh + upgrade idempotency, and `_deepfactory_migrations` schema-hash fast-path skipping), Factory Manager workspace CRUD/optimistic versioning/wake-event deduplication/concurrent `claimNextCoordinatorBatch` leasing (`FOR UPDATE SKIP LOCKED` on Postgres, WAL transactions on SQLite), and `PgStateStore` (`FOR UPDATE SKIP LOCKED` multi-replica leases + `pg_notify` + `ON CONFLICT` webhook deduplication): `packages/adapter-store-drizzle/test/store.test.ts`.
 - Factory Manager `/api/v1/workspaces` REST API, RBAC, `SecretRedactor`, optimistic `409`, SSE streams, `PgEventBusBridge` forwarding, and `coordinator.enabled` feature gating: `packages/core/test/workspace-api.test.ts`.

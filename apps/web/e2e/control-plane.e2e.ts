@@ -13,6 +13,10 @@ const PAGES = [
   { path: "/", ready: (page: Page) => page.getByRole("button", { name: "Start run" }) },
   { path: "/settings", ready: (page: Page) => page.getByRole("heading", { name: "Account" }) },
   {
+    path: "/settings/admin/users",
+    ready: (page: Page) => page.getByRole("heading", { name: "Users", exact: true }),
+  },
+  {
     path: "/settings/admin/factory",
     ready: (page: Page) => page.getByRole("heading", { name: "Server factory" }),
   },
@@ -268,7 +272,7 @@ test.describe("with sign-in on", () => {
     await signIn(page, OPERATOR_KEY);
     if (isMobile) await openHomeDrawer(page);
     await page.getByRole("link", { name: "Account: omar" }).click();
-    await expect(page.getByText(/^Operator\./)).toBeVisible();
+    await expect(page.getByText(/^Member\./)).toBeVisible();
 
     const nav = page.getByRole("navigation", { name: "Settings" });
     await expect(nav.getByRole("link", { name: "Server factory" })).toBeVisible();
@@ -326,7 +330,7 @@ test.describe("with sign-in on", () => {
 
     await nav.getByRole("link", { name: "Account" }).click();
     await page.getByRole("button", { name: "Sign out" }).click();
-    await expect(page.getByPlaceholder("sf_key_...")).toBeVisible();
+    await expect(page.getByLabel("Email")).toBeVisible();
     const unexpected = consoleErrors.filter((text) => !text.includes("401"));
     expect(unexpected).toEqual([]);
     consoleErrors.length = 0;

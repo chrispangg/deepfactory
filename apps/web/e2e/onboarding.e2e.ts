@@ -225,23 +225,22 @@ async function installFakeBackend(
         authEnabled: true,
       });
     }
-    if (path === "/api/auth/login" && method === "POST") {
-      const body = request.postDataJSON() as { apiKey?: string };
+    if (path === "/api/auth/sign-in/email" && method === "POST") {
+      const body = request.postDataJSON() as { email?: string; password?: string };
       if (!state.authEnabled) {
         return json(route, { authenticated: false, user: null, role: null, authEnabled: false });
       }
-      if (!body?.apiKey?.trim()) return json(route, { error: "Invalid API key." }, 401);
+      if (!body?.email?.trim() || !body?.password) {
+        return json(route, { message: "Invalid email or password." }, 401);
+      }
       state.signedIn = true;
       return json(route, {
-        authenticated: true,
-        user: state.user,
-        role: state.role,
-        authEnabled: true,
+        user: { id: "usr_fake", email: body.email, name: state.user, role: state.role },
       });
     }
-    if (path === "/api/auth/logout" && method === "POST") {
+    if (path === "/api/auth/sign-out" && method === "POST") {
       state.signedIn = false;
-      return json(route, { ok: true, authenticated: false });
+      return json(route, { success: true });
     }
 
     if (path === "/api/v1/onboarding") {
@@ -412,8 +411,9 @@ test("fresh install: an admin signs in, adds and tests a key, picks defaults, an
   // Step 1 is the existing sign-in gate — not a forked auth flow.
   await expect(page.getByText("DeepFactory Control Plane")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Add a provider API key" })).toHaveCount(0);
-  await page.getByPlaceholder("sf_key_...").fill("sf_key_ada-admin");
-  await page.locator('button[type="submit"]').click();
+  await page.getByLabel("Email").fill("ada@example.com");
+  await page.getByLabel("Password").fill("password123");
+  await page.getByRole("button", { name: "Sign in" }).click();
 
   await page.waitForURL(`${OPEN_URL}/onboarding`);
   await expect(page.getByRole("heading", { name: "Add a provider API key" })).toBeVisible();
@@ -586,8 +586,9 @@ test("abandoning at step 3 and signing in again resumes there with the stored pr
   });
 
   await page.goto("/");
-  await page.getByPlaceholder("sf_key_...").fill("sf_key_ada-admin");
-  await page.locator('button[type="submit"]').click();
+  await page.getByLabel("Email").fill("ada@example.com");
+  await page.getByLabel("Password").fill("password123");
+  await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL(`${OPEN_URL}/onboarding`);
 
   await expect(page.getByRole("heading", { name: "Choose your default model" })).toBeVisible();

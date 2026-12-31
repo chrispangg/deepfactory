@@ -43,7 +43,7 @@ const write = (files: Record<string, string>) => {
 
 /** Starts the command the way an installed one starts: the file itself, from inside the repo. */
 async function deepfactory(args: string[], env: Record<string, string> = {}) {
-  const { DEEPFACTORY_SERVER_URL, DEEPFACTORY_API_TOKEN, DEEPFACTORY_API_KEYS, NODE_ENV, ...rest } = process.env;
+  const { DEEPFACTORY_SERVER_URL, DEEPFACTORY_API_TOKEN, NODE_ENV, ...rest } = process.env;
   const proc = Bun.spawn([CLI, ...args], { cwd: repo, env: { ...rest, ...env }, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -95,10 +95,10 @@ describe("--env-file", () => {
   });
 
   test("serve doesn't start open when a .env file it no longer reads turns sign-in on", async () => {
-    write({ ".env": "DEEPFACTORY_API_KEYS=sam:admin:sk-made-up\n" });
+    write({ ".env": "DEEPFACTORY_AUTH_ENABLED=true\n" });
     const served = await deepfactory(["serve", SAMPLE_FACTORY, "--port", "0", "--harness", "mock"]);
     expect(served.code).toBe(1);
-    expect(served.stderr).toContain("DEEPFACTORY_API_KEYS");
+    expect(served.stderr).toContain("DEEPFACTORY_AUTH_ENABLED");
     expect(served.stderr).toContain("--env-file");
   });
 });
@@ -113,7 +113,7 @@ describe("--server", () => {
     expect(received).toEqual([]);
   });
 
-  test.each(["runs", "gate list", "scores", "admin-key", "run hello"])("%s refuses it", async (command) => {
+  test.each(["runs", "gate list", "scores", "run hello"])("%s refuses it", async (command) => {
     const refused = await deepfactory([...command.split(" "), "--server", server.url.origin]);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain("only works on this machine");

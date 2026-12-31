@@ -10,6 +10,7 @@
   "dependencies": {
     "@deepagentsdk/factory-protocol": "workspace:*",
     "@deepagentsdk/factory-spec": "workspace:*",
+    "better-auth": "^1.7.32",
     "yaml": "^2.7.0"
   }
 }

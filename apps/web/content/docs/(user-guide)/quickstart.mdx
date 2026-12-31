@@ -56,13 +56,9 @@ curl -s http://localhost:4310/api/health
 }
 ```
 
-The first start makes an admin key and prints it in the log. To see it again:
+Open `http://localhost:4310`. On a fresh database, the setup screen creates the **first instance admin** with email + password (or Google/GitHub OAuth if you configured those credentials). After that, sign-up is invitation-only: open **Settings → Users** to generate a copyable `/invite/<token>` link for each teammate.
 
-```bash
-docker compose exec control-plane deepfactory admin-key
-```
-
-Open `http://localhost:4310` and sign in with that key. `http://localhost:4310/docs` has the documentation, without signing in. To choose your own keys, set [`DEEPFACTORY_API_KEYS`](/docs/self-hosting/security-and-networking#enabling-auth).
+Create a **personal API key** under **Settings → Account** (`df_pat_...`) for the CLI or REST API, and use it as `DEEPFACTORY_API_TOKEN` or `--token`. Old `DEEPFACTORY_API_KEYS` shared keys are no longer accepted. `http://localhost:4310/docs` has the documentation, without signing in. See [Authentication](/docs/self-hosting/security-and-networking#control-plane-authentication-rbac) for OAuth env vars and the invitation flow.
 
 If no provider key is configured yet, the [setup wizard](/docs/foundry-config/providers#first-run-setup-wizard) opens first. Add a key, test it, and pick the default agent and model — or select **Configure later** to skip it and land on the dashboard, where runs use the practice agent until you add a key.
 

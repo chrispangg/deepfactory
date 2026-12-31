@@ -29,11 +29,16 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DEEPFACTORY_API_KEYS` | — | Comma-separated API keys: `<key>` (defaults to `admin`) or `<user>:<role>:<key>` where role is `admin`, `operator`, or `viewer` |
-| `DEEPFACTORY_AUTH_ENABLED` | [Depends on the server](/docs/self-hosting/security-and-networking#when-no-keys-are-set) | Turns sign-in on (`true`) or off (`false`). When it's on without any keys, the server makes an admin key |
-| `DEEPFACTORY_SESSION_SECRET` | Derived from keys or random | HMAC secret for signing `sf_session` HttpOnly cookies |
+| `DEEPFACTORY_AUTH_ENABLED` | `true` | Turns sign-in on (`true`) or off (`false`). New databases use first-admin bootstrap; after that registration is invitation-only. Set `false` only when something else protects the server |
+| `DEEPFACTORY_SESSION_SECRET` | Random (stored in DB settings) | Shared secret for signing Better Auth sessions. Set the same value across replicas |
+| `DEEPFACTORY_PUBLIC_URL` | Derived from request host | Public base URL for OAuth callbacks and trusted origins (also used by remote sandboxes) |
+| `DEEPFACTORY_TRUSTED_ORIGINS` | — | Comma-separated extra browser origins allowed to call `/api/auth/*` |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | Google (Gmail) OAuth client credentials. Enables **Continue with Google** when both are set |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | — | GitHub OAuth app credentials. Enables **Continue with GitHub** when both are set |
 | `DEEPFACTORY_SERVER_URL` | — | Default `--server` URL for `deepfactory agent`, `task` and [the commands that send and follow work](/docs/reference/cli#sending-work-deepfactory-send). Wins over the default remote |
-| `DEEPFACTORY_API_TOKEN` | — | Default `--token` Bearer key for the same commands |
+| `DEEPFACTORY_API_TOKEN` | — | Default `--token` personal API key (`df_pat_...`) for the same commands. Create one under **Settings → Account** |
+
+`DEEPFACTORY_API_KEYS` is removed. Shared environment API keys are no longer accepted, and there is no generated `admin-key` command. Personal API keys are generated per user in **Settings → Account**, or a user signs in with email/password or Google/GitHub OAuth.
 
 ## State, Artifacts & Secrets
 

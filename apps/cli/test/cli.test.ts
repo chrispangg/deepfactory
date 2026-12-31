@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -25,7 +26,14 @@ function captureCli(argv: string[]) {
 describe("apps/cli", () => {
   test("a scorer that names a model gives no score without an API key, and the CLI says so", async () => {
     const dir = mkdtempSync(join(tmpdir(), "deepfactory-cli-no-score-"));
-    const keys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPFACTORY_LLM_PROVIDER"].map((name) => [name, process.env[name]] as const);
+    const keys = [
+      "ANTHROPIC_API_KEY",
+      "OPENAI_API_KEY",
+      "GEMINI_API_KEY",
+      "OPENROUTER_API_KEY",
+      "DEEPSEEK_API_KEY",
+      "DEEPFACTORY_LLM_PROVIDER",
+    ].map((name) => [name, process.env[name]] as const);
     for (const [name] of keys) delete process.env[name];
     const cli = (...args: string[]) => captureCli([...args, "--db", join(dir, "state.db"), "--artifacts", join(dir, "artifacts")]);
     const reason = "The model didn't answer: the server has no API key for a model provider.";
@@ -726,6 +734,19 @@ describe("apps/cli", () => {
       forceHarnessType: "mock",
     });
 
+    const sqlite = (stateStore as unknown as { sqlite: { query: (sql: string) => { run: (...args: unknown[]) => unknown } } }).sqlite;
+    const now = Date.now();
+    const userId = "usr_cli_ops";
+    sqlite.query(
+      `INSERT INTO auth_users (id, name, email, email_verified, image, role, disabled, created_at, updated_at)
+       VALUES (?, ?, ?, 1, NULL, ?, 0, ?, ?)`,
+    ).run(userId, "cli-ops", "cli-ops@example.com", "member", now, now);
+    const keyHash = createHash("sha256").update("sk-cli-remote-token", "utf8").digest("hex");
+    sqlite.query(
+      `INSERT INTO personal_api_keys (id, user_id, name, key_hash, key_prefix, created_at, last_used_at, revoked_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
+    ).run("pak_cli_ops", userId, "cli-test", keyHash, "sk-cli-remote", new Date().toISOString());
+
     const server = startControlPlaneServer({
       factory: compiled.factory,
       stateStore,
@@ -736,10 +757,7 @@ describe("apps/cli", () => {
       enableWorker: false,
       host: "127.0.0.1",
       port: 0,
-      auth: {
-        enabled: true,
-        apiKeys: [{ key: "sk-cli-remote-token", user: "cli-ops", role: "operator" }],
-      },
+      auth: { enabled: true },
     });
 
     const baseUrl = `http://127.0.0.1:${server.port}`;

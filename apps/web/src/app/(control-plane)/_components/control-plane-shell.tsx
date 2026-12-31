@@ -116,7 +116,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
   }
 
   if (requiresLogin) {
-    return <AuthGate onAuthenticated={handleAuthenticated} />;
+    return <AuthGate onAuthenticated={handleAuthenticated} initialAuth={authState} />;
   }
 
   if (loading && !factoryData) {
@@ -167,7 +167,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
     );
   }
 
-  const user = authState?.authenticated ? authState.user : null;
+  const user = authState?.authenticated ? (authState.name ?? authState.user) : null;
   const isHome = normalizedPathname === HOME_ROUTE;
   // Chat and Factory Manager have their own header and sidebar, and scroll internally. Home uses
   // the same sidebar on desktop; its shell header stays only for phone widths.

@@ -9,6 +9,6 @@
   "dependencies": {
     "@deepagentsdk/factory-protocol": "workspace:*",
     "@deepagentsdk/factory-spec": "workspace:*",
-    "drizzle-orm": "^0.41.0"
+    "drizzle-orm": "^0.45.2"
   }
 }

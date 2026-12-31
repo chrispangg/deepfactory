@@ -42,4 +42,4 @@ docker images --filter reference='specfoundry-*'
 
 ## Going Back
 
-Deploy the previous version again. It reads the same data. If you have changed settings to `DEEPFACTORY_`, go back to a version that knows both names, or change them back first. An older version ignores `DEEPFACTORY_API_KEYS`, so **anyone could use the server without signing in**.
+Deploy the previous version again. It reads the same data. If you have changed settings to `DEEPFACTORY_`, go back to a version that knows both names, or change them back first. An older version does not understand Better Auth accounts or personal API keys. Use the new accounts on the current version before rolling back, or keep the server private while on the old version.
