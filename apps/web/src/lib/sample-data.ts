@@ -22,6 +22,7 @@ import type {
   RunMailboxMessage,
   RunMessageRecord,
   RunRecord,
+  RunSummary,
   RunSnapshotFileEntry,
   ScoreRecord,
   ScoresResponse,
@@ -2980,7 +2981,7 @@ export const SAMPLE_WORKSPACES: FactorySummaryItem[] = [
     factory: {
       id: "ws-sample-notes",
       name: "architecture-notes",
-      goal: "Zero-repo research & planning workspace for Q1 platform RFCs.",
+      goal: "Zero-repo research & planning factory for Q1 platform RFCs.",
       definitionMode: "server",
       definitionName: "acme-engineering",
       repos: [],
@@ -3043,7 +3044,7 @@ const SAMPLE_WORKSPACE_MESSAGES: Record<string, FactoryMessageRecord[]> = {
       seq: 3,
       role: "assistant",
       content:
-        "Update from workspace background work:\n- Blueprint task `task_01j9spec_checkout` opened human approval gate `schema_signoff`. Review the proposed migration diff and approve below when ready.\n- Standalone worker `run_01j9cloud_000` finished and opened PR #42.",
+        "Update from factory background work:\n- Blueprint Run `task_01j9spec_checkout` opened human approval gate `schema_signoff`. Review the proposed migration diff and approve below when ready.\n- Agent Run `run_01j9cloud_000` finished and opened PR #42.",
       triggerEventIds: ["evt_sample_02", "evt_sample_03"],
       createdAt: "2026-12-23T09:15:00.000Z",
     },
@@ -3069,7 +3070,7 @@ export function getSampleWorkspaceDetail(factoryId: string): FactoryDetailRespon
       ["task_01j9spec_checkout", "task_01j9run_egress"].includes(item.task.id),
     ).map((item) => ({ ...item.task, factoryId }));
     const linkedRuns = SAMPLE_CLOUD_RUNS.filter((run) =>
-      ["run_01j9cloud_000", "run_01j9cloud_002"].includes(run.id),
+      ["run_01j9cloud_000", "run_01j9cloud_002", "run_01j9cloud_004"].includes(run.id),
     ).map((run) => ({ ...run, factoryId }));
     const taskIds = new Set(linkedTasks.map((t) => t.id));
     const linkedGates = SAMPLE_OPEN_GATES.filter((g) => taskIds.has(g.gate.blueprintRunId)).map(
@@ -3104,8 +3105,24 @@ const SAMPLE_PROJECT_TASKS: Record<string, TaskRecord[]> = {
       priority: "urgent",
       tags: ["payments", "migration"],
       notes: "Waiting on schema_signoff gate for 0014_idempotency_ledger.sql.",
-      linkedRunIds: ["run_01j9spec_002", "task_01j9spec_checkout"],
-      prRefs: [],
+      linkedRunIds: ["run_01j9cloud_004", "task_01j9spec_checkout"],
+      prRefs: [
+        {
+          url: "https://github.com/acme-eng/payments-api/pull/412",
+          number: 412,
+          repo: "acme-eng/payments-api",
+          title: "Add 0014 idempotency ledger migration",
+          status: "open",
+          state: "draft",
+        },
+        {
+          url: "https://github.com/acme-eng/payments-api/pull/417",
+          number: 417,
+          repo: "acme-eng/payments-api",
+          title: "Webhook retry ledger runbook",
+          status: "open",
+        },
+      ],
       version: 2,
       createdAt: "2026-12-22T21:30:00.000Z",
       updatedAt: "2026-12-22T21:42:00.000Z",
@@ -3120,7 +3137,7 @@ const SAMPLE_PROJECT_TASKS: Record<string, TaskRecord[]> = {
       priority: "high",
       tags: ["security", "sandbox"],
       notes: "Implement stage running unit tests; child sub-agent added 9 IPv6/CONNECT tests.",
-      linkedRunIds: ["run_01j9cloud_002", "task_01j9run_egress"],
+      linkedRunIds: ["task_01j9run_egress"],
       prRefs: [],
       version: 3,
       createdAt: "2026-12-22T20:00:00.000Z",
@@ -3225,8 +3242,8 @@ const SAMPLE_PROJECT_DOCUMENTS: Record<string, LibraryDocumentRecord[]> = {
 
 const SAMPLE_PROJECT_DOCUMENT_TEXT: Record<string, Record<number, string>> = {
   pdoc_sample_mem: {
-    1: "# Workspace Memory\n\n- `storefront` and `payments-api` share the checkout webhook contract.\n",
-    2: "# Workspace Memory\n\n- `storefront` and `payments-api` share the checkout webhook contract.\n- Migration `0014_idempotency_ledger.sql` is awaiting `schema_signoff`.\n- EgressProxy telemetry now covers IPv6 loopback and CONNECT denials.\n",
+    1: "# Factory Memory\n\n- `storefront` and `payments-api` share the checkout webhook contract.\n",
+    2: "# Factory Memory\n\n- `storefront` and `payments-api` share the checkout webhook contract.\n- Migration `0014_idempotency_ledger.sql` is awaiting `schema_signoff`.\n- EgressProxy telemetry now covers IPv6 loopback and CONNECT denials.\n",
   },
   pdoc_sample_pref: {
     1: "# Preferences\n\n- Keep pull requests small and focused.\n- Route schema migrations through the Blueprint for human signoff.\n",
@@ -3258,7 +3275,7 @@ const SAMPLE_PROJECT_DOCUMENT_REVISIONS: Record<string, LibraryDocumentRevisionR
       blobKey: "factories/ws-sample-storefront/blobs/sample-mem-v1",
       sizeBytes: 102,
       authorKind: "human",
-      summary: "Initial workspace memory",
+      summary: "Initial factory memory",
       createdAt: "2026-12-22T08:10:00.000Z",
     },
   ],
@@ -3266,6 +3283,57 @@ const SAMPLE_PROJECT_DOCUMENT_REVISIONS: Record<string, LibraryDocumentRevisionR
 
 export function getSampleProjectTasks(factoryId: string): TaskRecord[] {
   return SAMPLE_PROJECT_TASKS[factoryId] ?? [];
+}
+
+export function getSampleTaskRuns(factoryId: string, taskIdOrKey: string): RunSummary[] {
+  const task = (SAMPLE_PROJECT_TASKS[factoryId] ?? []).find(
+    (item) => item.id === taskIdOrKey || item.taskKey === taskIdOrKey,
+  );
+  if (!task) return [];
+  return task.linkedRunIds.map((id): RunSummary => {
+    const blueprint = SAMPLE_TASKS.find((item) => item.task.id === id);
+    if (blueprint) {
+      const firstLine = blueprint.task.prompt.trim().split(/\r?\n/)[0] ?? blueprint.task.prompt;
+      return {
+        kind: "blueprint",
+        id,
+        status: blueprint.task.status,
+        title: firstLine,
+        prompt: blueprint.task.prompt,
+        factoryId,
+        taskId: task.id,
+        createdAt: blueprint.task.createdAt,
+        updatedAt: blueprint.task.updatedAt,
+      };
+    }
+    const run = SAMPLE_CLOUD_RUNS.find((item) => item.id === id);
+    if (run) {
+      return {
+        kind: "agent",
+        id,
+        status: run.status,
+        title: run.title,
+        prompt: run.title,
+        factoryId,
+        taskId: task.id,
+        workerName: run.workerName,
+        ...(run.gitOutcome?.prUrl
+          ? {
+              prUrl: run.gitOutcome.prUrl,
+              prRefs: [
+                {
+                  url: run.gitOutcome.prUrl,
+                  ...(run.gitOutcome.prNumber ? { number: run.gitOutcome.prNumber } : {}),
+                },
+              ],
+            }
+          : {}),
+        createdAt: run.createdAt,
+        updatedAt: run.updatedAt,
+      };
+    }
+    return { kind: "agent", id, status: "unknown", factoryId, taskId: task.id };
+  });
 }
 
 export function getSampleProjectDocuments(factoryId: string): LibraryDocumentRecord[] {

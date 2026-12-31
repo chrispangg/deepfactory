@@ -8,6 +8,8 @@ function runOf({ prompt, frames }: Tape): Run {
   for (const { event, ts, stageName, runId } of last.detail.events) {
     const at = Date.parse(ts);
     if (event.kind === "user_message") {
+      // The Factory Foreman's own run has no Blueprint stage; stage events drive the scene.
+      if (!stageName) continue;
       visits.push({ stage: stageName as Stage, startedAt: at, does: [], ms: 0, lines: 0, files: 0, asks: false });
     }
     const visit = visits.at(-1);

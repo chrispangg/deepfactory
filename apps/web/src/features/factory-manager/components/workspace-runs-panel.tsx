@@ -163,7 +163,7 @@ function RunCard({
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1">
               {item.blueprintRunId && <Workflow className="size-3" aria-hidden />}
-              {item.blueprintRunId ? "Blueprint" : "Worker"}
+              {item.blueprintRunId ? "Blueprint Run" : "Agent run"}
             </span>
             <span>{item.id}</span>
             <span className={cn("uppercase", isWaiting ? "text-signal-text font-medium" : undefined)}>
@@ -312,7 +312,7 @@ export function WorkspaceRunsPanel({
     return (
       <div className="p-4">
         <div className="rounded-md border border-dashed border-border p-4 font-mono text-xs text-muted-foreground">
-          No worker or Blueprint runs in this workspace yet. Send a message to the Factory Manager to dispatch background work, or move an existing run here from its chat page.
+          No Agent or Blueprint Runs in this factory yet. Send a message to the Factory Manager to dispatch background work, or move an existing run here from its chat page.
         </div>
       </div>
     );
@@ -399,7 +399,7 @@ export function WorkspaceRunsPanel({
         !showSettled &&
         settled.length > 0 && (
           <p className="rounded-md border border-dashed border-border p-4 font-mono text-xs text-muted-foreground">
-            All workspace requests are settled. Show settled to view them.
+            All factory requests are settled. Show settled to view them.
           </p>
         )}
       {working.length > 0 && (

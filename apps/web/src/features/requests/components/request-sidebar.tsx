@@ -296,7 +296,7 @@ export function RequestSidebar({
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 pb-4">
           {showWorkspaces && (
             <Group
-              title="Workspaces"
+              title="Factories"
               count={visibleWorkspaces.length > 0 ? visibleWorkspaces.length : undefined}
               signal={visibleWorkspaces.some((item) => item.openGatesCount > 0)}
             >
@@ -357,7 +357,7 @@ export function RequestSidebar({
                     className={cn(LINK_CLASS, "w-full font-mono text-left")}
                   >
                     <Plus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                    New workspace
+                    New factory
                   </button>
                 </div>
               )}

@@ -73,6 +73,7 @@ export function RequestsHome({
   renderGraph,
   isSampleMode,
   canWrite,
+  canApprove,
   approvingGateIds,
   search,
   onSearchChange,
@@ -88,8 +89,10 @@ export function RequestsHome({
   providerDefaults?: ProviderDefaults | null;
   renderGraph: (graph: BlueprintGraphPayload) => ReactNode;
   isSampleMode: boolean;
-  /** False for viewers, who can look but not start or approve anything. */
+  /** False for viewers and approvers, who can look but not start new work. */
   canWrite: boolean;
+  /** True for global operators/admins and factory owners/approvers. */
+  canApprove: boolean;
   approvingGateIds: ReadonlyMap<string, unknown>;
   /** Null while search is closed. */
   search: string | null;
@@ -152,7 +155,7 @@ export function RequestsHome({
       isDone={isDone}
       isSampleMode={isSampleMode}
       nowMs={nowMs}
-      canApprove={canWrite}
+      canApprove={canApprove}
       approvingGateIds={approvingGateIds}
       onApprove={onApprove}
       isSettled={settleProps?.isSettled}
@@ -182,7 +185,9 @@ export function RequestsHome({
           />
         ) : (
           <p className="rounded-md border border-border bg-card px-4 py-3.5 text-sm text-muted-foreground">
-            Your account can view runs, but not start or approve them.
+            {canApprove
+              ? "Your account has read-only access and can answer approval gates, but not start runs."
+              : "Your account can view runs, but not start or approve them."}
           </p>
         )}
 

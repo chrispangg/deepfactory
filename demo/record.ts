@@ -15,6 +15,7 @@ import type {
   RunRecord,
   BlueprintRunDetailResponse,
   BlueprintRunListItem,
+  BlueprintRunRecord,
 } from "../apps/web/src/types/api";
 import { type Frame, pack, type Recording, type Tape } from "./recording";
 
@@ -105,21 +106,62 @@ export async function record({ agent = SCRIPTED, pace = 700 } = {}): Promise<Rec
     return (await res.json()) as T;
   }
 
+  function summaryToItem(summary: Record<string, unknown>): BlueprintRunListItem {
+    const {
+      kind: _kind,
+      title: _title,
+      taskId: _taskId,
+      prUrl,
+      prRefs,
+      currentStage: _currentStage,
+      runsCount,
+      activeStage,
+      stages,
+      agents,
+      openGate,
+      openGates,
+      scores,
+      missingScores,
+      ...record
+    } = summary as Record<string, any>;
+    const task = {
+      ...record,
+      kind: "blueprint",
+      ...(typeof prUrl === "string" ? { prUrl } : {}),
+      ...(Array.isArray(prRefs) ? { prRefs } : {}),
+    } as BlueprintRunRecord;
+    return {
+      task,
+      runsCount: typeof runsCount === "number" ? runsCount : 0,
+      ...(typeof activeStage === "string" ? { activeStage } : {}),
+      ...(Array.isArray(stages) ? { stages } : {}),
+      ...(Array.isArray(agents) ? { agents } : {}),
+      ...(openGate && typeof openGate === "object" ? { openGate } : {}),
+      ...(Array.isArray(openGates) ? { openGates } : {}),
+      scores: Array.isArray(scores) ? scores : [],
+      ...(Array.isArray(missingScores) ? { missingScores } : {}),
+      ...(typeof prUrl === "string" ? { prUrl } : {}),
+      ...(Array.isArray(prRefs) ? { prRefs } : {}),
+    } as BlueprintRunListItem;
+  }
+
   async function look(taskId: string): Promise<Frame> {
-    const [{ tasks }, detail, { gates }, { runs }] = await Promise.all([
-      call<{ tasks: BlueprintRunListItem[] }>("/api/tasks"),
-      call<BlueprintRunDetailResponse>(`/api/tasks/${taskId}`),
+    const [{ runs: summaries }, rawDetail, { gates }] = await Promise.all([
+      call<{ runs: Array<Record<string, unknown>> }>("/api/v1/runs?kind=blueprint"),
+      call<Record<string, unknown> & { run: BlueprintRunRecord }>(`/api/v1/runs/${taskId}`),
       call<{ gates: EnrichedGate[] }>("/api/gates"),
-      call<{ runs: RunRecord[] }>("/api/v1/runs"),
     ]);
-    const own = runs.filter((run) => run.blueprintRunId === taskId);
+    const { run: task, ...rest } = rawDetail;
+    const detail = { ...rest, kind: "blueprint", task } as unknown as BlueprintRunDetailResponse;
+    const item = summaryToItem(summaries.find((summary) => summary.id === taskId)!);
+    const own = detail.runs;
     const ofEachRun = async <T>(part: string) =>
       Object.fromEntries(
         await Promise.all(own.map(async ({ id }) => [id, await call<T>(`/api/v1/runs/${id}${part}`)] as const)),
       );
     return {
       at: Date.now(),
-      item: tasks.find(({ task }) => task.id === taskId)!,
+      item,
       detail,
       gates: gates.filter(({ gate }) => gate.blueprintRunId === taskId),
       runs: own,
@@ -132,19 +174,22 @@ export async function record({ agent = SCRIPTED, pace = 700 } = {}): Promise<Rec
   /** Numbers the random IDs in the order they appear, and hides this machine's paths. */
   function tidy(frames: Frame[], name: string): Frame[] {
     const ids = new Map<string, string>();
+    const repoRoot = resolve(import.meta.dir, "..");
     const text = JSON.stringify(frames)
       .replaceAll(/\b(task|run|gate|msg|snap)-[0-9a-f]{8}\b/g, (id, kind: string) => {
         if (!ids.has(id)) ids.set(id, `${kind}-${name}-${ids.size + 1}`);
         return ids.get(id)!;
       })
-      .replaceAll(dir, "/demo");
+      .replaceAll(dir, "/demo")
+      .replaceAll(repoRoot, "");
     return JSON.parse(text) as Frame[];
   }
 
   async function run(name: string, prompt: string, answers: Answer[] = []): Promise<Tape> {
     const { factory } = await call<FactoryResponse>("/api/factory");
     const { owner, name: repo } = factory.repositories[0]!;
-    const { task } = await call<Pick<BlueprintRunListItem, "task">>("/api/tasks?sync=false", {
+    const { run: task } = await call<{ run: BlueprintRunRecord }>("/api/v1/runs", {
+      kind: "blueprint",
       prompt,
       repo: { cloneUrl: shop, owner, name: repo, baseBranch: "main", codeForge: "github", autoCreatePr: false },
       triggerSource: "web",

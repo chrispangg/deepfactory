@@ -377,7 +377,7 @@ export function RunFactoryPanel({
             }
             readOnlyReason={
               !canWrite
-                ? "Your account has read-only access."
+                ? "Your account has read-only access to this factory."
                 : runFactory.data?.edit?.canEdit === false
                   ? runFactory.data.edit.reason
                   : undefined

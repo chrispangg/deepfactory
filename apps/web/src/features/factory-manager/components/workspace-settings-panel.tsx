@@ -13,9 +13,9 @@ import {
 } from "lucide-react";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import {
-  formatWorkspaceRepoLabel,
+  formatFactoryRepoLabel,
   parseRepoEntry,
-} from "@/components/new-workspace-dialog";
+} from "@/components/new-factory-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -59,9 +59,10 @@ export function WorkspaceSettingsPanel({
   const [goal, setGoal] = useState(workspace.goal ?? "");
   const [instructions, setInstructions] = useState(workspace.instructions ?? "");
   const [repos, setRepos] = useState<RunRepoSpec[]>(workspace.repos);
-  const [definitionMode, setFactoryChoice] = useState<FactoryDefinitionMode>(
+  const [definitionMode, setDefinitionMode] = useState<FactoryDefinitionMode>(
     workspace.definitionMode,
   );
+  const [definitionName, setDefinitionName] = useState(workspace.definitionName ?? "");
   const [status, setStatus] = useState<FactoryStatus>(workspace.status);
   const [customRepo, setCustomRepo] = useState("");
   const [customBranch, setCustomBranch] = useState("");
@@ -86,6 +87,7 @@ export function WorkspaceSettingsPanel({
   const repoPickerId = useId();
   const customRepoId = useId();
   const factoryChoiceId = useId();
+  const definitionNameId = useId();
   const statusId = useId();
   const promoteRepoId = useId();
   const promoteTitleId = useId();
@@ -95,7 +97,8 @@ export function WorkspaceSettingsPanel({
     setGoal(workspace.goal ?? "");
     setInstructions(workspace.instructions ?? "");
     setRepos(workspace.repos);
-    setFactoryChoice(workspace.definitionMode);
+    setDefinitionMode(workspace.definitionMode);
+    setDefinitionName(workspace.definitionName ?? "");
     setStatus(workspace.status);
     setPromoteRepoIdx(0);
   }, [workspace]);
@@ -132,6 +135,7 @@ export function WorkspaceSettingsPanel({
       instructions: instructions.trim() ? instructions.trim() : null,
       repos,
       definitionMode,
+      definitionName: definitionName.trim() ? definitionName.trim() : null,
       status,
       expectedVersion: workspace.version,
     });
@@ -181,7 +185,7 @@ export function WorkspaceSettingsPanel({
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="space-y-1.5">
           <label htmlFor={nameId} className={FIELD_LABEL_CLASS}>
-            Workspace name
+            Factory name
           </label>
           <Input
             id={nameId}
@@ -222,7 +226,7 @@ export function WorkspaceSettingsPanel({
           {repos.length > 0 ? (
             <ul className="flex flex-wrap gap-1.5">
               {repos.map((repo, index) => {
-                const label = formatWorkspaceRepoLabel(repo);
+                const label = formatFactoryRepoLabel(repo);
                 return (
                   <li
                     key={`${repoKey(repo)}-${index}`}
@@ -270,7 +274,7 @@ export function WorkspaceSettingsPanel({
                 }}
                 className={SELECT_CLASS}
               >
-                <option value="">Add from factory...</option>
+                <option value="">Add from factory definition...</option>
                 {availableFactoryRepos.map((repo) => (
                   <option key={`${repo.owner}/${repo.name}`} value={`${repo.owner}/${repo.name}`}>
                     {repo.owner}/{repo.name}
@@ -321,7 +325,7 @@ export function WorkspaceSettingsPanel({
             value={goal}
             onChange={(e) => setGoal(e.target.value)}
             disabled={!canWrite || saving}
-            placeholder="Workspace focus"
+            placeholder="Factory focus"
             className="font-sans text-xs"
           />
         </div>
@@ -343,19 +347,33 @@ export function WorkspaceSettingsPanel({
 
         <div className="space-y-1.5">
           <label htmlFor={factoryChoiceId} className={FIELD_LABEL_CLASS}>
-            Factory source
+            Factory definition
           </label>
           <select
             id={factoryChoiceId}
             value={definitionMode}
-            onChange={(e) => setFactoryChoice(e.target.value as FactoryDefinitionMode)}
+            onChange={(e) => setDefinitionMode(e.target.value as FactoryDefinitionMode)}
             disabled={!canWrite || saving}
             className={SELECT_CLASS}
           >
-            <option value="auto">Auto (repo factory if present)</option>
-            <option value="server">Server factory</option>
-            <option value="repo">Repository factory only</option>
+            <option value="auto">Auto (repo definition if present)</option>
+            <option value="server">Server definition</option>
+            <option value="repo">Repository definition only</option>
           </select>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor={definitionNameId} className={FIELD_LABEL_CLASS}>
+            Factory definition name
+          </label>
+          <Input
+            id={definitionNameId}
+            value={definitionName}
+            onChange={(e) => setDefinitionName(e.target.value)}
+            disabled={!canWrite || saving}
+            placeholder="Server factory definition name (optional)"
+            className="font-mono text-xs"
+          />
         </div>
 
         {canWrite && (
@@ -384,15 +402,15 @@ export function WorkspaceSettingsPanel({
               Promote to factory/ PR
             </h3>
             <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              Export this workspace&apos;s instructions, memory, and default workers as an Open
-              Factory Spec <code>factory/</code> pull request on your repository.
+              Export this factory&apos;s instructions, memory, and default workers as an Open
+              Factory Spec <code>factory/</code> definition pull request on your repository.
             </p>
           </div>
         </div>
 
         {workspace.repos.length === 0 ? (
           <p className="font-mono text-[11px] text-muted-foreground">
-            Attach and save at least one repository above to promote this workspace into a{" "}
+            Attach and save at least one repository above to promote this factory into a{" "}
             <code>factory/</code> PR.
           </p>
         ) : (
@@ -415,7 +433,7 @@ export function WorkspaceSettingsPanel({
                 >
                   {workspace.repos.map((repo, idx) => (
                     <option key={`${repoKey(repo)}-${idx}`} value={idx}>
-                      {formatWorkspaceRepoLabel(repo)}
+                      {formatFactoryRepoLabel(repo)}
                     </option>
                   ))}
                 </select>
@@ -600,7 +618,7 @@ export function WorkspaceSettingsPanel({
 
       <dl className="space-y-1 border-t border-border pt-3 font-mono text-[11px] text-muted-foreground">
         <div className="flex justify-between gap-2">
-          <dt>Workspace ID</dt>
+          <dt>Factory ID</dt>
           <dd className="text-foreground">{workspace.id}</dd>
         </div>
         <div className="flex justify-between gap-2">

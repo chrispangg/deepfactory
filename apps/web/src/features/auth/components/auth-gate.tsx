@@ -63,7 +63,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                 DeepFactory Control Plane
               </CardTitle>
               <CardDescription className="mt-1 font-mono text-xs text-muted-foreground">
-                Authentication required for this workspace
+                Authentication required for this Control Plane
               </CardDescription>
             </div>
           </div>

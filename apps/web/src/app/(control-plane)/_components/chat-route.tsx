@@ -5,8 +5,8 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useControlPlane } from "@/app/provider";
-import { MoveToWorkspaceDialog } from "@/components/move-to-workspace-dialog";
-import { NewWorkspaceDialog } from "@/components/new-workspace-dialog";
+import { MoveToFactoryDialog } from "@/components/move-to-factory-dialog";
+import { NewFactoryDialog } from "@/components/new-factory-dialog";
 import { Button } from "@/components/ui/button";
 import { BlueprintGraph } from "@/features/blueprints/components/blueprint-graph";
 import { ChangesView } from "@/features/changes/components/changes-view";
@@ -20,6 +20,7 @@ import { RequestSidebar } from "@/features/requests/components/request-sidebar";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { useMarkOpened } from "@/features/requests/hooks/use-opened-requests";
 import { getAgentNameInText, planAgent } from "@/lib/agents";
+import { authCapabilities } from "@/lib/auth-roles";
 import { browserStorage } from "@/lib/browser-storage";
 import { managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
@@ -141,7 +142,7 @@ function ChatLoader({
   const graph = detail?.blueprintGraph ?? factoryData?.blueprintGraph;
   const currentWorkspaceId =
     source.kind === "task" ? source.detail.task.factoryId : source.detail.run.factoryId;
-  const currentWorkspace = currentWorkspaceId
+  const currentFactory = currentWorkspaceId
     ? {
         id: currentWorkspaceId,
         name:
@@ -149,6 +150,7 @@ function ChatLoader({
           currentWorkspaceId,
       }
     : undefined;
+  const capabilities = authCapabilities(authState);
 
   // The page doesn't have the factory of a repo that brought its own.
   const nextAgent =
@@ -164,7 +166,9 @@ function ChatLoader({
         linkedRunId={id === chat.id ? undefined : id}
         isSampleMode={isSampleMode}
         nextAgent={nextAgent && getAgentNameInText(nextAgent.harnessType)}
-        canWrite={authState?.role !== "viewer"}
+        canWrite={capabilities.canWrite}
+        canApproveGate={capabilities.canApproveGate}
+        canManageFactory={capabilities.canManageFactory}
         answering={answering}
         changes={totals}
         changesBranch={changesBranch?.name}
@@ -183,9 +187,9 @@ function ChatLoader({
         fallbackFactoryName={factoryData?.factory.name}
         runtime={healthData?.runtime}
         headerStart={headerStart}
-        workspace={currentWorkspace}
-        onMoveToWorkspace={
-          coordinatorEnabled && !process.env.NEXT_PUBLIC_DEMO_REQUEST
+        factory={currentFactory}
+        onMoveToFactory={
+          coordinatorEnabled && !process.env.NEXT_PUBLIC_DEMO_REQUEST && capabilities.canManageFactory
             ? () => setMoveDialogOpen(true)
             : undefined
         }
@@ -212,14 +216,14 @@ function ChatLoader({
         answeringQuestions={answeringQuestions}
         onContinue={(text) => attempt(() => handleCreateCloudRun(buildContinuePayload(chat, text)))}
       />
-      <MoveToWorkspaceDialog
+      <MoveToFactoryDialog
         open={moveDialogOpen}
         onOpenChange={setMoveDialogOpen}
-        workspaces={workspaces}
-        currentWorkspaceId={currentWorkspaceId}
+        factories={workspaces}
+        currentFactoryId={currentWorkspaceId}
         itemLabel={chat.request.title}
-        onNewWorkspace={onNewWorkspace}
-        onMove={async (targetWorkspaceId) => {
+        onNewFactory={onNewWorkspace}
+        onMove={async (targetFactoryId) => {
           if (isSampleMode) {
             showSampleNotice();
             return false;
@@ -228,13 +232,13 @@ function ChatLoader({
             source.kind === "task"
               ? { blueprintRunId: source.detail.task.id }
               : { runId: source.detail.run.id };
-          const ok = await handleAttachToWorkspace(targetWorkspaceId, target);
+          const ok = await handleAttachToWorkspace(targetFactoryId, target);
           if (ok) {
             await reload({ fresh: true });
-            const wsName =
-              workspaces.find((w) => w.factory.id === targetWorkspaceId)?.factory.name ??
-              targetWorkspaceId;
-            setBanner(`Moved to workspace '${wsName}'.`);
+            const factoryName =
+              workspaces.find((w) => w.factory.id === targetFactoryId)?.factory.name ??
+              targetFactoryId;
+            setBanner(`Moved to factory '${factoryName}'.`);
           }
           return ok;
         }}
@@ -290,7 +294,7 @@ export function ChatPageClient() {
 
   if (!id) return null;
 
-  const canWrite = authState?.role !== "viewer";
+  const capabilities = authCapabilities(authState);
   const showWorkspaces = coordinatorEnabled && !process.env.NEXT_PUBLIC_DEMO_REQUEST;
 
   return (
@@ -301,7 +305,7 @@ export function ChatPageClient() {
           currentId={id}
           workspaces={workspaces}
           showWorkspaces={showWorkspaces}
-          canCreateWorkspace={canWrite && showWorkspaces}
+          canCreateWorkspace={capabilities.canCreateFactory && showWorkspaces}
           onNewWorkspace={() => setNewWorkspaceOpen(true)}
           isSampleMode={isSampleMode}
           user={authState?.authenticated ? authState.user : null}
@@ -328,7 +332,7 @@ export function ChatPageClient() {
           )
         }
       />
-      <NewWorkspaceDialog
+      <NewFactoryDialog
         open={newWorkspaceOpen}
         onOpenChange={setNewWorkspaceOpen}
         factory={factoryData?.factory}

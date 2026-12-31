@@ -14,7 +14,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useControlPlane } from "@/app/provider";
 import { ApprovalList } from "@/components/approval-list";
 import { Composer } from "@/components/composer";
-import { NewWorkspaceDialog } from "@/components/new-workspace-dialog";
+import { NewFactoryDialog } from "@/components/new-factory-dialog";
 import { QuestionList } from "@/components/question-list";
 import { Button } from "@/components/ui/button";
 import { ChangesView } from "@/features/changes/components/changes-view";
@@ -27,6 +27,7 @@ import { FactoryManagerView, type WorkerInspectorTab } from "@/features/factory-
 import { useFactoryManagerWorkspace } from "@/features/factory-manager/hooks/use-factory-manager-workspace";
 import { RequestSidebar } from "@/features/requests/components/request-sidebar";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
+import { authCapabilities } from "@/lib/auth-roles";
 import { browserStorage } from "@/lib/browser-storage";
 import { managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
@@ -135,7 +136,7 @@ function InlineWorkerInspector({
     );
   }
 
-  const canWrite = authState?.role !== "viewer";
+  const capabilities = authCapabilities(authState);
   const { request, activeRuns } = chat;
   const waitingGates = request.gates.filter((gate) => !answering.has(gate.id));
   const openQuestions = chat.questions.filter((question) => question.status === "open");
@@ -245,7 +246,7 @@ function InlineWorkerInspector({
             </div>
           </div>
 
-          {canWrite && (
+          {capabilities.canWrite ? (
             <div className="shrink-0 space-y-2 border-t border-border p-3">
               {error && (
                 <p
@@ -291,6 +292,13 @@ function InlineWorkerInspector({
                             label: stageLabel(gate.stageName),
                             areChangesShown: false,
                           }))}
+                          canApprove={capabilities.canApproveGate}
+                          canAskForChanges={capabilities.canApproveGate}
+                          readOnlyNote={
+                            capabilities.canApproveGate
+                              ? undefined
+                              : "Your account can send follow-ups but cannot approve human gates."
+                          }
                           onApprove={(gate) => {
                             if (isSampleMode) {
                               showSampleNotice();
@@ -320,6 +328,33 @@ function InlineWorkerInspector({
                 onStop={onStop}
               />
             </div>
+          ) : (
+            <div className="shrink-0 space-y-2 border-t border-border p-3">
+              {waitingGates.length > 0 && capabilities.canApproveGate && (
+                <ApprovalList
+                  approvals={waitingGates.map((gate) => ({
+                    gate,
+                    label: stageLabel(gate.stageName),
+                    areChangesShown: false,
+                  }))}
+                  canAskForChanges={false}
+                  onApprove={(gate) => {
+                    if (isSampleMode) {
+                      showSampleNotice();
+                      return;
+                    }
+                    void answerGate(gate, { answer: "approved" });
+                  }}
+                  onAskForChanges={() => {}}
+                  onToggleChanges={() => setTab("changes")}
+                />
+              )}
+              <p className="font-mono text-xs text-muted-foreground">
+                {capabilities.canApproveGate
+                  ? "Your account has read-only access to this factory and can answer approval gates."
+                  : "Your account has read-only access to this factory."}
+              </p>
+            </div>
           )}
         </div>
       )}
@@ -330,11 +365,11 @@ function InlineWorkerInspector({
 function FactoryManagerWorkspaceLoader({
   factoryId,
   headerStart,
-  onNewWorkspace,
+  onNewFactory,
 }: {
   factoryId: string;
   headerStart: ReactNode;
-  onNewWorkspace: () => void;
+  onNewFactory: () => void;
 }) {
   const {
     isSampleMode,
@@ -371,6 +406,7 @@ function FactoryManagerWorkspaceLoader({
     createTask,
     updateTask,
     deleteTask,
+    listTaskRuns,
     readDocumentContent,
     listDocumentRevisions,
     upsertDocument,
@@ -393,8 +429,9 @@ function FactoryManagerWorkspaceLoader({
   });
 
   const showSampleNotice = useCallback(() => setBanner(SAMPLE_MODE_WRITE_NOTICE), [setBanner]);
+  const permissions = authCapabilities(authState);
 
-  // Build unified RequestItems for the workspace's linked standalone runs and Blueprint tasks.
+  // Build unified RequestItems for the factory's linked standalone runs and Blueprint Runs.
   const workspaceRequests = useMemo(() => {
     if (!detail) return [];
     const globalTaskMap = new Map(allTasks.map((item) => [item.task.id, item]));
@@ -433,7 +470,7 @@ function FactoryManagerWorkspaceLoader({
     if (isSampleMode || loadError?.notFound) {
       return (
         <ShellMessage headerStart={headerStart}>
-          <p>There&apos;s no workspace with the ID {factoryId}.</p>
+          <p>There&apos;s no factory with the ID {factoryId}.</p>
           <Button asChild variant="outline">
             <Link href={HOME_ROUTE}>All runs</Link>
           </Button>
@@ -444,7 +481,7 @@ function FactoryManagerWorkspaceLoader({
       <ShellMessage headerStart={headerStart}>
         {loadError ? (
           <>
-            <p role="alert">This workspace didn&apos;t load. {loadError.message}</p>
+            <p role="alert">This factory didn&apos;t load. {loadError.message}</p>
             <Button type="button" variant="outline" onClick={() => void reload()}>
               Try again
             </Button>
@@ -452,7 +489,7 @@ function FactoryManagerWorkspaceLoader({
         ) : (
           <p className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
             <Loader2 className="size-4 animate-spin text-signal-text" aria-hidden />
-            Loading workspace
+            Loading factory
           </p>
         )}
       </ShellMessage>
@@ -468,7 +505,7 @@ function FactoryManagerWorkspaceLoader({
       documentsRevision={documentsRevision}
       factory={factoryData?.factory}
       isSampleMode={isSampleMode}
-      canWrite={authState?.role !== "viewer"}
+      permissions={permissions}
       streamConnected={streamConnected}
       pendingMessages={pendingMessages}
       isCoordinatorWorking={isCoordinatorWorking}
@@ -536,6 +573,7 @@ function FactoryManagerWorkspaceLoader({
         }
         return updateTask(blueprintRunId, patch);
       }}
+      onLoadTaskRuns={listTaskRuns}
       onDeleteProjectTask={async (blueprintRunId, expectedVersion) => {
         if (isSampleMode) {
           showSampleNotice();
@@ -573,7 +611,7 @@ function FactoryManagerWorkspaceLoader({
         }
         return promoteFactoryPr(body);
       }}
-      onNewWorkspace={onNewWorkspace}
+      onNewFactory={onNewFactory}
       renderWorkerInspector={({ targetId, initialTab, onTabChange }) => (
         <InlineWorkerInspector
           key={targetId}
@@ -610,7 +648,7 @@ export function FactoryManagerPageClient() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(
     () => browserStorage.get(SIDEBAR_KEY) !== "closed",
   );
-  const [newWorkspaceOpen, setNewWorkspaceOpen] = useState(false);
+  const [newFactoryOpen, setNewFactoryOpen] = useState(false);
   const createdNavigationRef = useRef(false);
 
   const requests = useMemo(
@@ -631,25 +669,25 @@ export function FactoryManagerPageClient() {
     [workspaces],
   );
 
-  // Visiting `/manager` with no `?id=` opens the most recent active workspace when one exists,
-  // unless the user is currently creating a new workspace in the dialog.
+  // Visiting `/manager` with no `?id=` opens the most recent active factory when one exists,
+  // unless the user is currently creating a new factory in the dialog.
   useEffect(() => {
     if (id) {
       createdNavigationRef.current = false;
       return;
     }
-    if (loading || !coordinatorEnabled || newWorkspaceOpen || createdNavigationRef.current) return;
+    if (loading || !coordinatorEnabled || newFactoryOpen || createdNavigationRef.current) return;
     if (activeWorkspaces.length > 0) {
       router.replace(managerRoute(activeWorkspaces[0]!.factory.id));
     }
-  }, [id, loading, coordinatorEnabled, newWorkspaceOpen, activeWorkspaces, router]);
+  }, [id, loading, coordinatorEnabled, newFactoryOpen, activeWorkspaces, router]);
 
   const toggleSidebar = (isOpen: boolean) => {
     setIsSidebarOpen(isOpen);
     browserStorage.set(SIDEBAR_KEY, isOpen ? "open" : "closed");
   };
 
-  const canWrite = authState?.role !== "viewer";
+  const capabilities = authCapabilities(authState);
   const headerStart = !isSidebarOpen ? (
     <Button
       type="button"
@@ -673,8 +711,8 @@ export function FactoryManagerPageClient() {
           workspaces={workspaces}
           currentWorkspaceId={id}
           showWorkspaces={coordinatorEnabled}
-          canCreateWorkspace={canWrite && coordinatorEnabled}
-          onNewWorkspace={() => setNewWorkspaceOpen(true)}
+          canCreateWorkspace={capabilities.canCreateFactory && coordinatorEnabled}
+          onNewWorkspace={() => setNewFactoryOpen(true)}
           isSampleMode={isSampleMode}
           user={authState?.authenticated ? authState.user : null}
           onCollapse={() => toggleSidebar(false)}
@@ -696,7 +734,7 @@ export function FactoryManagerPageClient() {
           key={id}
           factoryId={id}
           headerStart={headerStart}
-          onNewWorkspace={() => setNewWorkspaceOpen(true)}
+          onNewFactory={() => setNewFactoryOpen(true)}
         />
       ) : (
         <ShellMessage headerStart={headerStart}>
@@ -709,13 +747,13 @@ export function FactoryManagerPageClient() {
               Coordinate parallel agents from one chat
             </h1>
             <p className="text-sm leading-relaxed text-muted-foreground">
-              Create a workspace to give the Factory Manager standing instructions and 0..N repositories. Factory Manager spawns independent background workers and Blueprints while chat stays open.
+              Create a factory to give the Factory Manager standing instructions and 0..N repositories. Factory Manager spawns independent Agent Runs and Blueprint Runs while chat stays open.
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
-              {canWrite && (
-                <Button type="button" onClick={() => setNewWorkspaceOpen(true)}>
+              {capabilities.canCreateFactory && (
+                <Button type="button" onClick={() => setNewFactoryOpen(true)}>
                   <Plus className="size-4" aria-hidden />
-                  New workspace
+                  New factory
                 </Button>
               )}
               <Button asChild variant="outline">
@@ -726,9 +764,9 @@ export function FactoryManagerPageClient() {
         </ShellMessage>
       )}
 
-      <NewWorkspaceDialog
-        open={newWorkspaceOpen}
-        onOpenChange={setNewWorkspaceOpen}
+      <NewFactoryDialog
+        open={newFactoryOpen}
+        onOpenChange={setNewFactoryOpen}
         factory={factoryData?.factory}
         onCreate={async (payload) => {
           createdNavigationRef.current = true;

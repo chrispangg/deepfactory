@@ -5,6 +5,7 @@ import {
   getSampleProjectDocumentRevisions,
   getSampleProjectDocuments,
   getSampleProjectTasks,
+  getSampleTaskRuns,
   getSampleWorkspaceDetail,
 } from "@/lib/sample-data";
 import type {
@@ -12,6 +13,7 @@ import type {
   LibraryDocumentContentResponse,
   LibraryDocumentRecord,
   LibraryDocumentRevisionRecord,
+  RunSummary,
   TaskRecord,
   PromoteFactoryPrRequest,
   PromoteFactoryPrResponse,
@@ -490,6 +492,15 @@ export function useFactoryManagerWorkspace(
     [factoryId, reloadProjectTasks],
   );
 
+  const listTaskRuns = useCallback(
+    async (taskIdOrKey: string): Promise<RunSummary[]> => {
+      if (isSampleMode) return getSampleTaskRuns(factoryId, taskIdOrKey);
+      const { runs } = await api.listTaskRuns(factoryId, taskIdOrKey);
+      return runs;
+    },
+    [factoryId, isSampleMode],
+  );
+
   // Workspace Library actions
   const readDocumentContent = useCallback(
     async (target: {
@@ -656,6 +667,7 @@ export function useFactoryManagerWorkspace(
     createTask,
     updateTask,
     deleteTask,
+    listTaskRuns,
     readDocumentContent,
     listDocumentRevisions,
     upsertDocument,

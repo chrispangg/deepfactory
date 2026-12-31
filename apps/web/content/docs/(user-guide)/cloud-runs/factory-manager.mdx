@@ -3,7 +3,7 @@ title: Factory Manager
 description: Run an always-available, non-blocking Factory Manager at /manager for incoming work and factory health, with async worker delegation, docked multi-gate approvals, and an inline worker inspector.
 ---
 
-**Factory Manager** (`/manager?id=<workspaceId>`) gives every project or repository a persistent, non-blocking manager chat for incoming work and factory health. Instead of holding a sandbox container open between turns, the Factory Manager dispatches work into independent background worker runs and Blueprint Runs, stays immediately ready for your next message, and wakes automatically when children finish or open human approval gates. Blueprint Runs are then coordinated by their own **Factory Foreman**, while stage workers do the implementation and review.
+**Factory Manager** (`/manager?id=<factoryId>`) gives every project or repository a persistent, non-blocking manager chat for incoming work and factory health. Instead of holding a sandbox container open between turns, the Factory Manager dispatches work into independent background worker runs and Blueprint Runs, stays immediately ready for your next message, and wakes automatically when children finish or open human approval gates. Blueprint Runs are then coordinated by their own **Factory Foreman**, while stage workers do the implementation and review.
 
 ## Driving the Factory Manager from the CLI
 
@@ -25,22 +25,22 @@ deepfactory library put docs/runbook.md --factory storefront --file ./runbook.md
 - `library` manages the versioned Factory Library with text/binary file support, optimistic `--expected-version`/`--if-match`, `--if-not-exists`, revision history, and rollback (which appends a new revision).
 - Human gates stay separate: remote `gate list`/`gate respond` require an owner/approver or global operator/admin key (`manager` gets `403 GATE_APPROVAL_REQUIRES_HUMAN`) and never auto-approve. A factory-scoped `manager` key is the intended credential for coding agents driving Tasks, Runs, and the Library.
 
-## Creating a Workspace (Zero YAML)
+## Creating a Factory (Zero YAML)
 
 The Factory Manager is enabled by default (`coordinator.enabled: true` in `runtime.yaml`).
 
-1. Open **Workspaces** in the sidebar on `/chat` or `/manager` (or click **Factory Manager** in the top bar) and choose **New workspace**.
+1. Open **Factories** in the sidebar on `/chat` or `/manager` (or click **Factory Manager** in the top bar) and choose **New factory**.
 2. Fill in the 3-field setup modal:
-   - **Name** — short workspace label (for example `storefront` or `q1-rfcs`).
+   - **Name** — short factory label (for example `storefront` or `q1-rfcs`).
    - **Repository(s)** — choose `None` (docs/research), pick a single repository, or attach multiple repositories (`0..N`).
-   - **Goal / Standing instructions** — describe the workspace focus and durable conventions for the Factory Manager and workers.
-3. Optionally expand **Factory source** (`auto`, `server`, or `repo`) and click **Create workspace**.
+   - **Goal / Standing instructions** — describe the factory focus and durable conventions for the Factory Manager and workers.
+3. Optionally expand **Factory definition** (`auto`, `server`, or `repo`) and click **Create factory**. The selector labels are **Auto (repo definition if present)**, **Server definition**, and **Repository definition only**; you can also name a server factory definition.
 
-You can edit `name`, `status` (`active`, `paused`, `archived`), `repos`, `goal`, or `instructions` anytime from **Settings** inside `/manager`.
+You can edit `name`, `status` (`active`, `paused`, `archived`), `repos`, `goal`, `instructions`, `definitionMode`, or `definitionName` anytime from **Settings** inside `/manager`. The **Factory definition** selector saves the canonical `definitionMode`/`definitionName` fields through `/api/v1/factories/{id}`.
 
-### Promoting a Workspace to a `factory/` PR
+### Promoting a Factory to a `factory/` PR
 
-When a zero-YAML workspace is ready to commit its conventions into Git, open **Settings** and click **Promote to factory/ PR**.
+When a zero-YAML factory is ready to commit its conventions into Git, open **Settings** and click **Promote to factory/ PR**. The card exports this factory's instructions, memory, and default workers as an Open Factory Spec `factory/` definition pull request.
 
 - DeepFactory previews a validated Open Factory Spec `v0.2.0` `factory/` folder (`factory.yaml`, `workers/foreman/worker.md` for the **Factory Foreman**, `workers/builder/worker.md`, and `workers/reviewer/worker.md`), merging standing instructions, `MEMORY.md`, and `preferences.md` through `SecretRedactor`.
 - If the repository already has a `factory/factory.yaml`, promotion preserves existing manifests and updates only the Factory Foreman worker prompt.
@@ -96,36 +96,36 @@ Global `admin`/`operator` keys and auth-disabled mode keep their existing behavi
 When you message the Factory Manager, the manager turn executes on its own concurrency lane (using the fast server-side LLM tool-calling runner by default, or deterministic offline `mock` mode when running with `--harness mock` or with no model provider key configured).
 
 - **Tool activity is folded away:** when the Factory Manager invokes manager tools (`spawn_worker_run`, `start_blueprint_run`, `message_worker_run`, `stop_worker_run`, `stop_blueprint_run`, `list_factory_runs`, `get_worker_status`, `get_factory_health`, `create_task`, `update_task`, `list_tasks`, `store_list`, `store_read`, `store_write`), the reply shows only a collapsed **Worked through N actions** fold above the response — expand it to inspect activity cards and payloads. While a turn is running, a shimmering **Factory Manager is working...** line stands in for live tool calls, matching the cloud-agent chat.
-- **Coalesced wake updates** (`WAKE UPDATE`) post back to the workspace stream automatically when background workers finish or Blueprint gates open, batching bursts of completions into a single Factory Manager turn.
+- **Coalesced wake updates** (`WAKE UPDATE`) post back to the factory stream automatically when background workers finish or Blueprint gates open, batching bursts of completions into a single Factory Manager turn.
 - **Pause / Resume** (via the **Status** field in **Settings**) lets you temporarily queue wake events without running Factory Manager turns while keeping history and linked runs intact.
 
-## Project Task Board, Workspace Library & Portable Worker Context
+## Project Task Board, Factory Library & Portable Worker Context
 
-Every factory (labelled Workspace in this UI) ships with a durable **Task Board** (`DF-1`, `DF-2`, …) and a versioned **Factory Library** (`MEMORY.md`, `preferences.md`, `plans/*`, `docs/*`, `internal/*`, `media/*`) backed by the database and `ArtifactStore`. New Library blobs use `factories/<factoryId>/blobs/<sha256>`; older stored `workspaces/<id>/blobs/...` keys keep resolving.
+Every factory ships with a durable **Task Board** (`DF-1`, `DF-2`, …) and a versioned **Factory Library** (`MEMORY.md`, `preferences.md`, `plans/*`, `docs/*`, `internal/*`, `media/*`) backed by the database and `ArtifactStore`. New Library blobs use `factories/<factoryId>/blobs/<sha256>`; older stored `workspaces/<id>/blobs/...` keys keep resolving.
 
 - **Manager-maintained board & automatic lifecycle sync:** the Factory Manager creates and updates tasks via `create_task`, `update_task`, and `list_tasks` and passes `taskId` / `taskKey` (legacy `projectTaskId` alias still accepted) plus optional `deliverablePaths` when calling `spawn_worker_run` or `start_blueprint_run`. DeepFactory links every created top-level Agent Run (`run-*`) or Blueprint Run (`task-*`) into one `linkedRunIds` list on the Task — Blueprint stage runs are children of the Blueprint Run and are not separately linked. Creating a Task on the Task Board is non-triggering by default; starting work from a Task (`POST /api/v1/factories/:id/tasks` with optional `start`, or `POST .../tasks/:taskIdOrKey/runs`) starts and links one top-level Run asynchronously. Lifecycle sync moves `queued` tasks to `in_progress`, aggregates PR URLs from every linked Run (including a Blueprint Run final PR) plus manual `prRefs` links, transitions tasks to `in_review` (when a PR exists), `done` (when finished without a PR), or `needs_you` (when a worker fails or a human Blueprint gate opens), and never clobbers tasks already marked `done` or `cancelled` by a human.
-- **Role-gated Library ACLs:** the Factory Manager has full read/write access across all Library paths (`store_list`, `store_read`, `store_write`). Workspace-linked workers receive `store_list`, `store_read`, and `store_write` over the `deepfactory-agents` MCP bridge with strict path ACLs: workers can read `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, and their own writes, and can write only to `` `internal/<slug>-<runId>.md` ``, `` `media/<runId>/*` ``, and explicit `deliverablePaths` assigned by the Factory Manager (never `MEMORY.md`, `preferences.md`, or another worker's `internal/*` or `media/*`). Workers never receive board tools (`create_task`, `update_task`, `list_tasks`).
+- **Role-gated Library ACLs:** the Factory Manager has full read/write access across all Library paths (`store_list`, `store_read`, `store_write`). Factory-linked workers receive `store_list`, `store_read`, and `store_write` over the `deepfactory-agents` MCP bridge with strict path ACLs: workers can read `MEMORY.md`, `preferences.md`, `docs/*`, `plans/*`, and their own writes, and can write only to `` `internal/<slug>-<runId>.md` ``, `` `media/<runId>/*` ``, and explicit `deliverablePaths` assigned by the Factory Manager (never `MEMORY.md`, `preferences.md`, or another worker's `internal/*` or `media/*`). Workers never receive board tools (`create_task`, `update_task`, `list_tasks`).
 - **Untrusted-data framing:** When the Factory Manager reads a worker-authored report under `internal/*` via `store_read`, DeepFactory wraps the body in explicit untrusted-data delimiters so repository content or prompt injections cannot hijack its instructions.
-- **Portable zero-bind-mount sandbox integration:** Before each workspace worker run (including Blueprint stage runs), DeepFactory materializes read-only text documents from the Library into `/deepfactory/store/` via `SandboxProvider.putFiles()` (outside the git checkout, so `git status` stays clean) and auto-injects the workspace goal, standing instructions, `MEMORY.md`, and assigned deliverable paths into the worker's system prompt. Binary screenshots or recordings written into `` `/deepfactory/store/media/<runId>/` `` are harvested after each turn via `SandboxProvider.getFiles()` into `ArtifactStore` (`media/<runId>/*`), working identically across Local, Docker/Dokploy, DinD, and Azure ACA sandboxes without host bind mounts.
+- **Portable zero-bind-mount sandbox integration:** Before each factory worker run (including Blueprint stage runs), DeepFactory materializes read-only text documents from the Library into `/deepfactory/store/` via `SandboxProvider.putFiles()` (outside the git checkout, so `git status` stays clean) and auto-injects the factory goal, standing instructions, `MEMORY.md`, and assigned deliverable paths into the worker's system prompt. Binary screenshots or recordings written into `` `/deepfactory/store/media/<runId>/` `` are harvested after each turn via `SandboxProvider.getFiles()` into `ArtifactStore` (`media/<runId>/*`), working identically across Local, Docker/Dokploy, DinD, and Azure ACA sandboxes without host bind mounts.
 
 ## Docked Multi-Gate Approvals
 
-The Factory Manager never bypasses human approvals (`answer_gate` is intentionally excluded from coordinator tools). External factory-scoped `manager` keys cannot answer gates either; use an `owner`/`approver` or global operator/admin key, or answer in the web app. Whenever one or more child Blueprint Runs in the workspace pause on a human gate:
+The Factory Manager never bypasses human approvals (`answer_gate` is intentionally excluded from coordinator tools). External factory-scoped `manager` keys cannot answer gates either; use an `owner`/`approver` or global operator/admin key, or answer in the web app. Whenever one or more child Blueprint Runs in the factory pause on a human gate:
 
-- The **Workspaces** sidebar row highlights with a Signal Red (`#ff4b2b`) approval count badge.
-- A **docked multi-gate approval bar** appears above the workspace message composer listing every open gate across all child Blueprints in the workspace.
+- The **Factories** sidebar row highlights with a Signal Red (`#ff4b2b`) approval count badge.
+- A **docked multi-gate approval bar** appears above the factory message composer listing every open gate across all child Blueprints in the factory.
 - From each gate you can click **See changes** (opens that run's file diffs inline), **Ask for changes** (targets the composer to send a revision note to that gate), or **Approve**.
 - **Factory Manager remains selectable in the composer's `To` selector** even while gates wait for approval, so you can keep coordinating other work without blocking.
 
-## Three-Pane Workspace & Multiplexer Panels
+## Three-Pane Factory & Multiplexer Panels
 
-The `/manager?id=<workspaceId>` workspace has three resizable panes: the navigation sidebar (sessions and workspaces), the Factory Manager chat, and a multiplexer panel. Drag either pane divider to resize; the multiplexer can grow to fill almost the whole workspace (chat keeps a minimum readable width, and collapsing the sidebar gives it even more room). Widths are remembered in the browser.
+`/manager?id=<factoryId>` is a three-pane factory view: the navigation sidebar (sessions and factories), the Factory Manager chat, and a multiplexer panel. Drag either pane divider to resize; the multiplexer can grow to fill almost the whole view (chat keeps a minimum readable width, and collapsing the sidebar gives it even more room). Widths are remembered in the browser.
 
-- The chat starts directly at the repository/status strip — workspace name, status, and **Pause / Resume** controls live in the **Settings** panel instead of an empty toolbar above chat.
+- The chat starts directly at the repository/status strip — factory name, status, and **Pause / Resume** controls live in the **Settings** panel instead of an empty toolbar above chat.
 - The multiplexer works like **tmux**: every pane/tile has its own tab bar and shows one active tab. Initially there is one full-size tile with a **Tasks** tab, and there are no tiling options while it is the only tile. Click **+** on a pane to add **Tasks**, **Library**, **Runs**, or **Settings** to that pane's tab bar; click a tab to focus it and **×** to close it.
 - Click and hold (or drag) a tab for a Chrome-style drag: a floating tab follows the pointer, the pane tab bar highlights, and tabs reorder live as you move across the strip (also `Alt+←` / `Alt+→`). Drag a tab onto another pane's tab bar to move it into that pane's tabs.
 - A pane with two or more tabs, or another existing pane, reveals highlighted drop zones when you drag a tab over its body: **left**, **right**, **top**, **bottom**, and **center**. Drop on an edge to split that pane and create a new pane for the dragged tab — both panes keep their own tab bar and can be split again recursively, further and further down. Drop in the center (or on the target pane's tab bar) to move the tab into that pane instead. When a pane has only one tab and there are no other panes, no drop zones are offered.
-- Drag a split divider (or focus it and use arrow keys / `Home` / `End`) to resize tiled panes; closing the last tab of a pane removes that pane and collapses the remaining split. The per-pane tabs, tab order, active tab, tiled pane tree, split ratios, and panel width are saved per workspace.
+- Drag a split divider (or focus it and use arrow keys / `Home` / `End`) to resize tiled panes; closing the last tab of a pane removes that pane and collapses the remaining split. The per-pane tabs, tab order, active tab, tiled pane tree, split ratios, and panel width are saved per factory.
 - **Tasks**, **Library**, and worker inspector tabs can be expanded to full width and restored with the split-view toggle.
 - On narrow screens, **Open panels** in the chat header opens the multiplexer as a full-screen pane; **Back to Factory Manager** returns to chat.
 
@@ -133,15 +133,15 @@ The `/manager?id=<workspaceId>` workspace has three resizable panes: the navigat
 
 - Switch between a dense **List** view and a vertically stacked **Kanban** board (`Queued`, `In Progress`, `Needs You & Review`, `Done`), plus a toggle to show `Cancelled` tasks.
 - Kanban groups render as full-width sections with one consistent single-line task row per item (`taskKey`, priority, truncated title, status, linked PR/thread markers, version).
-- Click a task row to open its detail dialog with the full **description**, live `notes`, tags, linked Blueprint stage track, run/PR links, and quick actions.
-- From the task detail dialog you can **Open thread** (worker inspector) or **Full chat** (`/chat?id=…`), **Approve** open gates, **Stop** active child runs, change status, or edit the task with `expectedVersion` conflict protection. List view keeps the richer cards with inline status, Inspect, Approve, and Stop controls.
+- Click a task row to open its detail dialog with the full **description**, live `notes`, tags, linked Blueprint stage track, **Linked runs** grouped into **Agent Runs** and **Blueprint Runs** (kind chip, status, worker/stage, and per-run PRs), and a **Pull requests** list with every aggregated PR link. The detail dialog loads `GET /api/v1/factories/{id}/tasks/{taskIdOrKey}/runs` once when opened so older linked runs still show their kind and status.
+- From the task detail dialog you can **Open thread** (worker inspector) or **Full chat** (`/chat?id=…`) for the selected linked run, **Approve** open gates (human action only), **Stop** active linked runs, change status, or edit the task with `expectedVersion` conflict protection. List view keeps the richer cards with inline kind/status markers, Inspect, Approve, and Stop controls. Scoped roles get only the actions their role allows: an `approver` can approve gates but not edit or message; a `viewer` is read-only; a `manager` can message and manage Tasks/Runs/Library but cannot change factory settings or approve gates.
 - Live `task_updated` SSE events (schema 2) keep the board synchronized as the Factory Manager and workers update tasks.
 
-### Workspace Library Browser (`Library` Tab)
+### Factory Library Browser (`Library` Tab)
 
-- Browse the structured taxonomy (`MEMORY.md`, `preferences.md`, `docs/`, `plans/`, `internal/`, `media/`) with provenance badges (`human`, `manager`, `worker`), file size, version, and updated age.
+- The **Factory Library** tab browses the structured taxonomy (`MEMORY.md`, `preferences.md`, `docs/`, `plans/`, `internal/`, `media/`) with provenance badges (`human`, `manager`, `worker`), file size, version, and updated age.
 - Preview Markdown documents with formatted prose, plain text/code files, and `media/*` images or videos streamed from `/api/v1/factories/{id}/documents/content?raw=true` (legacy `/api/v1/workspaces/{id}/documents/content` alias still works). Worker-authored `internal/*` files display an untrusted-content callout.
-- Operators and admins can create and inline-edit text or Markdown documents with optimistic version/ETag conflict recovery; viewers have read-only access.
+- Global operators/admins and scoped `owner`/`manager` accounts can create and inline-edit text or Markdown documents with optimistic version/ETag conflict recovery; viewers and approvers have read-only access.
 - Open **History** on any document to inspect every version, view a line-by-line text diff between revisions, and run a non-destructive **Rollback** that appends a new version.
 - Live `library_document_updated` SSE events (schema 2) refresh open files and folders automatically.
 
@@ -151,17 +151,17 @@ Click **Inspect** on any activity card in Factory Manager chat, any card in the 
 
 - **Transcript tab** — follows the worker's live SSE transcript, tool calls, and status, and lets you send direct follow-ups or stop the worker without leaving `/manager`.
 - **Changes tab** — displays unified diffs and modified/untracked file counts for that worker or Blueprint stage.
-- **Open full chat** — pops the worker out into `/chat?id=<id>`, which includes a **Back to the Factory Manager** link back to the workspace.
+- **Open full chat** — pops the worker out into `/chat?id=<id>`, which includes a **Back to the Factory Manager** link back to the factory.
 
-## Moving an Existing Run Into a Workspace
+## Moving an Existing Run Into a Factory
 
-Any standalone Agent Run or Blueprint Run started from `/` can graduate into a persistent workspace later:
+Any standalone Agent Run or Blueprint Run started from `/` can graduate into a persistent factory later:
 
 1. Open the run at `/chat?id=<id>`.
-2. Click **Move to workspace** in the header.
-3. Choose an active workspace (or create a new one) and confirm.
+2. Click **Move to factory** in the header.
+3. Choose an active factory (or create a new one) and confirm.
 
-The run immediately links to that workspace (`POST /api/v1/factories/{id}/attach`, legacy `/api/v1/workspaces/{id}/attach` alias), shows a **Back to the Factory Manager** breadcrumb in `/chat`, and appears in the workspace's **Workers & Blueprints** panel.
+The run immediately links to that factory (`POST /api/v1/factories/{id}/attach`, legacy `/api/v1/workspaces/{id}/attach` alias), shows a **Factory: Back to Factory Manager** breadcrumb in `/chat`, and appears in the factory's **Runs** panel.
 
 ## Related Guides
 

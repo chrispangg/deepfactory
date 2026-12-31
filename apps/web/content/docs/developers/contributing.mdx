@@ -182,7 +182,7 @@ bun run build:site
 bun run test:web
 ```
 
-To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executable. Tests run in parallel (`fullyParallel: true`) with `3` workers in CI (`CI=1`) by default; override the worker count with `PLAYWRIGHT_WORKERS`.
+To use a browser you already have, set `PLAYWRIGHT_CHROMIUM_PATH` to its executable. Tests run in parallel (`fullyParallel: true`) with `3` workers in CI (`CI=1`) by default; override the worker count with `PLAYWRIGHT_WORKERS`. Committed screenshots for UI changes belonging to a ticket live under `docs/assets/factory-cli-refinement/` (light and dark desktop views), alongside Playwright e2e coverage.
 
 ### Browser Demo
 

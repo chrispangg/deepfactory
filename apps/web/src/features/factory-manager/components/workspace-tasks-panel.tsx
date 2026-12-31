@@ -12,10 +12,11 @@ import {
   Plus,
   Square,
   Trash2,
+  Workflow,
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { type FormEvent, useId, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useId, useMemo, useState } from "react";
 import { StageTrack } from "@/components/stage-track";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,6 +29,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { chatRoute } from "@/lib/control-plane-routes";
 import type { RequestItem } from "@/lib/requests";
+import { stageLabel } from "@/lib/stages";
 import { cn } from "@/lib/utils";
 import type {
   CreateTaskRequest,
@@ -37,6 +39,7 @@ import type {
   TaskRecord,
   TaskStatus,
   RunRecord,
+  RunSummary,
   BlueprintRunRecord,
   UpdateTaskRequest,
 } from "@/types/api";
@@ -134,12 +137,57 @@ function parseTagsInput(raw: string): string[] {
   return [...new Set(raw.split(",").map((t) => t.trim()).filter(Boolean))];
 }
 
+const RUN_STATUS_LABELS: Record<string, string> = {
+  queued: "Queued",
+  running: "Running",
+  waiting_on_gate: "Waiting on gate",
+  paused_on_gate: "Paused on gate",
+  cancelling: "Stopping",
+  succeeded: "Succeeded",
+  completed: "Completed",
+  failed: "Failed",
+  cancelled: "Stopped",
+  unknown: "Unknown",
+};
+
+function runStatusLabel(status: string): string {
+  return RUN_STATUS_LABELS[status] ?? status;
+}
+
+function summarizeTitle(value: string | undefined): string | undefined {
+  const line = value?.trim().split(/\r?\n/)[0]?.trim();
+  return line || undefined;
+}
+
+interface LinkedRunInfo {
+  id: string;
+  kind: "agent" | "blueprint" | "run";
+  kindLabel: "Agent" | "Blueprint" | "Run";
+  status: string;
+  statusLabel: string;
+  title?: string;
+  workerName?: string;
+  stageName?: string;
+  prRefs: TaskPrRef[];
+}
+
 interface LinkedWorkInfo {
   inspectId: string | null;
   activeStopTarget: { kind: "task" | "run"; id: string } | null;
   openGate: GateRecord | null;
   stageRequest: RequestItem | null;
   prRefs: TaskPrRef[];
+  runs: LinkedRunInfo[];
+}
+
+function addPrRef(
+  refs: TaskPrRef[],
+  seen: Set<string>,
+  ref: TaskPrRef | undefined,
+): void {
+  if (!ref?.url || seen.has(ref.url)) return;
+  seen.add(ref.url);
+  refs.push(ref);
 }
 
 function resolveLinkedWork(
@@ -148,15 +196,26 @@ function resolveLinkedWork(
   runs: RunRecord[],
   blueprintTasks: BlueprintRunRecord[],
   gates: GateRecord[],
+  summaries: RunSummary[] = [],
 ): LinkedWorkInfo {
   const linkedRunSet = new Set(task.linkedRunIds);
-  const linkedTaskSet = new Set(
-    task.linkedRunIds.filter((id) => !id.startsWith("run-")),
+  const summaryById = new Map(summaries.map((summary) => [summary.id, summary]));
+  const blueprintIdSet = new Set(blueprintTasks.map((item) => item.id));
+  for (const summary of summaries) {
+    if (summary.kind === "blueprint") blueprintIdSet.add(summary.id);
+  }
+  for (const req of workspaceRequests) {
+    if (req.blueprintRunId) blueprintIdSet.add(req.blueprintRunId);
+  }
+  const linkedBlueprintIds = new Set(
+    task.linkedRunIds.filter(
+      (id) => blueprintIdSet.has(id) || summaryById.get(id)?.kind === "blueprint",
+    ),
   );
 
   const matchingRequests = workspaceRequests.filter(
     (req) =>
-      (req.blueprintRunId && linkedTaskSet.has(req.blueprintRunId)) ||
+      (req.blueprintRunId && linkedRunSet.has(req.blueprintRunId)) ||
       linkedRunSet.has(req.id) ||
       req.runIds.some((id) => linkedRunSet.has(id)),
   );
@@ -166,23 +225,125 @@ function resolveLinkedWork(
 
   const openGate =
     gates.find(
-      (g) => linkedTaskSet.has(g.blueprintRunId) || linkedRunSet.has(g.runId),
+      (g) => linkedBlueprintIds.has(g.blueprintRunId) || linkedRunSet.has(g.runId),
     ) ?? null;
 
+  const linkedRuns: LinkedRunInfo[] = task.linkedRunIds.map((runId) => {
+    const summary = summaryById.get(runId);
+    const blueprint = blueprintTasks.find((item) => item.id === runId);
+    const run = runs.find((item) => item.id === runId);
+    const req = matchingRequests.find(
+      (item) => item.id === runId || item.blueprintRunId === runId || item.runIds.includes(runId),
+    );
+    const isBlueprint =
+      summary?.kind === "blueprint" ||
+      Boolean(blueprint) ||
+      linkedBlueprintIds.has(runId) ||
+      (!run && !summary && (runId.startsWith("task-") || runId.startsWith("ptask-")));
+
+    const runPrRefs: TaskPrRef[] = [];
+    const seenRunPrs = new Set<string>();
+    if (isBlueprint) {
+      const status = summary?.status ?? blueprint?.status ?? req?.state ?? "unknown";
+      const stageName =
+        (typeof summary?.activeStage === "string" ? summary.activeStage : undefined) ??
+        blueprint?.scopeStack.at(-1)?.currentStage ??
+        req?.currentStages[0]?.name;
+      const workerName = blueprint?.scopeStack.at(-1)?.scopeWorker;
+      for (const ref of summary?.prRefs ?? []) addPrRef(runPrRefs, seenRunPrs, ref);
+      if (summary?.prUrl) {
+        addPrRef(runPrRefs, seenRunPrs, {
+          url: summary.prUrl,
+          ...(typeof summary.prNumber === "number" ? { number: summary.prNumber } : {}),
+        });
+      }
+      for (const ref of blueprint?.prRefs ?? []) addPrRef(runPrRefs, seenRunPrs, ref);
+      if (blueprint?.prUrl) addPrRef(runPrRefs, seenRunPrs, { url: blueprint.prUrl });
+      if (req?.pr?.url) {
+        addPrRef(runPrRefs, seenRunPrs, { url: req.pr.url, number: req.pr.number });
+      }
+      return {
+        id: runId,
+        kind: "blueprint",
+        kindLabel: "Blueprint",
+        status,
+        statusLabel: runStatusLabel(status),
+        title: summarizeTitle(
+          summary?.title ?? summary?.prompt ?? blueprint?.prompt ?? req?.title,
+        ),
+        workerName,
+        stageName,
+        prRefs: runPrRefs,
+      };
+    }
+
+    if (run || summary) {
+      const status = summary?.status ?? run?.status ?? "unknown";
+      for (const ref of summary?.prRefs ?? []) addPrRef(runPrRefs, seenRunPrs, ref);
+      if (summary?.prUrl) {
+        addPrRef(runPrRefs, seenRunPrs, {
+          url: summary.prUrl,
+          ...(typeof summary.prNumber === "number" ? { number: summary.prNumber } : {}),
+        });
+      }
+      if (run?.gitOutcome?.prUrl) {
+        addPrRef(runPrRefs, seenRunPrs, {
+          url: run.gitOutcome.prUrl,
+          number: run.gitOutcome.prNumber,
+        });
+      }
+      if (req?.pr?.url) {
+        addPrRef(runPrRefs, seenRunPrs, { url: req.pr.url, number: req.pr.number });
+      }
+      return {
+        id: runId,
+        kind: "agent",
+        kindLabel: "Agent",
+        status,
+        statusLabel: runStatusLabel(status),
+        title: summarizeTitle(
+          summary?.title ?? summary?.prompt ?? run?.title ?? req?.title,
+        ),
+        workerName: summary?.workerName ?? run?.workerName,
+        stageName: run?.stageName,
+        prRefs: runPrRefs,
+      };
+    }
+
+    return {
+      id: runId,
+      kind: "run",
+      kindLabel: "Run",
+      status: req?.state ?? "unknown",
+      statusLabel: runStatusLabel(req?.state ?? "unknown"),
+      title: req?.title,
+      prRefs: req?.pr?.url ? [{ url: req.pr.url, number: req.pr.number }] : [],
+    };
+  });
+
   let activeStopTarget: LinkedWorkInfo["activeStopTarget"] = null;
-  for (const bpId of linkedTaskSet) {
-    const bp = blueprintTasks.find((t) => t.id === bpId);
-    if (bp && (bp.status === "queued" || bp.status === "running" || bp.status === "waiting_on_gate")) {
-      activeStopTarget = { kind: "task", id: bp.id };
+  for (const linked of linkedRuns) {
+    if (
+      linked.kind === "blueprint" &&
+      (linked.status === "queued" ||
+        linked.status === "running" ||
+        linked.status === "waiting_on_gate" ||
+        linked.status === "paused_on_gate")
+    ) {
+      activeStopTarget = { kind: "task", id: linked.id };
       break;
     }
   }
   if (!activeStopTarget) {
-    for (const runId of task.linkedRunIds) {
-      if (linkedTaskSet.has(runId)) continue;
-      const run = runs.find((r) => r.id === runId);
-      if (run && (run.status === "queued" || run.status === "running" || run.status === "paused_on_gate")) {
-        activeStopTarget = { kind: "run", id: run.id };
+    for (const linked of linkedRuns) {
+      if (
+        linked.kind === "agent" &&
+        (linked.status === "queued" ||
+          linked.status === "running" ||
+          linked.status === "cancelling" ||
+          linked.status === "paused_on_gate")
+      ) {
+        activeStopTarget = { kind: "run", id: linked.id };
         break;
       }
     }
@@ -190,38 +351,23 @@ function resolveLinkedWork(
 
   const inspectId =
     openGate?.blueprintRunId ??
-    task.linkedRunIds.find((id) => linkedTaskSet.has(id)) ??
-    task.linkedRunIds[0] ??
+    openGate?.runId ??
+    linkedRuns.find((linked) => linked.kind === "blueprint")?.id ??
+    linkedRuns[0]?.id ??
     matchingRequests[0]?.id ??
     null;
 
   const seenPrUrls = new Set<string>();
   const prRefs: TaskPrRef[] = [];
-  for (const ref of task.prRefs) {
-    if (!seenPrUrls.has(ref.url)) {
-      seenPrUrls.add(ref.url);
-      prRefs.push(ref);
-    }
-  }
-  for (const runId of task.linkedRunIds) {
-    const run = runs.find((r) => r.id === runId);
-    const prUrl = run?.gitOutcome?.prUrl;
-    if (prUrl && !seenPrUrls.has(prUrl)) {
-      seenPrUrls.add(prUrl);
-      prRefs.push({
-        url: prUrl,
-        number: run.gitOutcome?.prNumber,
-      });
-    }
+  for (const ref of task.prRefs) addPrRef(prRefs, seenPrUrls, ref);
+  for (const linked of linkedRuns) {
+    for (const ref of linked.prRefs) addPrRef(prRefs, seenPrUrls, ref);
   }
   for (const req of matchingRequests) {
-    if (req.pr?.url && !seenPrUrls.has(req.pr.url)) {
-      seenPrUrls.add(req.pr.url);
-      prRefs.push({ url: req.pr.url, number: req.pr.number });
-    }
+    if (req.pr?.url) addPrRef(prRefs, seenPrUrls, { url: req.pr.url, number: req.pr.number });
   }
 
-  return { inspectId, activeStopTarget, openGate, stageRequest, prRefs };
+  return { inspectId, activeStopTarget, openGate, stageRequest, prRefs, runs: linkedRuns };
 }
 
 function TaskForm({
@@ -421,6 +567,8 @@ function TaskCard({
   linked,
   inspectedId,
   canWrite,
+  canApproveGate,
+  canStopRuns,
   showStatusPill,
   busy,
   onStatusChange,
@@ -435,6 +583,8 @@ function TaskCard({
   linked: LinkedWorkInfo;
   inspectedId: string | null;
   canWrite: boolean;
+  canApproveGate: boolean;
+  canStopRuns: boolean;
   showStatusPill: boolean;
   busy: boolean;
   onStatusChange: (status: TaskStatus) => void;
@@ -545,11 +695,22 @@ function TaskCard({
               <ExternalLink className="size-2.5 shrink-0" aria-hidden />
             </a>
           ))}
-          {task.linkedRunIds.length > 0 && !linked.stageRequest && (
+          {linked.runs.slice(0, 3).map((run) => (
+            <span
+              key={run.id}
+              className={cn(
+                "rounded-md border px-1.5 py-0.5",
+                run.kind === "blueprint"
+                  ? "border-signal/50 bg-signal-surface text-signal-text"
+                  : "border-border bg-secondary text-muted-foreground",
+              )}
+            >
+              {run.kindLabel} · {run.statusLabel}
+            </span>
+          ))}
+          {linked.runs.length > 3 && (
             <span className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-muted-foreground">
-              {task.linkedRunIds.length === 1
-                ? task.linkedRunIds[0]
-                : `${task.linkedRunIds.length} runs`}
+              +{linked.runs.length - 3} runs
             </span>
           )}
         </div>
@@ -557,7 +718,7 @@ function TaskCard({
 
       {/* Actions */}
       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-        {canWrite && linked.openGate && (
+        {canApproveGate && linked.openGate && (
           <Button
             type="button"
             size="xs"
@@ -582,7 +743,7 @@ function TaskCard({
           </Button>
         )}
 
-        {canWrite && linked.activeStopTarget && (
+        {canStopRuns && linked.activeStopTarget && (
           <Button
             type="button"
             size="xs"
@@ -687,6 +848,16 @@ function TaskRow({
             {statusInfo.label}
           </span>
         )}
+        {linked.runs.length > 0 && (
+          <span
+            className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] text-muted-foreground tabular-nums"
+            title={`${linked.runs.length} linked ${linked.runs.length === 1 ? "run" : "runs"}`}
+            aria-label={`${linked.runs.length} linked ${linked.runs.length === 1 ? "run" : "runs"}`}
+          >
+            <Workflow className="size-3" aria-hidden />
+            {linked.runs.length}
+          </span>
+        )}
         {linked.prRefs.length > 0 && (
           <GitPullRequest className="size-3 shrink-0 text-status-ok" aria-hidden />
         )}
@@ -717,6 +888,8 @@ function TaskDetailDialog({
   task,
   linked,
   canWrite,
+  canApproveGate,
+  canStopRuns,
   busy,
   onClose,
   onEdit,
@@ -729,6 +902,8 @@ function TaskDetailDialog({
   task: TaskRecord;
   linked: LinkedWorkInfo;
   canWrite: boolean;
+  canApproveGate: boolean;
+  canStopRuns: boolean;
   busy: boolean;
   onClose: () => void;
   onEdit: () => void;
@@ -837,35 +1012,151 @@ function TaskDetailDialog({
             </div>
           )}
 
-          {(linked.prRefs.length > 0 || task.linkedRunIds.length > 0) && (
-            <div className="space-y-1">
+          {linked.runs.length > 0 && (
+            <section className="space-y-2" aria-label="Linked runs">
               <h3 className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
-                Linked work
+                Linked runs
               </h3>
-              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+              {(["blueprint", "agent", "run"] as const).map((kind) => {
+                const group = linked.runs.filter((run) => run.kind === kind);
+                if (group.length === 0) return null;
+                const heading =
+                  kind === "blueprint" ? "Blueprint Runs" : kind === "agent" ? "Agent Runs" : "Runs";
+                return (
+                  <div key={kind} className="space-y-1">
+                    <h4 className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                      {heading} ({group.length})
+                    </h4>
+                    <ul aria-label={heading} className="space-y-1">
+                      {group.map((run) => (
+                        <li
+                          key={run.id}
+                          className="space-y-1.5 rounded-md border border-border bg-background/70 p-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                            <span
+                              className={cn(
+                                "rounded-md border px-1.5 py-0.5 uppercase",
+                                run.kind === "blueprint"
+                                  ? "border-signal/50 bg-signal-surface text-signal-text"
+                                  : "border-border bg-secondary text-muted-foreground",
+                              )}
+                            >
+                              {run.kindLabel}
+                            </span>
+                            <span
+                              className={cn(
+                                "rounded-md border border-border px-1.5 py-0.5 uppercase",
+                                run.status === "failed"
+                                  ? "border-status-fail/50 bg-status-fail-surface text-status-fail"
+                                  : run.status === "waiting_on_gate" ||
+                                      run.status === "paused_on_gate"
+                                    ? "border-status-warn/45 bg-status-warn-surface text-status-warn"
+                                    : "text-muted-foreground",
+                              )}
+                            >
+                              {run.statusLabel}
+                            </span>
+                            {run.workerName && (
+                              <span className="text-muted-foreground">{run.workerName}</span>
+                            )}
+                            {run.stageName && (
+                              <span className="text-muted-foreground">
+                                {stageLabel(run.stageName)}
+                              </span>
+                            )}
+                            <span className="ml-auto text-muted-foreground">{run.id}</span>
+                          </div>
+                          {run.title && (
+                            <p className="font-sans text-xs leading-snug text-foreground break-words">
+                              {run.title}
+                            </p>
+                          )}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              onClick={() => {
+                                onClose();
+                                onInspect(run.id);
+                              }}
+                              className="font-mono text-[10px]"
+                            >
+                              Inspect
+                            </Button>
+                            <Button
+                              asChild
+                              size="xs"
+                              variant="ghost"
+                              className="font-mono text-[10px]"
+                            >
+                              <Link href={chatRoute(run.id)} title={`Open full chat for ${run.id}`}>
+                                Full chat
+                                <ExternalLink className="size-3" aria-hidden />
+                              </Link>
+                            </Button>
+                            {run.prRefs.map((pr) => (
+                              <a
+                                key={pr.url}
+                                href={pr.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 rounded-md border border-status-ok/45 bg-status-ok-surface px-1.5 py-0.5 font-mono text-[10px] text-status-ok transition-colors hover:border-status-ok"
+                              >
+                                <GitPullRequest className="size-3 shrink-0" aria-hidden />
+                                <span>{pr.number ? `PR #${pr.number}` : "PR"}</span>
+                                <ExternalLink className="size-2.5 shrink-0" aria-hidden />
+                              </a>
+                            ))}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+            </section>
+          )}
+
+          {linked.prRefs.length > 0 && (
+            <section className="space-y-1.5" aria-label="Task pull requests">
+              <h3 className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                Pull requests
+              </h3>
+              <ul className="space-y-1">
                 {linked.prRefs.map((pr) => (
-                  <a
-                    key={pr.url}
-                    href={pr.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border border-status-ok/45 bg-status-ok-surface px-1.5 py-0.5 text-status-ok transition-colors hover:border-status-ok"
-                  >
-                    <GitPullRequest className="size-3 shrink-0" aria-hidden />
-                    <span>{pr.number ? `PR #${pr.number}` : "PR"}</span>
-                    <ExternalLink className="size-2.5 shrink-0" aria-hidden />
-                  </a>
+                  <li key={pr.url}>
+                    <a
+                      href={pr.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex flex-wrap items-center gap-1.5 rounded-md border border-status-ok/45 bg-status-ok-surface px-2 py-1 font-mono text-[10px] text-status-ok transition-colors hover:border-status-ok"
+                    >
+                      <GitPullRequest className="size-3 shrink-0" aria-hidden />
+                      <span className="font-semibold">
+                        {pr.number ? `PR #${pr.number}` : "PR"}
+                      </span>
+                      {pr.repo && <span className="text-muted-foreground">{pr.repo}</span>}
+                      {pr.title && (
+                        <span
+                          className="min-w-0 flex-1 truncate font-sans text-[11px] text-foreground"
+                          title={pr.title}
+                        >
+                          {pr.title}
+                        </span>
+                      )}
+                      {(pr.state ?? pr.status) && (
+                        <span className="rounded-md border border-border bg-background px-1.5 py-0.5 text-[9px] text-muted-foreground uppercase">
+                          {pr.state ?? pr.status}
+                        </span>
+                      )}
+                      <ExternalLink className="size-2.5 shrink-0" aria-hidden />
+                    </a>
+                  </li>
                 ))}
-                {task.linkedRunIds.map((runId) => (
-                  <span
-                    key={runId}
-                    className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-muted-foreground"
-                  >
-                    {runId}
-                  </span>
-                ))}
-              </div>
-            </div>
+              </ul>
+            </section>
           )}
         </div>
 
@@ -890,7 +1181,7 @@ function TaskDetailDialog({
             </Button>
           )}
 
-          {canWrite && linked.openGate && (
+          {canApproveGate && linked.openGate && (
             <Button
               type="button"
               size="xs"
@@ -903,7 +1194,7 @@ function TaskDetailDialog({
             </Button>
           )}
 
-          {canWrite && linked.activeStopTarget && (
+          {canStopRuns && linked.activeStopTarget && (
             <Button
               type="button"
               size="xs"
@@ -966,11 +1257,14 @@ export function WorkspaceTasksPanel({
   gates,
   inspectedId,
   canWrite,
+  canApproveGate,
+  canStopRuns,
   viewMode,
   onViewModeChange,
   onCreateTask,
   onUpdateTask,
   onDeleteTask,
+  onLoadTaskRuns,
   onInspect,
   onApproveGate,
   onStopRun,
@@ -983,11 +1277,14 @@ export function WorkspaceTasksPanel({
   gates: GateRecord[];
   inspectedId: string | null;
   canWrite: boolean;
+  canApproveGate: boolean;
+  canStopRuns: boolean;
   viewMode: TaskBoardViewMode;
   onViewModeChange: (mode: TaskBoardViewMode) => void;
   onCreateTask: (body: CreateTaskRequest) => Promise<TaskMutationResult>;
   onUpdateTask: (taskIdOrKey: string, patch: UpdateTaskRequest) => Promise<TaskMutationResult>;
   onDeleteTask: (taskIdOrKey: string, expectedVersion?: number) => Promise<TaskMutationResult>;
+  onLoadTaskRuns: (taskId: string) => Promise<RunSummary[]>;
   onInspect: (id: string) => void;
   onApproveGate: (gate: GateRecord) => Promise<boolean>;
   onStopRun: (runId: string) => Promise<boolean>;
@@ -998,6 +1295,7 @@ export function WorkspaceTasksPanel({
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [taskRunsById, setTaskRunsById] = useState<Record<string, RunSummary[]>>({});
   const [boardNotice, setBoardNotice] = useState<{
     kind: "conflict" | "error";
     message: string;
@@ -1023,11 +1321,32 @@ export function WorkspaceTasksPanel({
     for (const task of tasks) {
       map.set(
         task.id,
-        resolveLinkedWork(task, workspaceRequests, runs, blueprintTasks, gates),
+        resolveLinkedWork(
+          task,
+          workspaceRequests,
+          runs,
+          blueprintTasks,
+          gates,
+          taskRunsById[task.id],
+        ),
       );
     }
     return map;
-  }, [tasks, workspaceRequests, runs, blueprintTasks, gates]);
+  }, [tasks, workspaceRequests, runs, blueprintTasks, gates, taskRunsById]);
+
+  const openTaskDetails = useCallback(
+    (task: TaskRecord) => {
+      setOpenTaskId(task.id);
+      void onLoadTaskRuns(task.id)
+        .then((summaries) => {
+          setTaskRunsById((current) => ({ ...current, [task.id]: summaries }));
+        })
+        .catch(() => {
+          // Keep whatever the factory detail already provided for linked runs.
+        });
+    },
+    [onLoadTaskRuns],
+  );
 
   const handleCreate = async (values: {
     title: string;
@@ -1115,7 +1434,7 @@ export function WorkspaceTasksPanel({
         canWrite={canWrite}
         showStatusPill={showStatusPill}
         isInspected={Boolean(linked.inspectId && inspectedId === linked.inspectId)}
-        onOpen={() => setOpenTaskId(task.id)}
+        onOpen={() => openTaskDetails(task)}
         onEdit={() => {
           setOpenTaskId(null);
           setCreating(false);
@@ -1329,6 +1648,8 @@ export function WorkspaceTasksPanel({
                 linked={linkedByTaskId.get(task.id)!}
                 inspectedId={inspectedId}
                 canWrite={canWrite}
+                canApproveGate={canApproveGate}
+                canStopRuns={canStopRuns}
                 showStatusPill
                 busy={busyTaskId === task.id}
                 onStatusChange={(nextStatus) => void handleUpdate(task, { status: nextStatus })}
@@ -1336,7 +1657,7 @@ export function WorkspaceTasksPanel({
                   setCreating(false);
                   setEditingTaskId(task.id);
                 }}
-                onOpen={() => setOpenTaskId(task.id)}
+                onOpen={() => openTaskDetails(task)}
                 onInspect={onInspect}
                 onApproveGate={(gate) => void onApproveGate(gate)}
                 onStopRun={(runId) => void onStopRun(runId)}
@@ -1352,6 +1673,8 @@ export function WorkspaceTasksPanel({
           task={openTask}
           linked={linkedByTaskId.get(openTask.id)!}
           canWrite={canWrite}
+          canApproveGate={canApproveGate}
+          canStopRuns={canStopRuns}
           busy={busyTaskId === openTask.id}
           onClose={() => setOpenTaskId(null)}
           onEdit={() => {

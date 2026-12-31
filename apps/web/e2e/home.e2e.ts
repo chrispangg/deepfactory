@@ -192,10 +192,10 @@ test("choosing Blueprint starts a task, and is remembered", async ({ page }) => 
   await page.getByText("Blueprint", { exact: true }).click();
   await promptBox(page).fill(title);
   const sent = page.waitForRequest(
-    (request) => request.method() === "POST" && request.url().includes("/api/tasks"),
+    (request) => request.method() === "POST" && request.url().endsWith("/api/v1/runs"),
   );
   await page.getByRole("button", { name: "Start run" }).click();
-  expect((await sent).postDataJSON()).toMatchObject({ prompt: title });
+  expect((await sent).postDataJSON()).toMatchObject({ kind: "blueprint", prompt: title });
   await page.waitForURL("**/chat?id=*");
   await page.goto("/");
   await expect(page.getByRole("radio", { name: "Blueprint" })).toBeChecked();
@@ -248,7 +248,23 @@ test("sample data shows every group and never pretends to approve", async ({ pag
   await expect(failedRow).toContainText("Failed", { timeout: 10_000 });
 });
 
-test("the home sidebar opens other sessions and workspaces and can be hidden", async ({
+async function expectNewFactoryDialog(page: Page, sidebar: ReturnType<Page["getByRole"]>) {
+  await sidebar.getByRole("button", { name: "New factory" }).click();
+  const dialog = page.getByRole("dialog", { name: "New factory" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByText(/Factory definition:/).click();
+  const definition = dialog.getByLabel("Factory definition", { exact: true });
+  await expect(definition).toBeVisible();
+  await expect(definition.locator("option")).toHaveText([
+    "Auto (repo definition if present)",
+    "Server definition",
+    "Repository definition only",
+  ]);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+}
+
+test("the home sidebar opens other sessions and factories and can be hidden", async ({
   page,
   isMobile,
 }) => {
@@ -261,11 +277,14 @@ test("the home sidebar opens other sessions and workspaces and can be hidden", a
     await expect(sidebar).toBeVisible();
     await expect(sidebar.getByRole("link", { name: "New run" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();
+    await expectNewFactoryDialog(page, sidebar);
     await expectNoSidewaysScroll(page);
     return;
   }
   await expect(sidebar).toBeVisible();
   await expect(sidebar.getByRole("link", { name: "New run" })).toBeVisible();
+  await expect(sidebar.getByText(/^Factories/).first()).toBeVisible();
+  await expectNewFactoryDialog(page, sidebar);
   await sidebar.getByRole("link", { name: "Add idempotency keys" }).click();
   await page.waitForURL("**/chat?id=task_01j9spec_checkout");
 

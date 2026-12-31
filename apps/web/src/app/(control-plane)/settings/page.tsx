@@ -6,12 +6,25 @@ import type { ReactNode } from "react";
 import { useControlPlane } from "@/app/provider";
 import { Button } from "@/components/ui/button";
 
-const ROLE_SUMMARIES = {
+const ROLE_SUMMARIES: Record<string, string> = {
   admin: "Admin. You can run agents, approve gates, run benchmarks, and manage repo secrets.",
   operator:
     "Operator. You can run agents, approve gates, and run benchmarks, but not manage repo secrets.",
   viewer: "Viewer. You can see runs and reports, but not start work or change settings.",
-} as const;
+  owner:
+    "Factory owner. You can manage factory settings, message the Factory Manager, manage Tasks, Runs, and the Factory Library, and answer gates.",
+  manager:
+    "Factory manager. You can message the Factory Manager and manage Tasks, Runs, and the Factory Library, but not change factory settings or answer gates.",
+  approver:
+    "Factory approver. You can read this factory and answer human approval gates, but not start work or change settings.",
+};
+
+function roleSummary(role: string, scoped: boolean): string {
+  if (scoped && role === "viewer") {
+    return "Factory viewer. You can read this factory, but not start work or change settings.";
+  }
+  return ROLE_SUMMARIES[role] ?? `Role: ${role}.`;
+}
 
 function DetailRow({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -33,6 +46,7 @@ export default function AccountPage() {
     sseConnected,
   } = useControlPlane();
   const user = authState?.authenticated ? authState.user : null;
+  const scopedFactories = authState?.factories ?? [];
 
   return (
     <div className="h-full overflow-y-auto">
@@ -44,7 +58,16 @@ export default function AccountPage() {
               <div className="space-y-1">
                 <p className="font-mono text-sm font-medium text-foreground">{user}</p>
                 {authState?.role && (
-                  <p className="text-sm text-muted-foreground">{ROLE_SUMMARIES[authState.role]}</p>
+                  <div className="space-y-1">
+                    <p className="text-sm text-muted-foreground">
+                      {roleSummary(authState.role, scopedFactories.length > 0)}
+                    </p>
+                    {scopedFactories.length > 0 && (
+                      <p className="font-mono text-xs text-muted-foreground">
+                        Factory scope: {scopedFactories.join(", ")}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
               <Button variant="outline" disabled={loggingOut} onClick={() => void handleLogout()}>

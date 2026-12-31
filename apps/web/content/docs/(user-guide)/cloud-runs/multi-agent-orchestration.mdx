@@ -236,7 +236,7 @@ In the [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page), an **inl
 
 ## Factory Manager Async Delegation & Lifecycle Wakes
 
-Factories (labelled Workspaces in the current UI) run an always-available Factory Manager alongside ordinary parent/child runs. Instead of blocking inside `wait_for_children`, the Factory Manager dispatches independent background worker runs and Blueprint Runs and wakes automatically when children finish or pause for human approval.
+Factories run an always-available Factory Manager alongside ordinary parent/child runs. Instead of blocking inside `wait_for_children`, the Factory Manager dispatches independent background worker runs and Blueprint Runs and wakes automatically when children finish or pause for human approval.
 
 ### Factory Manager Toolset
 

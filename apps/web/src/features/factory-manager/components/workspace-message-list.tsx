@@ -34,15 +34,15 @@ interface ParsedToolTarget {
 }
 
 const TOOL_LABELS: Record<string, string> = {
-  spawn_worker_run: "Worker run",
-  start_blueprint_run: "Blueprint run",
-  start_blueprint_task: "Blueprint run",
-  message_worker_run: "Steered worker",
-  stop_worker_run: "Stopped worker",
-  stop_blueprint_run: "Stopped Blueprint",
-  stop_blueprint_task: "Stopped Blueprint",
+  spawn_worker_run: "Agent Run",
+  start_blueprint_run: "Blueprint Run",
+  start_blueprint_task: "Blueprint Run",
+  message_worker_run: "Steered Agent Run",
+  stop_worker_run: "Stopped Agent Run",
+  stop_blueprint_run: "Stopped Blueprint Run",
+  stop_blueprint_task: "Stopped Blueprint Run",
   list_factory_runs: "Checked factory runs",
-  list_workspace_runs: "Checked workspace runs",
+  list_workspace_runs: "Checked factory runs",
   get_worker_status: "Checked worker status",
 };
 
@@ -309,7 +309,7 @@ function ToolActivityFold({
 }
 
 const STARTER_PROMPTS = [
-  { label: "Check workspace status", prompt: "Show workspace status" },
+  { label: "Check factory status", prompt: "Show factory status" },
   {
     label: "Spawn background worker",
     prompt: "Implement unit tests for webhook retries in a background worker",
@@ -351,7 +351,7 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
     <div className="mx-auto max-w-[44rem] space-y-6 px-4 py-6">
       {isEmpty && (
         <section
-          aria-label="Workspace overview"
+          aria-label="Factory overview"
           className="space-y-4 rounded-md border border-border bg-card p-5"
         >
           <div className="space-y-1.5">
@@ -361,7 +361,7 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
             <h2 className="font-display text-[28px] text-foreground">{workspace.name}</h2>
             <p className="text-sm text-muted-foreground">
               {workspace.goal ||
-                "Message the Factory Manager anytime. Independent worker runs and Blueprint stages run asynchronously in the background while chat stays ready."}
+                "Message the Factory Manager anytime. Independent Agent Runs and Blueprint Runs execute asynchronously in the background while chat stays ready."}
             </p>
           </div>
 
@@ -427,6 +427,8 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
         const prevMessage = index > 0 ? messages[index - 1] : undefined;
         const isBackgroundWake =
           (message.triggerEventIds && message.triggerEventIds.length > 1) ||
+          message.content.startsWith("Update from factory background work:") ||
+          // Older seeded/stored messages used the pre-rename prefix.
           message.content.startsWith("Update from workspace background work:") ||
           (Boolean(message.triggerEventIds?.length) && prevMessage?.role !== "user");
 

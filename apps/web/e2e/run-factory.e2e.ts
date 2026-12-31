@@ -529,8 +529,8 @@ test("32-stage grouped Blueprint run shows pinned repo commit, groups, send-back
   isMobile,
 }) => {
   const { detail, runFactory } = build32StageFixture();
-  await page.route(`**/api/tasks/${detail.task.id}`, (route) => route.fulfill({ json: detail }));
-  await page.route(`**/api/tasks/${detail.task.id}/factory`, (route) =>
+  await page.route(`**/api/v1/runs/${detail.task.id}`, (route) => route.fulfill({ json: { ...detail, run: detail.task } }));
+  await page.route(`**/api/v1/runs/${detail.task.id}/factory`, (route) =>
     route.fulfill({ json: runFactory }),
   );
   await page.route("**/api/v1/runs/run_32_**", (route) => {
@@ -661,11 +661,11 @@ test("edit repo factory files, preview diff, reject invalid edits, and open a PR
     edit: { canEdit: true, editRevision: "0", openPrs: [] },
   };
 
-  await page.route(`**/api/tasks/${detail.task.id}`, (route) => route.fulfill({ json: detail }));
-  await page.route(`**/api/tasks/${detail.task.id}/factory`, (route) =>
+  await page.route(`**/api/v1/runs/${detail.task.id}`, (route) => route.fulfill({ json: { ...detail, run: detail.task } }));
+  await page.route(`**/api/v1/runs/${detail.task.id}/factory`, (route) =>
     route.fulfill({ json: editableFactory }),
   );
-  await page.route(`**/api/tasks/${detail.task.id}/factory/validate`, async (route) => {
+  await page.route(`**/api/v1/runs/${detail.task.id}/factory/validate`, async (route) => {
     const body = route.request().postDataJSON() as { edits: Record<string, string> };
     const yaml = body.edits["factory.yaml"] ?? "";
     if (yaml.includes("evil.example.com")) {
@@ -680,7 +680,7 @@ test("edit repo factory files, preview diff, reject invalid edits, and open a PR
     return route.fulfill({ json: { ok: true, problems: [], notices: [] } });
   });
   let submittedPrBody: Record<string, unknown> | null = null;
-  await page.route(`**/api/tasks/${detail.task.id}/factory/pr`, async (route) => {
+  await page.route(`**/api/v1/runs/${detail.task.id}/factory/pr`, async (route) => {
     submittedPrBody = route.request().postDataJSON() as Record<string, unknown>;
     return route.fulfill({
       status: 201,
@@ -797,14 +797,14 @@ test("handles concurrent edit conflict, main merge conflict reload, and token pe
   const latestMainCommit = "f111222333444555666777888999000aaabbbccc";
   const latestMainYaml = `${runFactory.files[0]!.content}\n# Updated on main\n`;
 
-  await page.route(`**/api/tasks/${detail.task.id}`, (route) => route.fulfill({ json: detail }));
-  await page.route(`**/api/tasks/${detail.task.id}/factory`, (route) =>
+  await page.route(`**/api/v1/runs/${detail.task.id}`, (route) => route.fulfill({ json: { ...detail, run: detail.task } }));
+  await page.route(`**/api/v1/runs/${detail.task.id}/factory`, (route) =>
     route.fulfill({ json: editableFactory }),
   );
-  await page.route(`**/api/tasks/${detail.task.id}/factory/validate`, (route) =>
+  await page.route(`**/api/v1/runs/${detail.task.id}/factory/validate`, (route) =>
     route.fulfill({ json: { ok: true, problems: [], notices: [] } }),
   );
-  await page.route(`**/api/tasks/${detail.task.id}/factory/pr`, async (route) => {
+  await page.route(`**/api/v1/runs/${detail.task.id}/factory/pr`, async (route) => {
     const body = route.request().postDataJSON() as { allowConcurrentPr?: boolean };
     if (prScenario === "concurrent" && !body.allowConcurrentPr) {
       return route.fulfill({
@@ -969,12 +969,12 @@ test("viewer account stays read-only on a repo-backed run", async ({ page }) => 
       json: { authenticated: true, user: "vera", role: "viewer", authEnabled: true },
     }),
   );
-  await page.route(`**/api/tasks/${detail.task.id}`, (route) => route.fulfill({ json: detail }));
-  await page.route(`**/api/tasks/${detail.task.id}/factory`, (route) =>
+  await page.route(`**/api/v1/runs/${detail.task.id}`, (route) => route.fulfill({ json: { ...detail, run: detail.task } }));
+  await page.route(`**/api/v1/runs/${detail.task.id}/factory`, (route) =>
     route.fulfill({
       json: {
         ...runFactory,
-        edit: { canEdit: false, reason: "Your account has read-only access." },
+        edit: { canEdit: false, reason: "Your account has read-only access to this factory." },
       },
     }),
   );
@@ -1005,7 +1005,7 @@ test("viewer account stays read-only on a repo-backed run", async ({ page }) => 
   const panel = page.getByRole("complementary", { name: "Factory panel" });
   await panel.getByRole("tab", { name: "Factory files" }).click();
   await expect(panel.getByText("Read-only", { exact: true })).toBeVisible();
-  await expect(panel.getByText(/Your account has read-only access\./)).toBeVisible();
+  await expect(panel.getByText(/Your account has read-only access to this factory\./)).toBeVisible();
   await expect(panel.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
   await expectNoSidewaysScroll(page);
 });

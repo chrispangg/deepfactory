@@ -64,11 +64,21 @@ import type {
   FactorySummaryItem,
 } from "@/types/api";
 
+export type AuthRole =
+  | "admin"
+  | "operator"
+  | "viewer"
+  | "owner"
+  | "manager"
+  | "approver";
+
 export interface AuthMeResponse {
   authenticated: boolean;
   user: string | null;
-  role: "admin" | "operator" | "viewer" | null;
+  role: AuthRole | null;
   authEnabled: boolean;
+  /** Present for factory-scoped keys and sessions; undefined means all factories. */
+  factories?: string[];
   /** Other machines can use the server without signing in, and nobody chose that. */
   signInNotSetUp?: boolean;
 }

@@ -98,8 +98,12 @@ interface ChatViewProps {
   isSampleMode: boolean;
   /** The agent a new run from here would use. */
   nextAgent?: string;
-  /** False for viewers, who can read a chat but not act on it. */
+  /** False for viewers/approvers, who can read a chat but not act on runs. */
   canWrite: boolean;
+  /** True for roles that can answer human approval gates. */
+  canApproveGate?: boolean;
+  /** True for roles that can attach this run to a factory. */
+  canManageFactory?: boolean;
   /** Answers on their way to the server, by approval. */
   answering: ReadonlyMap<string, ChatAnswer>;
   changes: { files: number; additions: number; deletions: number };
@@ -115,10 +119,10 @@ interface ChatViewProps {
   runtime?: ControlPlaneRuntimeInfo;
   /** Shown first in the header, such as a button that brings the sidebar back. */
   headerStart?: ReactNode;
-  /** Factory Manager workspace this run or Blueprint belongs to, when attached. */
-  workspace?: { id: string; name: string };
-  /** Opens the "Move run to workspace" dialog when the Factory Manager is enabled and the user can write. */
-  onMoveToWorkspace?: () => void;
+  /** Factory this run or Blueprint belongs to, when attached. */
+  factory?: { id: string; name: string };
+  /** Opens the "Move run to factory" dialog when the Factory Manager is enabled and the user can move work. */
+  onMoveToFactory?: () => void;
   error: string | null;
   /** The last reload failed, so what's shown may be out of date. */
   isStale: boolean;
@@ -165,6 +169,8 @@ export function ChatView({
   isSampleMode,
   nextAgent,
   canWrite,
+  canApproveGate = canWrite,
+  canManageFactory = canWrite,
   answering,
   changes,
   changesBranch,
@@ -175,8 +181,8 @@ export function ChatView({
   fallbackFactoryName,
   runtime,
   headerStart,
-  workspace,
-  onMoveToWorkspace,
+  factory,
+  onMoveToFactory,
   error,
   isStale,
   onDismissError,
@@ -401,48 +407,76 @@ export function ChatView({
     </Button>
   );
 
+  const isGateChangesShown = (gate: GateRecord) =>
+    panel === "changes" && (waiting.length === 1 || branchOf(gate)?.name === changesBranch);
+
   const composer = ((): ReactNode => {
     if (!canWrite) {
-      return waiting.length > 0 || openQuestions.length > 0 ? (
-        <div className="max-h-[45dvh] space-y-4 overflow-y-auto rounded-md border border-signal bg-signal-surface px-4 py-3.5">
-          {waiting.map((gate) => (
-            <div key={gate.id}>
-              {waiting.length > 1 && (
-                <h3 className="mb-1 font-mono text-xs font-semibold text-signal-text">
-                  {labelOf(gate.stageName)}
-                </h3>
-              )}
-              <Markdown text={gate.prompt} />
-            </div>
-          ))}
-          {openQuestions.map((question) => (
-            <div key={question.id} className="space-y-2">
-              <h3 className="font-mono text-xs font-semibold text-signal-text">
-                {questionLabel(question)}
-              </h3>
-              {question.questions.map((item, index) => (
-                <div key={`${question.id}-${index}`}>
-                  {item.header && (
-                    <p className="font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
-                      {item.header}
-                    </p>
-                  )}
-                  <Markdown text={item.question} />
-                  <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
-                    {item.options.map((option) => (
-                      <li key={option.label}>- {option.label}</li>
-                    ))}
-                  </ul>
+      const hasGatesOrQuestions = waiting.length > 0 || openQuestions.length > 0;
+      return (
+        <div className="space-y-2">
+          {hasGatesOrQuestions && (
+            <div className="max-h-[45dvh] space-y-4 overflow-y-auto rounded-md border border-signal bg-signal-surface px-4 py-3.5">
+              {waiting.length > 0 &&
+                (canApproveGate ? (
+                  <ApprovalList
+                    approvals={waiting.map((gate) => ({
+                      gate,
+                      label: labelOf(gate.stageName),
+                      areChangesShown: isGateChangesShown(gate),
+                    }))}
+                    canAskForChanges={false}
+                    onApprove={approve}
+                    onAskForChanges={() => {}}
+                    onToggleChanges={(gate) => {
+                      const branch = branchOf(gate);
+                      if (branch) onChangesBranch(branch.name);
+                      if (panel !== "changes" || isGateChangesShown(gate)) togglePanel("changes");
+                    }}
+                  />
+                ) : (
+                  waiting.map((gate) => (
+                    <div key={gate.id}>
+                      {waiting.length > 1 && (
+                        <h3 className="mb-1 font-mono text-xs font-semibold text-signal-text">
+                          {labelOf(gate.stageName)}
+                        </h3>
+                      )}
+                      <Markdown text={gate.prompt} />
+                    </div>
+                  ))
+                ))}
+              {openQuestions.map((question) => (
+                <div key={question.id} className="space-y-2">
+                  <h3 className="font-mono text-xs font-semibold text-signal-text">
+                    {questionLabel(question)}
+                  </h3>
+                  {question.questions.map((item, index) => (
+                    <div key={`${question.id}-${index}`}>
+                      {item.header && (
+                        <p className="font-mono text-[11px] tracking-wider text-muted-foreground uppercase">
+                          {item.header}
+                        </p>
+                      )}
+                      <Markdown text={item.question} />
+                      <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
+                        {item.options.map((option) => (
+                          <li key={option.label}>- {option.label}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
                 </div>
               ))}
             </div>
-          ))}
-          <p className="font-mono text-xs text-muted-foreground">
-            Your account can&apos;t {openQuestions.length > 0 ? "answer" : "approve"}{" "}
-            {waiting.length + openQuestions.length > 1 ? "these" : "this"}.
+          )}
+          <p className="rounded-md border border-border bg-card px-3.5 py-2.5 font-mono text-xs text-muted-foreground">
+            {canApproveGate
+              ? "Your account has read-only access to this factory and can answer approval gates."
+              : "Your account has read-only access to this factory. Your account can't approve this."}
           </p>
         </div>
-      ) : null;
+      );
     }
     const shared = { chatId: chat.id, inputRef };
     const onStop =
@@ -452,8 +486,7 @@ export function ChatView({
           ? () => void actions.stop(messageable[0]!.id)
           : undefined;
     if (waiting.length > 0 || messageable.length > 0 || openQuestions.length > 0) {
-      const isShown = (gate: GateRecord) =>
-        panel === "changes" && (waiting.length === 1 || branchOf(gate)?.name === changesBranch);
+      const isShown = isGateChangesShown;
       return (
         <Composer
           {...shared}
@@ -480,6 +513,13 @@ export function ChatView({
                       areChangesShown: isShown(gate),
                     }))}
                     note={describeCarryOn(chat, waiting)}
+                    canApprove={canApproveGate}
+                    canAskForChanges={canApproveGate}
+                    readOnlyNote={
+                      canApproveGate
+                        ? undefined
+                        : "Your account can send messages but cannot approve human gates."
+                    }
                     onApprove={approve}
                     onAskForChanges={(gate) => {
                       setTargetKey(gate.id);
@@ -683,17 +723,17 @@ export function ChatView({
                 </span>
               )}
             </Button>
-            {canWrite && onMoveToWorkspace && (
+            {canManageFactory && onMoveToFactory && (
               <Button
                 type="button"
                 variant="ghost"
                 className="px-2 text-xs text-muted-foreground"
-                aria-label="Move run to workspace"
-                title="Move run to workspace"
-                onClick={onMoveToWorkspace}
+                aria-label="Move run to factory"
+                title="Move run to factory"
+                onClick={onMoveToFactory}
               >
                 <FolderInput />
-                <span className="max-xl:sr-only">Move to workspace</span>
+                <span className="max-xl:sr-only">Move to factory</span>
               </Button>
             )}
             <Button
@@ -745,14 +785,14 @@ export function ChatView({
             className="relative h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
           >
             <div className="mx-auto max-w-[44rem] space-y-6 px-4 py-6">
-              {workspace && (
+              {factory && (
                 <p className="font-mono text-xs text-muted-foreground">
-                  Workspace:{" "}
+                  Factory:{" "}
                   <Link
-                    href={managerRoute(workspace.id)}
+                    href={managerRoute(factory.id)}
                     className="text-signal-text underline underline-offset-4 hover:text-foreground"
                   >
-                    Back to Factory Manager ({workspace.name})
+                    Back to Factory Manager ({factory.name})
                   </Link>
                 </p>
               )}
@@ -1038,7 +1078,7 @@ export function ChatView({
             <Button variant="outline" onClick={closePanel}>
               Back to chat
             </Button>
-            {canWrite && panelGate && (
+            {canApproveGate && panelGate && (
               <Button
                 variant="signal"
                 className="font-semibold"
