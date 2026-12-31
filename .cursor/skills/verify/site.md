@@ -7,3 +7,4 @@
 - No test looks at the picture. After changing `apps/site/src/scene/`, look at 390, 1280x720 and 1440x900 with the power on and off, and run `bun apps/site/stills.ts`.
 - Speed depends on the graphics card. A machine without one draws about 35 frames a second at 1440x900.
 - Chromium can't start WebGL on Origin CI's machines, so CI skips the 3D scene's test. Run `site.e2e.ts` yourself after changing `apps/site/src/scene/` or `page.ts`.
+- The scene builder (`apps/site/runs.ts`) ignores stage-less events such as the Factory Foreman's own run; only stage `user_message` events start scene visits (demo recording canonical fields).
