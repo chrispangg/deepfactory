@@ -8,6 +8,7 @@ import { NewWorkspaceDialog } from "@/components/new-workspace-dialog";
 import { Button } from "@/components/ui/button";
 import { BlueprintGraph } from "@/features/blueprints/components/blueprint-graph";
 import { RequestSidebar } from "@/features/requests/components/request-sidebar";
+import { AppWorkspaceSwitcher } from "./workspace-switcher";
 import { RequestsHome } from "@/features/requests/components/requests-home";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { browserStorage } from "@/lib/browser-storage";
@@ -128,6 +129,7 @@ export function HomePageClient() {
           isSampleMode={isSampleMode}
           user={authState?.authenticated ? authState.user : null}
           onCollapse={() => toggleSidebar(false)}
+          topSlot={showWorkspaces ? <AppWorkspaceSwitcher variant="sidebar" /> : undefined}
         />
       )}
       {mobileSidebarOpen && (
@@ -149,6 +151,7 @@ export function HomePageClient() {
             isSampleMode={isSampleMode}
             user={authState?.authenticated ? authState.user : null}
             onCollapse={() => setMobileSidebarOpen(false)}
+            topSlot={showWorkspaces ? <AppWorkspaceSwitcher variant="sidebar" /> : undefined}
           />
         </div>
       )}

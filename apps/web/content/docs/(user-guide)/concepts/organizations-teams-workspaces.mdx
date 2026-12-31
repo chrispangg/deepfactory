@@ -29,6 +29,23 @@ DeepFactory organizes access as **Instance → Organizations → Teams → Works
 - **Standalone runs/tasks** created without a workspace belong to their creator's personal space (`ownerUserId`). Runs and tasks attached to a shared workspace follow that workspace's membership and role rules.
 - **SSE streams** (`/api/events/stream`, `/api/v1/runs/:id/stream`, `/api/v1/workspaces/:id/stream`) apply the same read checks and filter out events for resources the caller cannot read.
 
+## Control Plane UI
+
+- **Workspace switcher** (top bar and runs/manager sidebar): lists your **Personal space** and **Shared workspaces** with organization/team context, lets you switch workspaces, create a workspace, and jump to **Settings → Workspaces & access**. Your active workspace is persisted in the browser under `deepfactory:active-context`; Personal space is the default when present.
+- **`/settings/workspaces` (Workspaces & access)**: organization/team/workspace management UI with member lists, role dropdowns, add-existing-user forms, one-time invite links with copy buttons, pending/expired/revoked invitation tables with regenerate/revoke actions, leave/delete controls where allowed, and placeholders for upcoming organization default factory/team override settings.
+- **`/manager?id=<id>` (workspace detail)**: shared **Tasks**, **Library/Files**, **Repositories**, and **Runs** panels are labelled shared with the workspace, while the Factory Manager chat is labelled **Private to you**. Workspace settings include your private manager context (private instructions, shared-memory preference, and your private session summary) and a link to membership management. Role-aware controls reflect `owner`/`editor`/`viewer`.
+- **Settings → Account** summarizes your organizations, teams and shared workspaces and links to Workspaces & access. **Settings → Admin → Users** remains the instance-admin place for accounts and instance-wide roles/invites, and shows each invitation's scope.
+- **`/invite/<token>`**: signed-out invitees sign up with the invited email; signed-in users see an **Accept invitation** flow that applies the scope role and redirects into Workspaces & access.
+
+## Private Factory Manager Context
+
+Workspace shared content (Task Board tasks, Library documents, attached repositories, linked runs/Blueprint tasks, gates and workspace settings) is visible to workspace members by role. The Factory Manager conversation is **private per `(workspace, user)`**:
+
+- `workspace_messages.user_id`, `coordinator_events.user_id` and `user_questions.user_id` scope chat messages, wake events and manager-asked questions to a user; `workspace_user_context` stores per-user `preferences_json` (`privateInstructions`, `includeSharedLibrary`) and rolling `session_summary`.
+- `GET /api/v1/workspaces/:id` returns only the caller's messages plus their `managerContext`, `role`, and `members`; `GET/PATCH /api/v1/workspaces/:id/context` reads/updates private preferences. Workspace SSE (`/api/v1/workspaces/:id/stream`) and global SSE (`/api/events/stream`) filter `workspace_message_updated` frames to the caller's own messages.
+- Background coordinator wakes belong to the workspace owner's private context. User messages and replies stay with the sender. Legacy unscoped messages/events and `workspaces.session_summary` are migrated to the workspace owner on bootstrap and the shared summary column is cleared.
+- Instance admins who are not workspace members cannot read workspace content, private context, or streams; organization detail returns membership metadata only. Personal spaces remain owner-only.
+
 ## Invitations
 
 Invitations are one-time, expiring, email-matched links (`/invite/<token>`) created through `POST /api/v1/invitations`:

@@ -2220,6 +2220,23 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       if (!principalUserId) return null;
       return (await deps.stateStore.tenancy?.getTeamMember(teamId, principalUserId))?.role ?? null;
     };
+    const enrichMembers = async <T extends { userId: string }>(
+      members: T[],
+    ): Promise<Array<T & { name?: string; email?: string }>> => {
+      const users = (await deps.stateStore.auth?.listUsers()) ?? [];
+      const byId = new Map(users.map((user) => [user.id, user]));
+      return members.map((member) => {
+        const user = byId.get(member.userId);
+        return user ? { ...member, name: user.name, email: user.email } : member;
+      });
+    };
+    const publicWorkspace = (workspace: WorkspaceRecord): WorkspaceRecord => {
+      const { sessionSummary: _privateSummary, ...rest } = workspace;
+      return rest;
+    };
+    /** Context key for the current caller: their user id, or "local" when sign-in is off. */
+    const privateContextUserId = (): string =>
+      isAuthEnforced ? (principalUserId ?? "anonymous") : "local";
     const canManageOrg = async (organizationId: string) =>
       isInstanceAdmin || organizationRoleCanManage(await getOrgRole(organizationId));
     const canOwnOrg = async (organizationId: string) =>
@@ -2713,10 +2730,37 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: "Forbidden: you are not a member of this organization." }, 403);
       }
       if (req.method === "GET") {
-        const members = await deps.stateStore.tenancy?.listOrganizationMembers(orgId) ?? [];
+        const rawMembers = await deps.stateStore.tenancy?.listOrganizationMembers(orgId) ?? [];
+        const members = await enrichMembers(rawMembers);
         const teams = await deps.stateStore.tenancy?.listTeams(orgId) ?? [];
         const settings = await deps.stateStore.tenancy?.getOrganizationSettings(orgId);
-        return jsonResponse({ organization: org, members, teams, settings: settings?.settings ?? {}, role: await getOrgRole(orgId) });
+        const orgWorkspaces = await deps.stateStore.listWorkspaces({ organizationId: orgId, limit: 200 });
+        const workspaces = await Promise.all(
+          orgWorkspaces.map(async (workspace) => {
+            const wsMembers = await deps.stateStore.tenancy?.listWorkspaceMembers(workspace.id) ?? [];
+            return {
+              id: workspace.id,
+              name: workspace.name,
+              organizationId: workspace.organizationId,
+              teamId: workspace.teamId,
+              ownerUserId: workspace.ownerUserId,
+              kind: workspace.kind,
+              status: workspace.status,
+              version: workspace.version,
+              memberCount: wsMembers.length,
+              createdAt: workspace.createdAt,
+              updatedAt: workspace.updatedAt,
+            };
+          }),
+        );
+        return jsonResponse({
+          organization: org,
+          members,
+          teams,
+          workspaces,
+          settings: settings?.settings ?? {},
+          role: await getOrgRole(orgId),
+        });
       }
       if (req.method === "PATCH" || req.method === "PUT") {
         if (!(await canManageOrg(orgId))) return jsonResponse({ error: "Forbidden: organization admin access required." }, 403);
@@ -2759,9 +2803,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if (isAuthEnforced && !isInstanceAdmin && !isOrgMember) {
           return jsonResponse({ error: "Forbidden: you are not a member of this organization." }, 403);
         }
-        return jsonResponse({ members: await deps.stateStore.tenancy!.listOrganizationMembers(orgId) });
+        return jsonResponse({ members: await enrichMembers(await deps.stateStore.tenancy!.listOrganizationMembers(orgId)) });
       }
-      if (!(await canManageOrg(orgId))) {
+      const selfOrgLeave =
+        req.method === "DELETE" &&
+        Boolean(targetUserId && principalUserId && targetUserId === principalUserId);
+      if (!(await canManageOrg(orgId)) && !selfOrgLeave) {
         return jsonResponse({ error: "Forbidden: organization admin access required." }, 403);
       }
       if (!targetUserId && req.method === "POST") {
@@ -2828,7 +2875,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           if (isAuthEnforced && !isInstanceAdmin && !isOrgMember) {
             return jsonResponse({ error: "Forbidden: you are not a member of this organization." }, 403);
           }
-          return jsonResponse({ team, members: await deps.stateStore.tenancy!.listTeamMembers(team.id) });
+          return jsonResponse({
+            team,
+            members: await enrichMembers(await deps.stateStore.tenancy!.listTeamMembers(team.id)),
+          });
         }
         if (req.method === "PATCH" || req.method === "PUT") {
           if (!(await canManageTeam(team.id, orgId))) return jsonResponse({ error: "Forbidden: team admin access required." }, 403);
@@ -2868,7 +2918,11 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: "Forbidden: you are not a member of this team." }, 403);
       }
       if (req.method === "GET") {
-        return jsonResponse({ team, members: await deps.stateStore.tenancy!.listTeamMembers(teamId), organizationId: team.organizationId });
+        return jsonResponse({
+          team,
+          members: await enrichMembers(await deps.stateStore.tenancy!.listTeamMembers(teamId)),
+          organizationId: team.organizationId,
+        });
       }
       if (req.method === "PATCH" || req.method === "PUT") {
         if (!(await canManageTeam(teamId, team.organizationId))) return jsonResponse({ error: "Forbidden: team admin access required." }, 403);
@@ -2897,9 +2951,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if (isAuthEnforced && !isInstanceAdmin && !member && !orgMember) {
           return jsonResponse({ error: "Forbidden: you are not a member of this team." }, 403);
         }
-        return jsonResponse({ members: await deps.stateStore.tenancy!.listTeamMembers(teamId) });
+        return jsonResponse({
+          members: await enrichMembers(await deps.stateStore.tenancy!.listTeamMembers(teamId)),
+        });
       }
-      if (!(await canManageTeam(teamId, team.organizationId))) {
+      const selfTeamLeave =
+        req.method === "DELETE" &&
+        Boolean(targetUserId && principalUserId && targetUserId === principalUserId);
+      if (!(await canManageTeam(teamId, team.organizationId)) && !selfTeamLeave) {
         return jsonResponse({ error: "Forbidden: team admin access required." }, 403);
       }
       if (!targetUserId && req.method === "POST") {
@@ -3019,6 +3078,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             if (runFilter && msg.runId && msg.runId !== runFilter) return;
             if (workspaceFilter && msg.type !== "connected" && msg.workspaceId !== workspaceFilter) {
               return;
+            }
+            if (isAuthEnforced && msg.type === "workspace_message_updated") {
+              const payload = msg.payload as { userId?: string } | null;
+              if (!principalUserId || payload?.userId !== principalUserId) return;
+            }
+            if (isAuthEnforced && (msg.type === "question_opened" || msg.type === "question_answered")) {
+              const payload = msg.payload as { userId?: string } | null;
+              if (payload?.userId && payload.userId !== principalUserId) return;
             }
             if (!isAuthEnforced || msg.type === "connected" || (!msg.workspaceId && !msg.runId && !msg.taskId)) {
               enqueueMessage(msg);
@@ -3492,6 +3559,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const allowedQuestions: UserQuestionRecord[] = [];
         for (const question of questions) {
           if (question.workspaceId) {
+            if (question.userId && question.userId !== principalUserId) continue;
             const workspace = await deps.stateStore.getWorkspace(question.workspaceId);
             if (workspace && await tenancyService.canReadWorkspace(principalUserId ?? "", workspace)) allowedQuestions.push(question);
           } else if (question.taskId) {
@@ -3515,6 +3583,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ error: `Question '${questionId}' not found.` }, 404);
       }
       if (isAuthEnforced) {
+        if (existing.userId && existing.userId !== principalUserId) {
+          return jsonResponse({ error: "This question belongs to another user's private Factory Manager context." }, 403);
+        }
         if (existing.workspaceId) {
           const authz = await authorizeWorkspace(existing.workspaceId, "write");
           if (!authz.ok) return authz.response;
@@ -3708,9 +3779,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               return jsonResponse({ error: "Forbidden: workspace membership required." }, 403);
             }
           }
-          return jsonResponse({ members: await deps.stateStore.tenancy!.listWorkspaceMembers(workspaceId) });
+          return jsonResponse({
+            members: await enrichMembers(await deps.stateStore.tenancy!.listWorkspaceMembers(workspaceId)),
+          });
         }
-        if (!canManageMembers) {
+        const selfWorkspaceLeave =
+          req.method === "DELETE" &&
+          workspace.kind !== "personal" &&
+          Boolean(targetUserId && principalUserId && targetUserId === principalUserId);
+        if (!canManageMembers && !selfWorkspaceLeave) {
           return jsonResponse({ error: "Forbidden: only the workspace owner can manage members." }, 403);
         }
         if (workspace.kind === "personal") {
@@ -3756,13 +3833,77 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
       // Enforce explicit workspace membership/role on every /api/v1/workspaces/:id sub-route.
       const workspacePathMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)(?:\/.*)?$/);
-      if (workspacePathMatch) {
+      if (workspacePathMatch && !/\/context$/.test(pathname)) {
         const workspaceId = decodeURIComponent(workspacePathMatch[1]!);
         const authz = await authorizeWorkspace(
           workspaceId,
           req.method === "GET" ? "read" : "write",
         );
         if (!authz.ok) return authz.response;
+      }
+
+      // Per-(user, workspace) private Factory Manager context: preferences and rolling summary.
+      const workspaceContextMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/context$/);
+      if (workspaceContextMatch) {
+        const workspaceId = decodeURIComponent(workspaceContextMatch[1]!);
+        const contextAuthz = await authorizeWorkspace(workspaceId, "read");
+        if (!contextAuthz.ok) return contextAuthz.response;
+        const workspace = contextAuthz.workspace;
+        if (workspace.status === "archived" && req.method !== "GET") {
+          return jsonResponse({ error: "Cannot change context of an archived workspace." }, 409);
+        }
+        const contextUserId = privateContextUserId();
+        if (req.method === "GET") {
+          const existing = await deps.stateStore.getWorkspaceUserContext?.(workspaceId, contextUserId);
+          const context = existing ?? {
+            workspaceId,
+            userId: contextUserId,
+            preferences: {},
+            createdAt: workspace.createdAt,
+            updatedAt: workspace.updatedAt,
+          };
+          return jsonResponse({ context });
+        }
+        if (req.method === "PATCH" || req.method === "PUT") {
+          let body: { preferences?: unknown } = {};
+          try {
+            body = (await req.json()) as typeof body;
+          } catch {
+            return jsonResponse({ error: "Invalid JSON body." }, 400);
+          }
+          if (body.preferences === undefined || typeof body.preferences !== "object" || body.preferences === null || Array.isArray(body.preferences)) {
+            return jsonResponse({ error: "Field 'preferences' must be an object." }, 400);
+          }
+          const sanitized: Record<string, unknown> = {};
+          const entries = Object.entries(body.preferences as Record<string, unknown>);
+          if (entries.length > 40) {
+            return jsonResponse({ error: "Too many preference keys." }, 400);
+          }
+          for (const [key, value] of entries) {
+            if (!key.trim() || key.length > 64) {
+              return jsonResponse({ error: "Preference keys must be 1-64 characters." }, 400);
+            }
+            if (typeof value === "string") {
+              sanitized[key] = await redactWorkspaceText(value.slice(0, 4_000));
+            } else if (
+              typeof value === "boolean" ||
+              value === null ||
+              (typeof value === "number" && Number.isFinite(value))
+            ) {
+              sanitized[key] = value;
+            } else {
+              return jsonResponse({ error: `Preference '${key}' must be a string, number, boolean or null.` }, 400);
+            }
+          }
+          if (!deps.stateStore.saveWorkspaceUserContext) {
+            return jsonResponse({ error: "Workspace context storage is unavailable." }, 501);
+          }
+          const context = await deps.stateStore.saveWorkspaceUserContext(workspaceId, contextUserId, {
+            preferences: sanitized,
+          });
+          return jsonResponse({ context });
+        }
+        return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
       }
 
       if (pathname === "/api/v1/workspaces" && req.method === "GET") {
@@ -3822,7 +3963,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             const openGatesCount = allOpenGates.filter(
               (g) => taskIds.has(g.taskId) || runIds.has(g.runId),
             ).length;
-            return { workspace, activeRunsCount, activeTasksCount, openGatesCount };
+            return {
+              workspace: publicWorkspace(workspace),
+              activeRunsCount,
+              activeTasksCount,
+              openGatesCount,
+            };
           }),
         );
         return jsonResponse({ workspaces: items });
@@ -3967,12 +4113,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           await deps.stateStore.tenancy!.addWorkspaceMember(workspace.id, ownerUserId, "owner");
         }
 
+        const publicCreated = publicWorkspace(workspace);
         eventBus.publish({
           type: "workspace_updated",
           workspaceId: workspace.id,
-          payload: workspace,
+          payload: publicCreated,
         });
-        return jsonResponse({ workspace }, 201);
+        return jsonResponse({ workspace: publicCreated }, 201);
       }
 
       const workspaceMessagesMatch = pathname.match(/^\/api\/v1\/workspaces\/([^/]+)\/messages$/);
@@ -4006,10 +4153,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const redactedContent = await redactWorkspaceText(body.content.trim());
         const author = getAuthor(typeof body.author === "string" ? body.author : undefined);
 
+        const privateUserId = isAuthEnforced ? principalUserId : undefined;
         const message = await deps.stateStore.appendWorkspaceMessage({
           workspaceId,
           role: "user",
           content: redactedContent,
+          ...(privateUserId ? { userId: privateUserId } : {}),
           createdAt: now,
         });
 
@@ -4017,6 +4166,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           workspaceId,
           kind: "user_message",
           dedupeKey: `user_message:${message.id}`,
+          ...(privateUserId ? { userId: privateUserId } : {}),
           payload: {
             messageId: message.id,
             seq: message.seq,
@@ -4092,14 +4242,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           });
         }
 
+        const publicAttached = publicWorkspace(workspace);
         eventBus.publish({
           type: "workspace_updated",
           workspaceId,
-          payload: workspace,
+          payload: publicAttached,
         });
 
         return jsonResponse({
-          workspace,
+          workspace: publicAttached,
           ...(attachedRun ? { run: attachedRun } : {}),
           ...(attachedTask ? { task: attachedTask } : {}),
         });
@@ -4120,8 +4271,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           afterSeqParsed !== undefined && Number.isFinite(afterSeqParsed)
             ? afterSeqParsed
             : undefined;
+        const streamUserId = isAuthEnforced ? principalUserId : undefined;
         const backlog = await deps.stateStore.listWorkspaceMessages(workspaceId, {
           ...(afterSeq !== undefined ? { afterSeq } : {}),
+          ...(streamUserId ? { userId: streamUserId } : {}),
           limit: 200,
         });
 
@@ -4133,6 +4286,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           start(controller) {
             const send = (msg: LiveStreamMessage) => {
               if (msg.workspaceId && msg.workspaceId !== workspaceId) return;
+              if (isAuthEnforced && msg.type === "workspace_message_updated") {
+                const payload = msg.payload as { userId?: string } | null;
+                if (!principalUserId || payload?.userId !== principalUserId) return;
+              }
+              if (isAuthEnforced && (msg.type === "question_opened" || msg.type === "question_answered")) {
+                const payload = msg.payload as { userId?: string } | null;
+                if (payload?.userId && payload.userId !== principalUserId) return;
+              }
               const idLine = msg.seq !== undefined ? `id: ${msg.seq}\n` : "";
               const payload = `${idLine}event: ${msg.type}\ndata: ${JSON.stringify(msg)}\n\n`;
               controller.enqueue(encoder.encode(payload));
@@ -4203,28 +4364,55 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             ? afterSeqParsed
             : undefined;
 
-        const [messages, runs, tasks, allOpenGates, allOpenQuestions] = await Promise.all([
+        const contextUserId = privateContextUserId();
+        const [messages, runs, tasks, allOpenGates, allOpenQuestions, rawMembers, managerContext] = await Promise.all([
           deps.stateStore.listWorkspaceMessages(workspaceId, {
             limit: messagesLimit,
             ...(afterSeq !== undefined ? { afterSeq } : {}),
+            ...(isAuthEnforced && principalUserId ? { userId: principalUserId } : {}),
           }),
           deps.stateStore.listRuns({ workspaceId, limit: 100 }),
           deps.stateStore.listTasksForWorkspace(workspaceId, 100),
           deps.stateStore.listOpenGates(),
           deps.stateStore.listUserQuestions({ status: "open" }),
+          deps.stateStore.tenancy?.listWorkspaceMembers(workspaceId) ?? Promise.resolve([]),
+          deps.stateStore.getWorkspaceUserContext?.(workspaceId, contextUserId) ?? Promise.resolve(null),
         ]);
+        const members = await enrichMembers(rawMembers);
+        const role = !isAuthEnforced
+          ? "owner"
+          : principalUserId
+            ? await tenancyService.workspaceRole(principalUserId, workspace)
+            : null;
 
         const taskIds = new Set(tasks.map((t) => t.id));
         const runIds = new Set(runs.map((r) => r.id));
         const gates = allOpenGates.filter((g) => taskIds.has(g.taskId) || runIds.has(g.runId));
         const questions = allOpenQuestions.filter(
           (q) =>
-            (q.workspaceId !== undefined && q.workspaceId === workspaceId) ||
-            (q.taskId !== undefined && taskIds.has(q.taskId)) ||
-            (q.runId !== undefined && runIds.has(q.runId)),
+            (!isAuthEnforced || !q.userId || q.userId === principalUserId) &&
+            ((q.workspaceId !== undefined && q.workspaceId === workspaceId) ||
+              (q.taskId !== undefined && taskIds.has(q.taskId)) ||
+              (q.runId !== undefined && runIds.has(q.runId))),
         );
 
-        return jsonResponse({ workspace, messages, runs, tasks, gates, questions });
+        return jsonResponse({
+          workspace: publicWorkspace(workspace),
+          role,
+          members,
+          managerContext: managerContext ?? {
+            workspaceId,
+            userId: contextUserId,
+            preferences: {},
+            createdAt: workspace.createdAt,
+            updatedAt: workspace.updatedAt,
+          },
+          messages,
+          runs,
+          tasks,
+          gates,
+          questions,
+        });
       }
 
       if (workspaceSingleMatch && req.method === "PATCH") {
@@ -4334,18 +4522,19 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               error: `Workspace '${workspaceId}' version conflict: expected ${expectedVersion}, current is ${current.version}.`,
               code: "WORKSPACE_VERSION_CONFLICT",
               currentVersion: current.version,
-              workspace: current,
+              workspace: publicWorkspace(current),
             },
             409,
           );
         }
 
+        const publicUpdated = publicWorkspace(updated);
         eventBus.publish({
           type: "workspace_updated",
           workspaceId: updated.id,
-          payload: updated,
+          payload: publicUpdated,
         });
-        return jsonResponse({ workspace: updated });
+        return jsonResponse({ workspace: publicUpdated });
       }
 
       if (workspaceSingleMatch && req.method === "DELETE") {

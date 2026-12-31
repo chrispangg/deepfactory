@@ -77,6 +77,8 @@ import type {
   WorkspaceRecord,
   WorkspaceStatus,
   WorkspaceUpdatePatch,
+  WorkspaceUserContextPatch,
+  WorkspaceUserContextRecord,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
@@ -173,6 +175,7 @@ CREATE TABLE IF NOT EXISTS workspace_messages (
   seq INTEGER NOT NULL,
   role TEXT NOT NULL,
   content TEXT NOT NULL,
+  user_id TEXT,
   tool_calls_json TEXT,
   trigger_event_ids_json TEXT,
   usage_json TEXT,
@@ -180,12 +183,14 @@ CREATE TABLE IF NOT EXISTS workspace_messages (
   UNIQUE (workspace_id, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_workspace_messages_ws_seq ON workspace_messages (workspace_id, seq);
+CREATE INDEX IF NOT EXISTS idx_workspace_messages_ws_user_seq ON workspace_messages (workspace_id, user_id, seq);
 
 CREATE TABLE IF NOT EXISTS coordinator_events (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
   kind TEXT NOT NULL,
   dedupe_key TEXT,
+  user_id TEXT,
   payload_json TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
   attempts INTEGER NOT NULL DEFAULT 0,
@@ -196,6 +201,17 @@ CREATE TABLE IF NOT EXISTS coordinator_events (
 );
 CREATE INDEX IF NOT EXISTS idx_coord_events_ws_status_avail ON coordinator_events (workspace_id, status, available_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_coord_events_dedupe ON coordinator_events (workspace_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS workspace_user_context (
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  preferences_json TEXT NOT NULL DEFAULT '{}',
+  session_summary TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_user_context_ws_user ON workspace_user_context (workspace_id, user_id);
 
 CREATE TABLE IF NOT EXISTS factory_snapshots (
   id TEXT PRIMARY KEY,
@@ -330,6 +346,7 @@ CREATE TABLE IF NOT EXISTS user_questions (
   run_id TEXT,
   task_id TEXT,
   workspace_id TEXT,
+  user_id TEXT,
   questions_json TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open',
   answers_json TEXT,
@@ -828,6 +845,7 @@ function mapUserQuestionRow(row: Record<string, unknown>): UserQuestionRecord {
     ...(row.run_id != null ? { runId: String(row.run_id) } : {}),
     ...(row.task_id != null ? { taskId: String(row.task_id) } : {}),
     ...(row.workspace_id != null ? { workspaceId: String(row.workspace_id) } : {}),
+    ...(row.user_id != null ? { userId: String(row.user_id) } : {}),
     questions: JSON.parse(String(row.questions_json)) as UserQuestionRecord["questions"],
     status: String(row.status) as UserQuestionRecord["status"],
     ...(rawAnswers != null
@@ -887,6 +905,7 @@ function mapWorkspaceMessageRow(
     seq: row.seq,
     role: row.role as WorkspaceMessageRole,
     content: row.content,
+    ...(row.userId != null ? { userId: row.userId } : {}),
     ...(row.toolCallsJson ? { toolCalls: JSON.parse(row.toolCallsJson) as unknown[] } : {}),
     ...(row.triggerEventIdsJson
       ? { triggerEventIds: JSON.parse(row.triggerEventIdsJson) as string[] }
@@ -904,6 +923,7 @@ function mapCoordinatorEventRow(
     workspaceId: row.workspaceId,
     kind: row.kind as CoordinatorEventKind,
     ...(row.dedupeKey != null ? { dedupeKey: row.dedupeKey } : {}),
+    ...(row.userId != null ? { userId: row.userId } : {}),
     payload: JSON.parse(row.payloadJson) as Record<string, unknown>,
     status: row.status as CoordinatorEventStatus,
     attempts: row.attempts,
@@ -911,6 +931,17 @@ function mapCoordinatorEventRow(
     ...(row.errorMessage != null ? { errorMessage: row.errorMessage } : {}),
     createdAt: row.createdAt,
     ...(row.processedAt != null ? { processedAt: row.processedAt } : {}),
+  };
+}
+
+function mapWorkspaceUserContextRow(row: Record<string, unknown>): WorkspaceUserContextRecord {
+  return {
+    workspaceId: String(row.workspace_id),
+    userId: String(row.user_id),
+    preferences: JSON.parse(String(row.preferences_json || "{}")) as Record<string, unknown>,
+    ...(row.session_summary != null ? { sessionSummary: String(row.session_summary) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 
@@ -1626,6 +1657,9 @@ export class SqliteStateStore implements StateStore {
       ["tasks", EXTRA_TASK_COLUMNS],
       ["gates", [["kind", "TEXT"]]],
       ["benchmark_trials", EXTRA_BENCHMARK_TRIAL_COLUMNS],
+      ["workspace_messages", [["user_id", "TEXT"]]],
+      ["coordinator_events", [["user_id", "TEXT"]]],
+      ["user_questions", [["user_id", "TEXT"]]],
       ["auth_sessions", [["active_organization_id", "TEXT"], ["active_team_id", "TEXT"]]],
       [
         "auth_invitations",
@@ -1653,6 +1687,7 @@ export class SqliteStateStore implements StateStore {
     this.sqlite.exec(`
       CREATE INDEX IF NOT EXISTS idx_runs_workspace ON runs (workspace_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_tasks_workspace ON tasks (workspace_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_workspace_messages_ws_user_seq ON workspace_messages (workspace_id, user_id, seq);
     `);
   }
 
@@ -2435,14 +2470,15 @@ export class SqliteStateStore implements StateStore {
     this.sqlite
       .query(
         `INSERT INTO user_questions
-         (id, run_id, task_id, workspace_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, run_id, task_id, workspace_id, user_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         question.id,
         question.runId ?? null,
         question.taskId ?? null,
         question.workspaceId ?? null,
+        question.userId ?? null,
         JSON.stringify(question.questions),
         question.status,
         question.answers ? JSON.stringify(question.answers) : null,
@@ -3088,6 +3124,7 @@ export class SqliteStateStore implements StateStore {
           seq,
           role: msg.role,
           content: msg.content,
+          userId: msg.userId ?? null,
           toolCallsJson: msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
           triggerEventIdsJson: msg.triggerEventIds ? JSON.stringify(msg.triggerEventIds) : null,
           usageJson: msg.usage ? JSON.stringify(msg.usage) : null,
@@ -3101,6 +3138,7 @@ export class SqliteStateStore implements StateStore {
         seq,
         role: msg.role,
         content: msg.content,
+        ...(msg.userId ? { userId: msg.userId } : {}),
         ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
         ...(msg.triggerEventIds ? { triggerEventIds: msg.triggerEventIds } : {}),
         ...(msg.usage ? { usage: msg.usage } : {}),
@@ -3112,19 +3150,19 @@ export class SqliteStateStore implements StateStore {
 
   async listWorkspaceMessages(
     workspaceId: string,
-    options: { limit?: number; afterSeq?: number } = {},
+    options: { limit?: number; afterSeq?: number; userId?: string } = {},
   ): Promise<WorkspaceMessageRecord[]> {
     const limit = clampLimit(options.limit, 100, 200);
+    const filters = [eq(schema.workspaceMessages.workspaceId, workspaceId)];
+    if (options.userId !== undefined) {
+      filters.push(eq(schema.workspaceMessages.userId, options.userId));
+    }
     if (options.afterSeq !== undefined) {
+      filters.push(gt(schema.workspaceMessages.seq, options.afterSeq));
       const rows = this.db
         .select()
         .from(schema.workspaceMessages)
-        .where(
-          and(
-            eq(schema.workspaceMessages.workspaceId, workspaceId),
-            gt(schema.workspaceMessages.seq, options.afterSeq),
-          ),
-        )
+        .where(and(...filters))
         .orderBy(asc(schema.workspaceMessages.seq))
         .limit(limit)
         .all();
@@ -3134,12 +3172,90 @@ export class SqliteStateStore implements StateStore {
     const rows = this.db
       .select()
       .from(schema.workspaceMessages)
-      .where(eq(schema.workspaceMessages.workspaceId, workspaceId))
+      .where(and(...filters))
       .orderBy(desc(schema.workspaceMessages.seq))
       .limit(limit)
       .all();
     rows.reverse();
     return rows.map(mapWorkspaceMessageRow);
+  }
+
+  async getWorkspaceUserContext(
+    workspaceId: string,
+    userId: string,
+  ): Promise<WorkspaceUserContextRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string, string]>(
+        "SELECT * FROM workspace_user_context WHERE workspace_id = ? AND user_id = ?",
+      )
+      .get(workspaceId, userId);
+    return row ? mapWorkspaceUserContextRow(row) : null;
+  }
+
+  async saveWorkspaceUserContext(
+    workspaceId: string,
+    userId: string,
+    patch: WorkspaceUserContextPatch,
+  ): Promise<WorkspaceUserContextRecord> {
+    const existing = await this.getWorkspaceUserContext(workspaceId, userId);
+    const now = new Date().toISOString();
+    const preferences = {
+      ...(existing?.preferences ?? {}),
+      ...(patch.preferences ?? {}),
+    };
+    const sessionSummary =
+      patch.sessionSummary !== undefined
+        ? patch.sessionSummary
+        : (existing?.sessionSummary ?? null);
+    this.sqlite
+      .query(
+        `INSERT INTO workspace_user_context
+         (workspace_id, user_id, preferences_json, session_summary, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(workspace_id, user_id) DO UPDATE SET
+           preferences_json = excluded.preferences_json,
+           session_summary = excluded.session_summary,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        workspaceId,
+        userId,
+        JSON.stringify(preferences),
+        sessionSummary,
+        existing?.createdAt ?? now,
+        now,
+      );
+    return {
+      workspaceId,
+      userId,
+      preferences,
+      ...(sessionSummary ? { sessionSummary } : {}),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+  }
+
+  async assignWorkspacePrivateDataToUser(workspaceId: string, userId: string): Promise<void> {
+    this.sqlite
+      .query("UPDATE workspace_messages SET user_id = ? WHERE workspace_id = ? AND user_id IS NULL")
+      .run(userId, workspaceId);
+    this.sqlite
+      .query("UPDATE coordinator_events SET user_id = ? WHERE workspace_id = ? AND user_id IS NULL")
+      .run(userId, workspaceId);
+    const workspace = this.sqlite
+      .query<{ session_summary: string | null }, [string]>(
+        "SELECT session_summary FROM workspaces WHERE id = ?",
+      )
+      .get(workspaceId);
+    if (workspace?.session_summary) {
+      const existing = await this.getWorkspaceUserContext(workspaceId, userId);
+      await this.saveWorkspaceUserContext(workspaceId, userId, {
+        sessionSummary: existing?.sessionSummary ?? workspace.session_summary,
+      });
+      this.sqlite
+        .query("UPDATE workspaces SET session_summary = NULL WHERE id = ?")
+        .run(workspaceId);
+    }
   }
 
   async enqueueCoordinatorEvent(
@@ -3160,8 +3276,8 @@ export class SqliteStateStore implements StateStore {
     const res = this.sqlite
       .query(
         `INSERT INTO coordinator_events
-           (id, workspace_id, kind, dedupe_key, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
-         VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, NULL)
+           (id, workspace_id, kind, dedupe_key, user_id, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, NULL)
          ON CONFLICT (workspace_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
       )
       .run(
@@ -3169,6 +3285,7 @@ export class SqliteStateStore implements StateStore {
         event.workspaceId,
         event.kind,
         dedupeKey,
+        event.userId ?? null,
         payloadJson,
         availableAt,
         event.errorMessage ?? null,
@@ -3182,6 +3299,7 @@ export class SqliteStateStore implements StateStore {
       workspaceId: event.workspaceId,
       kind: event.kind,
       ...(dedupeKey ? { dedupeKey } : {}),
+      ...(event.userId ? { userId: event.userId } : {}),
       payload: event.payload ?? {},
       status: "pending",
       attempts: 0,

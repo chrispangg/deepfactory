@@ -20,6 +20,8 @@ export const DEFAULT_COORDINATOR_RETRY_BASE_DELAY_MS = 5_000;
 export interface CoordinatorTurnInput {
   workspace: WorkspaceRecord;
   events: CoordinatorEventRecord[];
+  /** User whose private Factory Manager context this turn handles. */
+  userId?: string;
   /** Aborted when CoordinatorLoop is stopping or the workspace lease is lost mid-turn. */
   signal: AbortSignal;
   /** Lease owner ID held for this turn. */
@@ -372,29 +374,49 @@ export class CoordinatorLoop {
           wakeWindowStartedAt: nextWindowStartedAt,
         };
 
-      const result = await this.turnRunner.runTurn({
-        workspace: updatedWorkspace,
-        events,
-        signal: abortCtrl.signal,
-        leaseOwner: this.workerId,
-      });
+      // Group events by the user whose private Factory Manager context should handle them.
+      // Background events with no actor belong to the workspace owner.
+      const groups = new Map<string, CoordinatorEventRecord[]>();
+      for (const event of events) {
+        const audience = event.userId?.trim() || workspace.ownerUserId || "";
+        const existing = groups.get(audience);
+        if (existing) existing.push(event);
+        else groups.set(audience, [event]);
+      }
+      if (groups.size === 0) groups.set(workspace.ownerUserId || "", []);
 
       const doneAt = new Date(this.now()).toISOString();
-      if (result && result.sessionSummary !== undefined) {
-        await this.stateStore.updateWorkspace(workspace.id, {
-          sessionSummary: this.redactor.redactString(result.sessionSummary),
-          updatedAt: doneAt,
+      for (const [audience, groupEvents] of groups) {
+        const result = await this.turnRunner.runTurn({
+          workspace: updatedWorkspace,
+          events: groupEvents,
+          ...(audience ? { userId: audience } : {}),
+          signal: abortCtrl.signal,
+          leaseOwner: this.workerId,
+        });
+        if (result && result.sessionSummary !== undefined) {
+          const safeSummary = this.redactor.redactString(result.sessionSummary);
+          if (audience) {
+            await this.stateStore.saveWorkspaceUserContext?.(workspace.id, audience, {
+              sessionSummary: safeSummary,
+            });
+          } else {
+            await this.stateStore.updateWorkspace(workspace.id, {
+              sessionSummary: safeSummary,
+              updatedAt: doneAt,
+            });
+          }
+        }
+        this.onTurnCompleted?.({
+          workspace: updatedWorkspace,
+          events: groupEvents,
+          ...(result ? { result } : {}),
         });
       }
 
       await this.stateStore.completeCoordinatorEvents(eventIds, {
         status: "done",
         processedAt: doneAt,
-      });
-      this.onTurnCompleted?.({
-        workspace: updatedWorkspace,
-        events,
-        ...(result ? { result } : {}),
       });
     } catch (err) {
       const failNowMs = this.now();

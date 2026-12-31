@@ -1,6 +1,7 @@
 export const HOME_ROUTE = "/";
 
 export const SETTINGS_ROUTE = "/settings";
+export const ACCESS_ROUTE = "/settings/workspaces";
 
 export const ADMIN_ROUTES = {
   factory: "/settings/admin/factory",

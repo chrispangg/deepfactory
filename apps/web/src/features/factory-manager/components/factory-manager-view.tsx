@@ -8,12 +8,14 @@ import {
   FolderGit2,
   Kanban,
   Layers,
+  Lock,
   Maximize2,
   MessageSquare,
   Minimize2,
   PanelRightOpen,
   Plus,
   SlidersHorizontal,
+  Users,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -57,6 +59,8 @@ import type {
   UpsertProjectDocumentRequest,
   UserQuestionRecord,
   WorkspaceDetailResponse,
+  WorkspaceRole,
+  WorkspaceUserContextRecord,
 } from "@/types/api";
 import type {
   DocumentMutationResult,
@@ -105,10 +109,10 @@ const MULTIPLEXER_MIN_WIDTH = 280;
 const MULTIPLEXER_MAX_WIDTH = 2000;
 const MIN_CHAT_WIDTH = 300;
 const BASE_PANELS = [
-  { kind: "tasks", label: "Tasks", icon: Kanban },
-  { kind: "library", label: "Library", icon: BookOpen },
-  { kind: "runs", label: "Runs", icon: Layers },
-  { kind: "settings", label: "Settings", icon: SlidersHorizontal },
+  { kind: "tasks", label: "Tasks", icon: Kanban, shared: true },
+  { kind: "library", label: "Library", icon: BookOpen, shared: true },
+  { kind: "runs", label: "Runs", icon: Layers, shared: true },
+  { kind: "settings", label: "Settings", icon: SlidersHorizontal, shared: false },
 ] as const;
 
 export interface FactoryManagerGateAnswer {
@@ -335,12 +339,18 @@ export function FactoryManagerView({
   factory,
   isSampleMode,
   canWrite,
+  workspaceRole,
+  organizationName,
+  teamName,
+  accessHref,
+  onUpdateManagerContext,
   streamConnected,
   pendingMessages,
   isCoordinatorWorking,
   answering,
   answeringQuestions,
   headerStart,
+  mobileHeaderStart,
   error,
   isStale,
   onDismissError,
@@ -370,12 +380,21 @@ export function FactoryManagerView({
   factory: FactoryInfo | undefined;
   isSampleMode: boolean;
   canWrite: boolean;
+  workspaceRole?: WorkspaceRole;
+  organizationName?: string;
+  teamName?: string;
+  accessHref?: string;
+  onUpdateManagerContext: (
+    preferences: Record<string, unknown>,
+  ) => Promise<boolean>;
   streamConnected: boolean;
   pendingMessages: PendingWorkspaceMessage[];
   isCoordinatorWorking: boolean;
   answering: ReadonlyMap<string, FactoryManagerGateAnswer>;
   answeringQuestions?: ReadonlySet<string>;
   headerStart?: ReactNode;
+  /** Optional app-layer switcher rendered in the phone header. */
+  mobileHeaderStart?: ReactNode;
   error: string | null;
   isStale: boolean;
   onDismissError: () => void;
@@ -901,16 +920,16 @@ export function FactoryManagerView({
   );
 
   const tileMeta = useCallback(
-    (tile: MultiplexerTile): { label: string; icon: typeof Kanban; count?: number; title?: string } => {
+    (tile: MultiplexerTile): { label: string; icon: typeof Kanban; count?: number; title?: string; shared?: boolean } => {
       switch (tile.kind) {
         case "runs":
-          return { label: "Runs", icon: Layers, count: workspaceRequests.length };
+          return { label: "Runs", icon: Layers, count: workspaceRequests.length, shared: true };
         case "tasks":
-          return { label: "Tasks", icon: Kanban, count: projectTasks.length };
+          return { label: "Tasks", icon: Kanban, count: projectTasks.length, shared: true };
         case "library":
-          return { label: "Library", icon: BookOpen, count: documents.length };
+          return { label: "Library", icon: BookOpen, count: documents.length, shared: true };
         case "settings":
-          return { label: "Settings", icon: SlidersHorizontal };
+          return { label: "Settings", icon: SlidersHorizontal, shared: false };
         case "inspector": {
           const title = getTargetTitle(tile.targetId) ?? tile.targetId ?? "Worker";
           return { label: title, icon: MessageSquare, title: `Worker: ${title}` };
@@ -1064,7 +1083,7 @@ export function FactoryManagerView({
             ? "This workspace is archived"
             : isPaused
               ? "Queue a message for when this workspace resumes..."
-              : `Message Factory Manager in ${workspace.name}...`
+              : `Message Factory Manager privately in ${workspace.name}...`
         }
         disabled={isArchived}
         approval={approvalBar}
@@ -1131,6 +1150,11 @@ export function FactoryManagerView({
           workspace={workspace}
           factory={factory}
           canWrite={canWrite}
+          workspaceRole={workspaceRole}
+          managerContext={detail.managerContext}
+          canManageMembers={workspaceRole === "owner"}
+          accessHref={accessHref}
+          onUpdateManagerContext={onUpdateManagerContext}
           onSave={onUpdateWorkspace}
           onPromoteFactoryPr={onPromoteFactoryPr}
         />
@@ -1269,6 +1293,7 @@ export function FactoryManagerView({
                     >
                       <Icon className="size-3.5" aria-hidden />
                       <span className="max-w-[9rem] truncate">{meta.label}</span>
+
                       {meta.count !== undefined && meta.count > 0 && (
                         <span className="text-[10px] font-normal text-muted-foreground tabular-nums">
                           {meta.count}
@@ -1457,6 +1482,7 @@ export function FactoryManagerView({
             </Link>
           </Button>
           <div className="ml-auto flex items-center gap-0.5">
+            {mobileHeaderStart && <div className="mr-1 min-w-0 lg:hidden">{mobileHeaderStart}</div>}
             {canWrite && onNewWorkspace && (
               <Button
                 type="button"
@@ -1488,6 +1514,55 @@ export function FactoryManagerView({
         {/* Repo pills (0..N repos) + optional goal + SSE indicator */}
         <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border bg-muted/40 px-3 py-1.5 font-mono text-[11px]">
           {headerStart && <div className="hidden lg:flex">{headerStart}</div>}
+          <nav
+            aria-label="Workspace breadcrumb"
+            className="flex min-w-0 max-w-full items-center gap-1 truncate"
+          >
+            {organizationName && (
+              <>
+                <span className="truncate text-muted-foreground">{organizationName}</span>
+                <span className="text-muted-foreground">/</span>
+              </>
+            )}
+            {teamName && (
+              <>
+                <span className="truncate text-muted-foreground">{teamName}</span>
+                <span className="text-muted-foreground">/</span>
+              </>
+            )}
+            <span className="inline-flex items-center gap-1 truncate font-semibold text-foreground">
+              {workspace.kind === "personal" ? (
+                <Lock className="size-3 shrink-0 text-signal-text" aria-hidden />
+              ) : (
+                <FolderGit2 className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+              )}
+              {workspace.name}
+            </span>
+            <span
+              className={cn(
+                "ml-1 shrink-0 rounded-sm border px-1 py-0.5 text-[9px] tracking-wider uppercase",
+                workspace.kind === "personal"
+                  ? "border-signal/40 text-signal-text"
+                  : "border-border text-muted-foreground",
+              )}
+            >
+              {workspace.kind === "personal" ? "Personal space" : "Shared workspace"}
+            </span>
+            {workspaceRole && (
+              <span className="shrink-0 rounded-sm border border-border px-1 py-0.5 text-[9px] tracking-wider text-muted-foreground uppercase">
+                {workspaceRole}
+              </span>
+            )}
+          </nav>
+          {accessHref && workspace.kind !== "personal" && (
+            <Link
+              href={accessHref}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground hover:border-signal hover:text-foreground"
+            >
+              <Users className="size-3" aria-hidden />
+              Members
+            </Link>
+          )}
           {workspace.repos.length > 0 ? (
             <ul aria-label="Workspace repositories" className="flex flex-wrap items-center gap-1.5">
               {workspace.repos.map((repo, idx) => (
@@ -1528,6 +1603,27 @@ export function FactoryManagerView({
               {streamConnected ? "Live" : "Syncing"}
             </span>
           )}
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border bg-background px-3 py-1.5 font-mono text-[10px] text-muted-foreground">
+          <span
+            data-testid="private-manager-context"
+            className="inline-flex items-center gap-1.5 text-foreground"
+          >
+            <Lock className="size-3 text-signal-text" aria-hidden />
+            Factory Manager chat
+            <span className="rounded-sm border border-signal/45 bg-signal-surface px-1 py-0.5 text-[9px] font-semibold tracking-wider text-signal-text uppercase">
+              Private to you
+            </span>
+            <span className="hidden font-normal text-muted-foreground sm:inline">
+              only you can see this conversation and its context
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span>Shared with workspace:</span>
+            <span className="hidden sm:inline">Tasks · Library · Repos · Runs</span>
+            <span className="sm:hidden">Tasks · Library · Runs</span>
+          </span>
         </div>
 
         <div className="relative min-h-0 flex-1">

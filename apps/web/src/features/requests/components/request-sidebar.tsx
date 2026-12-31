@@ -3,6 +3,7 @@ import {
   BookOpen,
   CheckCheck,
   FolderKanban,
+  Lock,
   PanelLeftClose,
   Plus,
   Search,
@@ -213,6 +214,7 @@ export function RequestSidebar({
   user,
   onCollapse,
   variant = "sidebar",
+  topSlot,
 }: {
   requests: RequestItem[];
   /** The open chat's task or run ID. */
@@ -227,6 +229,8 @@ export function RequestSidebar({
   onCollapse: () => void;
   /** `drawer` renders the same sidebar as a phone slide-over. */
   variant?: "sidebar" | "drawer";
+  /** Optional workspace switcher rendered under the brand header. */
+  topSlot?: ReactNode;
 }) {
   const [width, setWidth] = useState(() => {
     const stored = Number(browserStorage.get(SIDEBAR_WIDTH_KEY));
@@ -250,6 +254,88 @@ export function RequestSidebar({
     () => (workspaces ?? []).filter((item) => item.workspace.status !== "archived"),
     [workspaces],
   );
+  const personalWorkspaces = useMemo(
+    () => visibleWorkspaces.filter((item) => item.workspace.kind === "personal"),
+    [visibleWorkspaces],
+  );
+  const sharedWorkspaces = useMemo(
+    () => visibleWorkspaces.filter((item) => item.workspace.kind !== "personal"),
+    [visibleWorkspaces],
+  );
+  const renderWorkspaceLink = ({
+    workspace,
+    activeRunsCount,
+    activeTasksCount,
+    openGatesCount,
+  }: WorkspaceSummaryItem) => {
+    const isCurrent = currentWorkspaceId === workspace.id;
+    const active = activeRunsCount + activeTasksCount;
+    const subtitle =
+      workspace.status === "paused" ? "Paused" : active > 0 ? `${active} running` : "";
+    const isPersonal = workspace.kind === "personal";
+    return (
+      <div key={workspace.id}>
+        <Link
+          href={managerRoute(workspace.id)}
+          title={workspace.name}
+          aria-current={isCurrent ? "page" : undefined}
+          className={cn(
+            LINK_CLASS,
+            subtitle && "h-auto items-start py-1.5",
+            isCurrent && "border-signal bg-secondary text-foreground hover:bg-secondary",
+          )}
+        >
+          {isPersonal ? (
+            <Lock
+              className={cn(
+                "size-3.5 shrink-0",
+                subtitle && "mt-0.5",
+                openGatesCount > 0 ? "text-signal-text" : "text-muted-foreground",
+              )}
+              aria-hidden
+            />
+          ) : (
+            <FolderKanban
+              className={cn(
+                "size-3.5 shrink-0",
+                subtitle && "mt-0.5",
+                openGatesCount > 0 ? "text-signal-text" : "text-muted-foreground",
+              )}
+              aria-hidden
+            />
+          )}
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1.5">
+              <span className="block min-w-0 truncate font-sans text-[13px]">{workspace.name}</span>
+              <span
+                className={cn(
+                  "shrink-0 rounded-sm border px-1 py-0.5 font-mono text-[9px] tracking-wider uppercase",
+                  isPersonal
+                    ? "border-signal/40 text-signal-text"
+                    : "border-border text-muted-foreground",
+                )}
+              >
+                {isPersonal ? "Personal" : "Shared"}
+              </span>
+            </span>
+            {subtitle && (
+              <span className="block truncate font-mono text-[11px] text-muted-foreground">
+                {subtitle}
+              </span>
+            )}
+          </span>
+          {openGatesCount > 0 && (
+            <span
+              aria-label={`${openGatesCount} waiting for approval`}
+              className="shrink-0 rounded-md border border-signal bg-signal-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-signal-text tabular-nums"
+            >
+              {openGatesCount}
+            </span>
+          )}
+        </Link>
+      </div>
+    );
+  };
 
   return (
     <>
@@ -282,6 +368,7 @@ export function RequestSidebar({
           <PanelLeftClose />
         </Button>
       </div>
+      {topSlot}
       <nav aria-label="Runs" className="flex min-h-0 flex-1 flex-col">
         <div className="px-2 pt-2 pb-3 font-mono">
           <Link href={HOME_ROUTE} className={LINK_CLASS}>
@@ -295,73 +382,37 @@ export function RequestSidebar({
         </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 pb-4">
           {showWorkspaces && (
-            <Group
-              title="Workspaces"
-              count={visibleWorkspaces.length > 0 ? visibleWorkspaces.length : undefined}
-              signal={visibleWorkspaces.some((item) => item.openGatesCount > 0)}
-            >
-              {visibleWorkspaces.map(({ workspace, activeRunsCount, activeTasksCount, openGatesCount }) => {
-                const isCurrent = currentWorkspaceId === workspace.id;
-                const active = activeRunsCount + activeTasksCount;
-                const subtitle =
-                  workspace.status === "paused"
-                    ? "Paused"
-                    : active > 0
-                      ? `${active} running`
-                      : "";
-                return (
-                  <div key={workspace.id}>
-                    <Link
-                      href={managerRoute(workspace.id)}
-                      title={workspace.name}
-                      aria-current={isCurrent ? "page" : undefined}
-                      className={cn(
-                        LINK_CLASS,
-                        subtitle && "h-auto items-start py-1.5",
-                        isCurrent && "border-signal bg-secondary text-foreground hover:bg-secondary",
-                      )}
-                    >
-                      <FolderKanban
-                        className={cn(
-                          "size-3.5 shrink-0",
-                          subtitle && "mt-0.5",
-                          openGatesCount > 0 ? "text-signal-text" : "text-muted-foreground",
-                        )}
-                        aria-hidden
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-sans text-[13px]">{workspace.name}</span>
-                        {subtitle && (
-                          <span className="block truncate font-mono text-[11px] text-muted-foreground">
-                            {subtitle}
-                          </span>
-                        )}
-                      </span>
-                      {openGatesCount > 0 && (
-                        <span
-                          aria-label={`${openGatesCount} waiting for approval`}
-                          className="shrink-0 rounded-md border border-signal bg-signal-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-signal-text tabular-nums"
-                        >
-                          {openGatesCount}
-                        </span>
-                      )}
-                    </Link>
-                  </div>
-                );
-              })}
-              {canCreateWorkspace && onNewWorkspace && (
-                <div>
-                  <button
-                    type="button"
-                    onClick={onNewWorkspace}
-                    className={cn(LINK_CLASS, "w-full font-mono text-left")}
-                  >
-                    <Plus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                    New workspace
-                  </button>
-                </div>
+            <>
+              {personalWorkspaces.length > 0 && (
+                <Group
+                  title="Personal space"
+                  signal={personalWorkspaces.some((item) => item.openGatesCount > 0)}
+                >
+                  {personalWorkspaces.map(renderWorkspaceLink)}
+                </Group>
               )}
-            </Group>
+              {(sharedWorkspaces.length > 0 || (canCreateWorkspace && onNewWorkspace)) && (
+                <Group
+                  title="Shared workspaces"
+                  count={sharedWorkspaces.length > 0 ? sharedWorkspaces.length : undefined}
+                  signal={sharedWorkspaces.some((item) => item.openGatesCount > 0)}
+                >
+                  {sharedWorkspaces.map(renderWorkspaceLink)}
+                  {canCreateWorkspace && onNewWorkspace && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={onNewWorkspace}
+                        className={cn(LINK_CLASS, "w-full font-mono text-left")}
+                      >
+                        <Plus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                        New workspace
+                      </button>
+                    </div>
+                  )}
+                </Group>
+              )}
+            </>
           )}
           {settledNotice && (
             <div

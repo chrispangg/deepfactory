@@ -13,6 +13,10 @@ const PAGES = [
   { path: "/", ready: (page: Page) => page.getByRole("button", { name: "Start run" }) },
   { path: "/settings", ready: (page: Page) => page.getByRole("heading", { name: "Account" }) },
   {
+    path: "/settings/workspaces",
+    ready: (page: Page) => page.getByRole("heading", { name: /Workspaces & access/ }),
+  },
+  {
     path: "/settings/admin/users",
     ready: (page: Page) => page.getByRole("heading", { name: "Users", exact: true }),
   },

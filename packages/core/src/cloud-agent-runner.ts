@@ -1190,6 +1190,7 @@ export class CloudAgentRunEngine {
         workspaceId: run.workspaceId,
         kind: "child_run_finished",
         dedupeKey,
+        ...(run.ownerUserId ? { userId: run.ownerUserId } : {}),
         payload: {
           runId: run.id,
           workerName: run.workerName,

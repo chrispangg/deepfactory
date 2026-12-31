@@ -10,7 +10,7 @@ Run the exact same GitOps factory definition (`factory.yaml`, `workers/`, `runne
 ## Core Capabilities
 
 - **Cloud Agent Runs** — Launch sandboxed coding agents (`claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, or custom CLIs) with live SSE transcripts, changes grouped by file, multi-turn follow-ups, cooperative cancellation, structured `AskUserQuestion` cards with a `(Recommended)` option for every question, and opt-in pull request delivery across GitHub, GitLab, and Azure DevOps.
-- **Factory Manager** — Run an always-available, non-blocking [Factory Manager](/docs/cloud-runs/factory-manager) at `/manager` for incoming work and factory health; it dispatches independent background workers and Blueprints, aggregates human approval gates in a docked bar, and inspects workers inline.
+- **Factory Manager** — Run an always-available, non-blocking [Factory Manager](/docs/cloud-runs/factory-manager) at `/manager` for incoming work and factory health; it dispatches independent background workers and Blueprints, aggregates human approval gates in a docked bar, and inspects workers inline. Each user gets a **private** Factory Manager conversation and context per workspace, while Tasks, Library/Files, repositories and runs are shared with workspace members by role.
 - **Blueprints & Human Gates** — Execute durable database-backed multi-stage DAGs with nested scopes, [stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time), a Factory Foreman agent coordinating transitions and ad-hoc questions, per-worker sessions shown in the task's **Sessions** strip, and stateless human approval gates.
 - **Factories in Repos** — Keep a factory in a repo's `factory/` folder, and runs on that repo [use it within the server's limits](/docs/foundry-config/repo-factories).
 - **Automations & Interactive Triggers** — Dispatch runs from GitHub webhooks, `/deepfactory` PR comments, Slack slash commands and mentions, Microsoft Teams outgoing webhooks, custom signed webhooks, or 5-field UTC cron schedules.
@@ -27,9 +27,10 @@ The bundled Web Control Plane serves on port `4310` alongside the REST API, SSE 
 | `/onboarding` | First-run setup wizard: add a provider key, test it, and choose the default agent and model. Skippable; shown only to an admin when sign-in is on |
 | `/manager?id=<id>` | Coordinate incoming work and factory health in a persistent Factory Manager workspace with async workers, Blueprints, docked multi-gate approvals, and an inline worker inspector |
 | `/chat?id=<id>` | Follow one run or Blueprint as a chat or as terminal output, review its changes, reply, approve, move it to a workspace, or stop it |
-| `/settings` | Account profile, active sessions, password change, personal API keys, and server details |
-| `/invite/<token>` | One-time invitation acceptance: sign up with the invited email (email/password or OAuth) |
-| `/settings/admin/users` | Manage users, roles, disable/remove accounts, and create or revoke one-time invitation links |
+| `/settings` | Account profile, organizations/teams/workspaces summary, active sessions, password change, personal API keys, and server details |
+| `/settings/workspaces` | Workspaces & access: create/manage organizations, teams and shared workspaces, members/roles, copyable invite links, pending/expired invitations, leave/delete actions, and placeholders for upcoming org default-factory settings |
+| `/invite/<token>` | One-time invitation acceptance: signed-out visitors sign up with the invited email (email/password or OAuth); signed-in users accept the scoped invitation and land in Workspaces & access |
+| `/settings/admin/users` | Manage instance users, roles, disable/remove accounts, create or revoke one-time invitation links, and see each invitation's scope (links to Workspaces & access) |
 | `/settings/admin/factory` | Inspect server health, runtime providers, the server's Blueprint graph, and read-only Factory files |
 | `/settings/admin/providers` | Add, test and replace provider API keys, pick the default agent and model for new runs, and see which agents each key unlocks (admin-only when sign-in is on) |
 | `/settings/admin/secrets` | Manage write-only per-repository secrets (admin-only when sign-in is on) |

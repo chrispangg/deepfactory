@@ -180,6 +180,26 @@ describe("Phase 2 tenancy store parity (SQLite + PostgreSQL)", () => {
       workspaceId: workspace.id,
     });
 
+    // Private per-(user, workspace) Factory Manager context and legacy private data migration.
+    const legacyMsg = await store.appendWorkspaceMessage({
+      workspaceId: workspace.id,
+      role: "user",
+      content: "legacy unscoped",
+      createdAt: now,
+    });
+    expect(legacyMsg.userId).toBeUndefined();
+    expect(await store.listWorkspaceMessages(workspace.id, { userId: "usr_tenancy_1" })).toHaveLength(0);
+    await store.assignWorkspacePrivateDataToUser?.(workspace.id, "usr_tenancy_1");
+    expect((await store.listWorkspaceMessages(workspace.id, { userId: "usr_tenancy_1" }))[0]?.id).toBe(legacyMsg.id);
+    expect(await store.listWorkspaceMessages(workspace.id, { userId: "usr_tenancy_2" })).toHaveLength(0);
+    const savedContext = await store.saveWorkspaceUserContext?.(workspace.id, "usr_tenancy_1", {
+      preferences: { privateInstructions: "only mine" },
+      sessionSummary: "private summary",
+    });
+    expect(savedContext?.preferences.privateInstructions).toBe("only mine");
+    expect((await store.getWorkspaceUserContext?.(workspace.id, "usr_tenancy_1"))?.sessionSummary).toBe("private summary");
+    expect(await store.getWorkspaceUserContext?.(workspace.id, "usr_tenancy_2")).toBeNull();
+
     expect(await tenancy.deleteOrganization(org.id)).toBe(true);
     expect(await tenancy.getOrganization(org.id)).toBeNull();
   });
@@ -194,6 +214,10 @@ describe("Phase 2 tenancy store parity (SQLite + PostgreSQL)", () => {
       team_members: ["id", "team_id", "user_id", "role", "membership_key", "created_at"],
       organization_invitations: ["id", "organization_id", "email", "role", "team_id", "status", "expires_at", "created_at", "inviter_id"],
       workspace_members: ["id", "workspace_id", "user_id", "role", "created_at", "updated_at"],
+      workspace_messages: ["id", "workspace_id", "seq", "role", "content", "user_id", "created_at"],
+      coordinator_events: ["id", "workspace_id", "kind", "dedupe_key", "user_id", "payload_json", "status"],
+      workspace_user_context: ["workspace_id", "user_id", "preferences_json", "session_summary", "created_at", "updated_at"],
+      user_questions: ["id", "run_id", "task_id", "workspace_id", "user_id", "questions_json", "status"],
       workspaces: ["id", "organization_id", "team_id", "owner_user_id", "kind"],
       runs: ["id", "owner_user_id", "workspace_id"],
       tasks: ["id", "owner_user_id", "workspace_id"],

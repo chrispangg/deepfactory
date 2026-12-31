@@ -205,17 +205,17 @@ export function createTenancyService(options: { stateStore: StateStore }): Tenan
     const allWorkspaces = await stateStore.listWorkspaces({ limit: 200 });
     for (const workspace of allWorkspaces) {
       if (workspace.kind === "personal") {
+        const personalOwner = workspace.ownerUserId ?? admin.id;
         if (!workspace.ownerUserId) {
           await stateStore.updateWorkspace(workspace.id, {
-            ownerUserId: admin.id,
+            ownerUserId: personalOwner,
             kind: "personal",
             organizationId: null,
             teamId: null,
           });
-          await ensureOwnerMembership(workspace.id, admin.id);
-        } else {
-          await ensureOwnerMembership(workspace.id, workspace.ownerUserId);
         }
+        await ensureOwnerMembership(workspace.id, personalOwner);
+        await stateStore.assignWorkspacePrivateDataToUser?.(workspace.id, personalOwner);
         continue;
       }
       const ownerUserId = workspace.ownerUserId ?? admin.id;
@@ -236,6 +236,7 @@ export function createTenancyService(options: { stateStore: StateStore }): Tenan
       if (members.length === 0 || !members.some((member) => member.userId === ownerUserId && member.role === "owner")) {
         await ensureOwnerMembership(workspace.id, ownerUserId);
       }
+      await stateStore.assignWorkspacePrivateDataToUser?.(workspace.id, ownerUserId);
     }
 
     // 3. Default shared workspace for legacy standalone content.
@@ -267,7 +268,9 @@ export function createTenancyService(options: { stateStore: StateStore }): Tenan
         await tenancy.addWorkspaceMember(defaultWorkspace.id, admin.id, "owner");
       }
     }
-    await ensureOwnerMembership(defaultWorkspace.id, defaultWorkspace.ownerUserId ?? admin.id);
+    const defaultOwner = defaultWorkspace.ownerUserId ?? admin.id;
+    await ensureOwnerMembership(defaultWorkspace.id, defaultOwner);
+    await stateStore.assignWorkspacePrivateDataToUser?.(defaultWorkspace.id, defaultOwner);
 
     // 4. Private personal spaces for every user.
     for (const user of users) {

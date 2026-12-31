@@ -2,6 +2,7 @@
 
 import {
   AlertCircle,
+  Building2,
   Check,
   Copy,
   Loader2,
@@ -12,6 +13,7 @@ import {
   UserMinus,
   UserPlus,
 } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,6 +30,7 @@ import {
   type AdminInvitationRecord,
   type AdminUserRecord,
 } from "@/lib/api-client";
+import { ACCESS_ROUTE } from "@/lib/control-plane-routes";
 
 interface UsersViewProps {
   isSampleMode: boolean;
@@ -228,21 +231,29 @@ export function UsersView({ isSampleMode, isAdmin, currentUserId, onNotice }: Us
               they still cannot bypass content permissions a user hasn&apos;t shared.
             </p>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void refresh()}
-            disabled={loading}
-            className="text-xs"
-          >
-            {loading ? (
-              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-            )}
-            Refresh
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button asChild variant="outline" size="sm" className="text-xs">
+              <Link href={ACCESS_ROUTE}>
+                <Building2 className="mr-1.5 h-3.5 w-3.5" />
+                Organizations, teams &amp; workspaces
+              </Link>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void refresh()}
+              disabled={loading}
+              className="text-xs"
+            >
+              {loading ? (
+                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+              )}
+              Refresh
+            </Button>
+          </div>
         </section>
 
         {error && (
@@ -460,6 +471,7 @@ export function UsersView({ isSampleMode, isAdmin, currentUserId, onNotice }: Us
               <thead className="border-b border-border bg-muted/30 font-mono text-[11px] text-muted-foreground">
                 <tr>
                   <th className="px-3 py-2 font-medium">Email</th>
+                  <th className="px-3 py-2 font-medium">Scope</th>
                   <th className="px-3 py-2 font-medium">Role</th>
                   <th className="px-3 py-2 font-medium">Status</th>
                   <th className="px-3 py-2 font-medium">Expires</th>
@@ -471,6 +483,18 @@ export function UsersView({ isSampleMode, isAdmin, currentUserId, onNotice }: Us
                   <tr key={invite.id}>
                     <td className="px-3 py-2.5 font-mono text-[11px] text-foreground">
                       {invite.email}
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-[10px] text-muted-foreground">
+                      <span className="capitalize">{invite.scope ?? "instance"}</span>
+                      {invite.scope === "workspace" && invite.workspaceId && (
+                        <span className="block truncate">{invite.workspaceId}</span>
+                      )}
+                      {invite.scope === "organization" && invite.organizationId && (
+                        <span className="block truncate">{invite.organizationId}</span>
+                      )}
+                      {invite.scope === "team" && invite.teamId && (
+                        <span className="block truncate">{invite.teamId}</span>
+                      )}
                     </td>
                     <td className="px-3 py-2.5 font-mono text-[11px] capitalize text-muted-foreground">
                       {invite.role}
@@ -515,7 +539,7 @@ export function UsersView({ isSampleMode, isAdmin, currentUserId, onNotice }: Us
                 ))}
                 {invitations.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="px-3 py-5 text-muted-foreground">
+                    <td colSpan={6} className="px-3 py-5 text-muted-foreground">
                       {loading ? "Loading invitations…" : "No invitations yet."}
                     </td>
                   </tr>

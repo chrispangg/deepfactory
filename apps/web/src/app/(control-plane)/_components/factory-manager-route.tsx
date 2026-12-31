@@ -26,9 +26,10 @@ import { useChatActions } from "@/features/chat/hooks/use-chat-actions";
 import { FactoryManagerView, type WorkerInspectorTab } from "@/features/factory-manager/components/factory-manager-view";
 import { useFactoryManagerWorkspace } from "@/features/factory-manager/hooks/use-factory-manager-workspace";
 import { RequestSidebar } from "@/features/requests/components/request-sidebar";
+import { AppWorkspaceSwitcher } from "./workspace-switcher";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { browserStorage } from "@/lib/browser-storage";
-import { managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
+import { ACCESS_ROUTE, managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
 import { stageLabel } from "@/lib/stages";
@@ -345,6 +346,8 @@ function FactoryManagerWorkspaceLoader({
     runsLoadedAt,
     loadSnapshot,
     refreshWorkspaces,
+    organizations,
+    teams,
     setBanner,
   } = useControlPlane();
 
@@ -377,6 +380,7 @@ function FactoryManagerWorkspaceLoader({
     deleteDocument,
     rollbackDocument,
     promoteFactoryPr,
+    updateManagerContext,
   } = useFactoryManagerWorkspace(workspaceId, isSampleMode, onWorkspaceMutated);
 
   const { answering, answerGate } = useAnswerGate({
@@ -459,6 +463,14 @@ function FactoryManagerWorkspaceLoader({
     );
   }
 
+  const workspaceRole = detail.role ?? (authState?.role === "viewer" ? "viewer" : "owner");
+  const canWriteWorkspace = workspaceRole === "owner" || workspaceRole === "editor";
+  const organizationName = organizations.find(
+    (org) => org.id === detail.workspace.organizationId,
+  )?.name;
+  const teamName = teams.find((team) => team.id === detail.workspace.teamId)?.name;
+  const accessHref = `${ACCESS_ROUTE}?${new URLSearchParams({ workspace: detail.workspace.id }).toString()}`;
+
   return (
     <FactoryManagerView
       detail={detail}
@@ -468,13 +480,24 @@ function FactoryManagerWorkspaceLoader({
       documentsRevision={documentsRevision}
       factory={factoryData?.factory}
       isSampleMode={isSampleMode}
-      canWrite={authState?.role !== "viewer"}
+      canWrite={canWriteWorkspace}
+      workspaceRole={workspaceRole}
+      organizationName={organizationName}
+      teamName={teamName}
+      accessHref={accessHref}
+      onUpdateManagerContext={async (preferences) => {
+        if (isSampleMode) {
+          return updateManagerContext(preferences);
+        }
+        return updateManagerContext(preferences);
+      }}
       streamConnected={streamConnected}
       pendingMessages={pendingMessages}
       isCoordinatorWorking={isCoordinatorWorking}
       answering={answering}
       answeringQuestions={answeringQuestions}
       headerStart={headerStart}
+      mobileHeaderStart={<AppWorkspaceSwitcher variant="topbar" />}
       error={actionError}
       isStale={loadError !== null}
       onDismissError={() => setActionError(null)}
@@ -602,6 +625,10 @@ export function FactoryManagerPageClient() {
     taskBlueprints,
     gates,
     workspaces,
+    organizations,
+    teams,
+    activeWorkspaceId,
+    setActiveWorkspace,
     coordinatorEnabled,
     loading,
     handleCreateWorkspace,
@@ -631,6 +658,11 @@ export function FactoryManagerPageClient() {
     [workspaces],
   );
 
+  useEffect(() => {
+    if (!id || !coordinatorEnabled) return;
+    setActiveWorkspace(id);
+  }, [coordinatorEnabled, id, setActiveWorkspace]);
+
   // Visiting `/manager` with no `?id=` opens the most recent active workspace when one exists,
   // unless the user is currently creating a new workspace in the dialog.
   useEffect(() => {
@@ -639,10 +671,14 @@ export function FactoryManagerPageClient() {
       return;
     }
     if (loading || !coordinatorEnabled || newWorkspaceOpen || createdNavigationRef.current) return;
-    if (activeWorkspaces.length > 0) {
-      router.replace(managerRoute(activeWorkspaces[0]!.workspace.id));
+    const preferred =
+      activeWorkspaces.find((item) => item.workspace.id === activeWorkspaceId) ??
+      activeWorkspaces.find((item) => item.workspace.kind === "personal") ??
+      activeWorkspaces[0];
+    if (preferred) {
+      router.replace(managerRoute(preferred.workspace.id));
     }
-  }, [id, loading, coordinatorEnabled, newWorkspaceOpen, activeWorkspaces, router]);
+  }, [id, loading, coordinatorEnabled, newWorkspaceOpen, activeWorkspaces, activeWorkspaceId, router]);
 
   const toggleSidebar = (isOpen: boolean) => {
     setIsSidebarOpen(isOpen);
@@ -678,6 +714,7 @@ export function FactoryManagerPageClient() {
           isSampleMode={isSampleMode}
           user={authState?.authenticated ? authState.user : null}
           onCollapse={() => toggleSidebar(false)}
+          topSlot={<AppWorkspaceSwitcher variant="sidebar" />}
         />
       )}
 
@@ -730,6 +767,13 @@ export function FactoryManagerPageClient() {
         open={newWorkspaceOpen}
         onOpenChange={setNewWorkspaceOpen}
         factory={factoryData?.factory}
+        organizations={organizations}
+        teams={teams}
+        defaultOrganizationId={
+          activeWorkspaceId
+            ? workspaces.find((item) => item.workspace.id === activeWorkspaceId)?.workspace.organizationId
+            : undefined
+        }
         onCreate={async (payload) => {
           createdNavigationRef.current = true;
           const created = await handleCreateWorkspace(payload);
@@ -737,6 +781,7 @@ export function FactoryManagerPageClient() {
             createdNavigationRef.current = false;
             return false;
           }
+          setActiveWorkspace(created.id);
           router.push(managerRoute(created.id));
           return true;
         }}

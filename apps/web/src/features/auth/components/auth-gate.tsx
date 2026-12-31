@@ -33,7 +33,7 @@ interface AuthGateProps {
 type InviteState =
   | { status: "idle" }
   | { status: "checking" }
-  | { status: "valid"; email?: string; role?: "admin" | "member" }
+  | { status: "valid"; email?: string; role?: string; scope?: string }
   | { status: "invalid"; reason: string };
 
 function inviteTokenFromLocation(): string | null {

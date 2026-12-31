@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronRight, FolderGit2, Plus, X } from "lucide-react";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -16,7 +16,9 @@ import { Textarea } from "@/components/ui/textarea";
 import type {
   CreateWorkspaceRequest,
   FactoryInfo,
+  OrganizationRecord,
   RunRepoSpec,
+  TeamRecord,
   WorkspaceFactoryChoice,
 } from "@/types/api";
 
@@ -79,16 +81,26 @@ export function NewWorkspaceDialog({
   open,
   onOpenChange,
   factory,
+  organizations = [],
+  teams = [],
+  defaultOrganizationId,
   onCreate,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   factory: FactoryInfo | undefined;
+  organizations?: OrganizationRecord[];
+  teams?: TeamRecord[];
+  defaultOrganizationId?: string;
   onCreate: (payload: CreateWorkspaceRequest) => Promise<boolean>;
 }) {
   const [name, setName] = useState("");
   const [goalAndInstructions, setGoalAndInstructions] = useState("");
   const [factoryChoice, setFactoryChoice] = useState<WorkspaceFactoryChoice>("auto");
+  const [organizationId, setOrganizationId] = useState<string>(
+    defaultOrganizationId ?? organizations[0]?.id ?? "",
+  );
+  const [teamId, setTeamId] = useState<string>("");
   const [repos, setRepos] = useState<RunRepoSpec[]>([]);
   const [pickerValue, setPickerValue] = useState<string>(PICKER_NONE);
   const [showCustomInput, setShowCustomInput] = useState(false);
@@ -102,6 +114,21 @@ export function NewWorkspaceDialog({
   const customRepoId = useId();
   const goalInstructionsId = useId();
   const factoryChoiceId = useId();
+  const organizationIdField = useId();
+  const teamIdField = useId();
+
+  const orgTeams = teams.filter((team) => team.organizationId === organizationId);
+
+  useEffect(() => {
+    if (!open) return;
+    if (organizationId && organizations.some((org) => org.id === organizationId)) return;
+    const nextOrg = defaultOrganizationId ?? organizations[0]?.id ?? "";
+    setOrganizationId(nextOrg);
+  }, [defaultOrganizationId, open, organizationId, organizations]);
+
+  useEffect(() => {
+    if (teamId && !orgTeams.some((team) => team.id === teamId)) setTeamId("");
+  }, [orgTeams, teamId]);
 
   const knownRepos = factory?.repositories ?? [];
   const attachedKeys = new Set(repos.map(repoKey));
@@ -113,6 +140,8 @@ export function NewWorkspaceDialog({
     setName("");
     setGoalAndInstructions("");
     setFactoryChoice("auto");
+    setOrganizationId(defaultOrganizationId ?? organizations[0]?.id ?? "");
+    setTeamId("");
     setRepos([]);
     setPickerValue(PICKER_NONE);
     setShowCustomInput(false);
@@ -191,6 +220,8 @@ export function NewWorkspaceDialog({
         ...(instructions ? { instructions } : {}),
         repos: nextRepos,
         factoryChoice,
+        ...(organizationId ? { organizationId } : {}),
+        ...(teamId ? { teamId } : {}),
       });
       if (ok) {
         reset();
@@ -384,6 +415,51 @@ export function NewWorkspaceDialog({
               className="font-sans text-xs"
             />
           </div>
+
+          {organizations.length > 0 && (
+            <div className="grid gap-2 rounded-md border border-border bg-muted/20 p-2.5 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label htmlFor={organizationIdField} className={FIELD_LABEL_CLASS}>
+                  Organization
+                </label>
+                <select
+                  id={organizationIdField}
+                  value={organizationId}
+                  onChange={(e) => {
+                    setOrganizationId(e.target.value);
+                    setTeamId("");
+                  }}
+                  disabled={submitting}
+                  className={SELECT_CLASS}
+                >
+                  {organizations.map((org) => (
+                    <option key={org.id} value={org.id}>
+                      {org.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor={teamIdField} className={FIELD_LABEL_CLASS}>
+                  Team (optional)
+                </label>
+                <select
+                  id={teamIdField}
+                  value={teamId}
+                  onChange={(e) => setTeamId(e.target.value)}
+                  disabled={submitting || orgTeams.length === 0}
+                  className={SELECT_CLASS}
+                >
+                  <option value="">Organization-wide</option>
+                  {orgTeams.map((team) => (
+                    <option key={team.id} value={team.id}>
+                      {team.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
 
           <details className="group/adv rounded-md border border-border bg-muted/30">
             <summary className="flex cursor-pointer list-none items-center gap-1.5 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal [&::-webkit-details-marker]:hidden">

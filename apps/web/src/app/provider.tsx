@@ -12,6 +12,10 @@ import {
   useState,
 } from "react";
 import { ApiError, api, isApiUnavailableError, type AuthMeResponse } from "@/lib/api-client";
+import {
+  getActiveWorkspaceContext,
+  setActiveWorkspaceContext,
+} from "@/lib/active-context";
 import { chatRoute } from "@/lib/control-plane-routes";
 import { RUN_LIST_LIMIT } from "@/lib/requests";
 import {
@@ -21,7 +25,9 @@ import {
   SAMPLE_MODE_WRITE_NOTICE,
   SAMPLE_ONBOARDING,
   SAMPLE_OPEN_GATES,
+  SAMPLE_ORGANIZATIONS,
   SAMPLE_TASKS,
+  SAMPLE_TEAMS,
   SAMPLE_WORKSPACES,
 } from "@/lib/sample-data";
 import { useLeaseCheck } from "@/lib/use-lease-check";
@@ -32,10 +38,12 @@ import type {
   FactoryResponse,
   HealthResponse,
   OnboardingStatus,
+  OrganizationRecord,
   ProviderDefaults,
   RunRecord,
   RunRepoSpec,
   TaskListItem,
+  TeamRecord,
   WorkspaceRecord,
   WorkspaceSummaryItem,
 } from "@/types/api";
@@ -98,6 +106,12 @@ interface ControlPlaneContextValue {
   gates: EnrichedGate[];
   /** Factory Manager workspaces (empty when coordinator is disabled). */
   workspaces: WorkspaceSummaryItem[];
+  /** Organizations and teams the signed-in user can see, for the workspace switcher and access page. */
+  organizations: OrganizationRecord[];
+  teams: TeamRecord[];
+  /** Persisted active workspace (defaults to the user's Personal space when present). */
+  activeWorkspaceId: string | null;
+  setActiveWorkspace: (workspaceId: string | null) => void;
   coordinatorEnabled: boolean;
   /** Changes after every snapshot load; Admin pages refetch their own data when it does. */
   snapshotRevision: number;
@@ -112,6 +126,7 @@ interface ControlPlaneContextValue {
   loadSnapshot: () => Promise<void>;
   refreshCloudRuns: () => Promise<void>;
   refreshWorkspaces: () => Promise<void>;
+  refreshAccessData: () => Promise<void>;
   handleCreateCloudRun: (payload: CreateCloudRunPayload) => Promise<void>;
   handleStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
   handleCreateWorkspace: (payload: CreateWorkspaceRequest) => Promise<WorkspaceRecord | null>;
@@ -137,6 +152,11 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const [runsLoadedAt, setRunsLoadedAt] = useState<number>();
   const [gates, setGates] = useState<EnrichedGate[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummaryItem[]>([]);
+  const [organizations, setOrganizations] = useState<OrganizationRecord[]>([]);
+  const [teams, setTeams] = useState<TeamRecord[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(
+    () => getActiveWorkspaceContext().workspaceId ?? null,
+  );
   const [coordinatorEnabled, setCoordinatorEnabled] = useState(true);
   const [snapshotRevision, setSnapshotRevision] = useState(0);
   const [runningBenchmarkSlug, setRunningBenchmarkSlug] = useState<string | null>(null);
@@ -165,6 +185,23 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     setGates(SAMPLE_OPEN_GATES);
     setCloudRuns(SAMPLE_CLOUD_RUNS);
     setWorkspaces(SAMPLE_WORKSPACES);
+    setOrganizations(SAMPLE_ORGANIZATIONS);
+    setTeams(SAMPLE_TEAMS);
+    const stored = getActiveWorkspaceContext().workspaceId;
+    const sampleActive =
+      SAMPLE_WORKSPACES.find((item) => item.workspace.id === stored) ??
+      SAMPLE_WORKSPACES.find((item) => item.workspace.kind === "personal") ??
+      SAMPLE_WORKSPACES[0];
+    if (sampleActive) {
+      setActiveWorkspaceContext({
+        workspaceId: sampleActive.workspace.id,
+        ...(sampleActive.workspace.organizationId
+          ? { organizationId: sampleActive.workspace.organizationId }
+          : {}),
+        ...(sampleActive.workspace.teamId ? { teamId: sampleActive.workspace.teamId } : {}),
+      });
+      setActiveWorkspaceId(sampleActive.workspace.id);
+    }
     setCoordinatorEnabled(true);
     setRunsLoadedAt(undefined);
     setSnapshotRevision((n) => n + 1);
@@ -199,9 +236,27 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
   const refreshWorkspaces = useCallback(async () => {
     if (isSampleModeRef.current) return;
     try {
-      const { workspaces: items } = await api.listWorkspaces({ limit: 50 });
+      const { workspaces: items } = await api.listWorkspaces({ limit: 100 });
       setWorkspaces(items);
       setCoordinatorEnabled(true);
+      const stored = getActiveWorkspaceContext().workspaceId;
+      const visible = items.filter((item) => item.workspace.status !== "archived");
+      const chosen =
+        visible.find((item) => item.workspace.id === stored) ??
+        visible.find((item) => item.workspace.kind === "personal") ??
+        visible[0];
+      if (chosen) {
+        setActiveWorkspaceContext({
+          workspaceId: chosen.workspace.id,
+          ...(chosen.workspace.organizationId
+            ? { organizationId: chosen.workspace.organizationId }
+            : {}),
+          ...(chosen.workspace.teamId ? { teamId: chosen.workspace.teamId } : {}),
+        });
+        setActiveWorkspaceId(chosen.workspace.id);
+      } else {
+        setActiveWorkspaceId(null);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setCoordinatorEnabled(false);
@@ -210,6 +265,38 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const refreshAccessData = useCallback(async () => {
+    if (isSampleModeRef.current) {
+      setOrganizations(SAMPLE_ORGANIZATIONS);
+      setTeams(SAMPLE_TEAMS);
+      return;
+    }
+    const [orgsRes, teamsRes] = await Promise.all([
+      api.listOrganizations().catch(() => null),
+      api.listTeams().catch(() => null),
+    ]);
+    if (orgsRes) setOrganizations(orgsRes.organizations);
+    if (teamsRes) setTeams(teamsRes.teams);
+    await refreshWorkspaces();
+  }, [refreshWorkspaces]);
+
+  const setActiveWorkspace = useCallback(
+    (workspaceId: string | null) => {
+      setActiveWorkspaceId(workspaceId);
+      if (!workspaceId) {
+        setActiveWorkspaceContext({});
+        return;
+      }
+      const match = workspaces.find((item) => item.workspace.id === workspaceId)?.workspace;
+      setActiveWorkspaceContext({
+        workspaceId,
+        ...(match?.organizationId ? { organizationId: match.organizationId } : {}),
+        ...(match?.teamId ? { teamId: match.teamId } : {}),
+      });
+    },
+    [workspaces],
+  );
+
   const loadSnapshot = useCallback(async () => {
     if (isSampleModeRef.current) {
       applySampleSnapshot();
@@ -217,19 +304,21 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     }
 
     try {
-      const [hRes, fRes, tRes, gRes, rRes, wRes] = await Promise.all([
+      const [hRes, fRes, tRes, gRes, rRes, wRes, orgRes, teamRes] = await Promise.all([
         api.getHealth().catch(() => null),
         api.getFactory(),
         api.listTasks(),
         api.listOpenGates(),
         api.listRuns({ limit: RUN_LIST_LIMIT }).catch(() => ({ runs: [] as RunRecord[] })),
         api
-          .listWorkspaces({ limit: 50 })
+          .listWorkspaces({ limit: 100 })
           .then((res) => ({ enabled: true as const, workspaces: res.workspaces }))
           .catch((err) => ({
             enabled: !(err instanceof ApiError && err.status === 404),
             workspaces: [] as WorkspaceSummaryItem[],
           })),
+        api.listOrganizations().catch(() => null),
+        api.listTeams().catch(() => null),
       ]);
       if (hRes && !("mode" in hRes)) setHealthData(hRes);
       setFactoryData(fRes);
@@ -238,6 +327,28 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       setGates(gRes.gates);
       setCloudRuns(rRes.runs);
       setWorkspaces(wRes.workspaces);
+      if (orgRes) setOrganizations(orgRes.organizations);
+      if (teamRes) setTeams(teamRes.teams);
+      const stored = getActiveWorkspaceContext().workspaceId;
+      const visibleWorkspaces = wRes.workspaces.filter(
+        (item) => item.workspace.status !== "archived",
+      );
+      const chosenWorkspace =
+        visibleWorkspaces.find((item) => item.workspace.id === stored) ??
+        visibleWorkspaces.find((item) => item.workspace.kind === "personal") ??
+        visibleWorkspaces[0];
+      if (chosenWorkspace) {
+        setActiveWorkspaceContext({
+          workspaceId: chosenWorkspace.workspace.id,
+          ...(chosenWorkspace.workspace.organizationId
+            ? { organizationId: chosenWorkspace.workspace.organizationId }
+            : {}),
+          ...(chosenWorkspace.workspace.teamId
+            ? { teamId: chosenWorkspace.workspace.teamId }
+            : {}),
+        });
+        setActiveWorkspaceId(chosenWorkspace.workspace.id);
+      }
       setCoordinatorEnabled(wRes.enabled);
       setRunsLoadedAt(Date.now());
       setSnapshotRevision((n) => n + 1);
@@ -448,9 +559,10 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       }
       const { workspace } = await api.createWorkspace(payload);
       await refreshWorkspaces();
+      await refreshAccessData();
       return workspace;
     },
-    [refreshWorkspaces],
+    [refreshAccessData, refreshWorkspaces],
   );
 
   const handleAttachToWorkspace = useCallback(
@@ -538,6 +650,10 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       runsLoadedAt,
       gates,
       workspaces,
+      organizations,
+      teams,
+      activeWorkspaceId,
+      setActiveWorkspace,
       coordinatorEnabled,
       snapshotRevision,
       runningBenchmarkSlug,
@@ -550,6 +666,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       loadSnapshot,
       refreshCloudRuns,
       refreshWorkspaces,
+      refreshAccessData,
       handleCreateCloudRun,
       handleStartBlueprint,
       handleCreateWorkspace,
@@ -579,6 +696,10 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       runsLoadedAt,
       gates,
       workspaces,
+      organizations,
+      teams,
+      activeWorkspaceId,
+      setActiveWorkspace,
       coordinatorEnabled,
       snapshotRevision,
       runningBenchmarkSlug,
@@ -590,6 +711,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       loadSnapshot,
       refreshCloudRuns,
       refreshWorkspaces,
+      refreshAccessData,
       handleCreateCloudRun,
       handleStartBlueprint,
       handleCreateWorkspace,

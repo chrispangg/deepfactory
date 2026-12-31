@@ -13,8 +13,19 @@ import type {
   FactoryResponse,
   GateRecord,
   HealthProbeResponse,
+  InvitationScope,
   MissingScoreRecord,
   OnboardingStatus,
+  OrganizationDetailResponse,
+  OrganizationMemberRecord,
+  OrganizationRecord,
+  TeamDetailResponse,
+  TeamMemberRecord,
+  TeamRecord,
+  WorkspaceMemberRecord,
+  WorkspaceRole,
+  WorkspaceUserContextRecord,
+  WorkspaceInviteCandidate,
   OnboardingUpdateRequest,
   ProjectDocumentContentResponse,
   ProjectDocumentRecord,
@@ -81,6 +92,10 @@ export interface AuthMeResponse {
   providers?: AuthProviders;
   /** Other machines can use the server without signing in, and nobody chose that. */
   signInNotSetUp?: boolean;
+  isAdmin?: boolean;
+  organizations?: OrganizationMemberRecord[];
+  teams?: TeamMemberRecord[];
+  workspaces?: WorkspaceMemberRecord[];
 }
 
 export interface AccountProfile {
@@ -128,7 +143,11 @@ export interface AdminUserRecord {
 export interface AdminInvitationRecord {
   id: string;
   email: string;
-  role: "admin" | "member";
+  role: string;
+  scope?: InvitationScope;
+  organizationId?: string;
+  teamId?: string;
+  workspaceId?: string;
   invitedBy?: string;
   expiresAt?: string;
   acceptedAt?: string;
@@ -297,9 +316,16 @@ export const api = {
       body: JSON.stringify({ provider, callbackURL, disableRedirect: true }),
     }),
   claimInvite: (token: string) =>
-    requestJson<{ valid: boolean; email?: string; role?: "admin" | "member"; reason?: string }>(
-      `/api/auth/invite?token=${encodeURIComponent(token)}`,
-    ),
+    requestJson<{
+      valid: boolean;
+      email?: string;
+      role?: string;
+      scope?: InvitationScope;
+      organizationId?: string;
+      teamId?: string;
+      workspaceId?: string;
+      reason?: string;
+    }>(`/api/auth/invite?token=${encodeURIComponent(token)}`),
   changePassword: (body: { currentPassword: string; newPassword: string; revokeOtherSessions?: boolean }) =>
     requestJson<{ user: unknown }>("/api/auth/change-password", {
       method: "POST",
@@ -342,11 +368,27 @@ export const api = {
     }),
   listInvitations: () =>
     requestJson<{ invitations: AdminInvitationRecord[] }>("/api/v1/invitations"),
-  createInvitation: (body: { email: string; role?: "admin" | "member"; expiresInHours?: number }) =>
+  createInvitation: (body: {
+    email: string;
+    role?: string;
+    scope?: InvitationScope;
+    organizationId?: string;
+    teamId?: string;
+    workspaceId?: string;
+    expiresInHours?: number;
+  }) =>
     requestJson<{ invitation: AdminInvitationRecord; token: string; inviteUrl: string }>(
       "/api/v1/invitations",
       { method: "POST", body: JSON.stringify(body) },
     ),
+  acceptInvitation: (token: string) =>
+    requestJson<{
+      ok: boolean;
+      invitation: { id: string; scope: InvitationScope; role: string };
+    }>("/api/v1/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
   regenerateInvitation: (id: string, expiresInHours?: number) =>
     requestJson<{ invitation: AdminInvitationRecord; token: string; inviteUrl: string }>(
       `/api/v1/invitations/${encodeURIComponent(id)}/regenerate`,
@@ -357,6 +399,110 @@ export const api = {
     ),
   revokeInvitation: (id: string) =>
     requestJson<{ ok: boolean }>(`/api/v1/invitations/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  // Organizations, teams, workspaces, members & private context
+  listOrganizations: () =>
+    requestJson<{ organizations: OrganizationRecord[] }>("/api/v1/organizations"),
+  createOrganization: (body: { name: string; slug?: string }) =>
+    requestJson<{ organization: OrganizationRecord }>("/api/v1/organizations", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getOrganization: (id: string) =>
+    requestJson<OrganizationDetailResponse>(`/api/v1/organizations/${encodeURIComponent(id)}`),
+  updateOrganization: (id: string, body: { name?: string; slug?: string }) =>
+    requestJson<{ organization: OrganizationRecord }>(
+      `/api/v1/organizations/${encodeURIComponent(id)}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+    ),
+  deleteOrganization: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/v1/organizations/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  addOrganizationMember: (orgId: string, body: { email?: string; userId?: string; role?: string }) =>
+    requestJson<{ member: OrganizationMemberRecord }>(
+      `/api/v1/organizations/${encodeURIComponent(orgId)}/members`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  updateOrganizationMember: (orgId: string, userId: string, role: string) =>
+    requestJson<{ member: OrganizationMemberRecord }>(
+      `/api/v1/organizations/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+    ),
+  removeOrganizationMember: (orgId: string, userId: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/v1/organizations/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+    ),
+  listTeams: () => requestJson<{ teams: TeamRecord[] }>("/api/v1/teams"),
+  createTeam: (orgId: string, name: string) =>
+    requestJson<{ team: TeamRecord }>(
+      `/api/v1/organizations/${encodeURIComponent(orgId)}/teams`,
+      { method: "POST", body: JSON.stringify({ name }) },
+    ),
+  getTeam: (id: string) => requestJson<TeamDetailResponse>(`/api/v1/teams/${encodeURIComponent(id)}`),
+  updateTeam: (id: string, body: { name: string }) =>
+    requestJson<{ team: TeamRecord }>(`/api/v1/teams/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteTeam: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/v1/teams/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  addTeamMember: (teamId: string, body: { email?: string; userId?: string; role?: string }) =>
+    requestJson<{ member: TeamMemberRecord }>(
+      `/api/v1/teams/${encodeURIComponent(teamId)}/members`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  updateTeamMember: (teamId: string, userId: string, role: string) =>
+    requestJson<{ member: TeamMemberRecord }>(
+      `/api/v1/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+    ),
+  removeTeamMember: (teamId: string, userId: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/v1/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+    ),
+  getWorkspaceMembers: (workspaceId: string) =>
+    requestJson<{ members: WorkspaceMemberRecord[] }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members`,
+    ),
+  addWorkspaceMember: (
+    workspaceId: string,
+    body: { email?: string; userId?: string; role?: WorkspaceRole },
+  ) =>
+    requestJson<{ member: WorkspaceMemberRecord }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  updateWorkspaceMember: (workspaceId: string, userId: string, role: WorkspaceRole) =>
+    requestJson<{ member: WorkspaceMemberRecord }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+    ),
+  removeWorkspaceMember: (workspaceId: string, userId: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+    ),
+  getWorkspaceInviteCandidates: (workspaceId: string) =>
+    requestJson<{ candidates: WorkspaceInviteCandidate[]; source: string }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/invite-candidates`,
+    ),
+  getWorkspaceContext: (workspaceId: string) =>
+    requestJson<{ context: WorkspaceUserContextRecord }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/context`,
+    ),
+  updateWorkspaceContext: (workspaceId: string, preferences: Record<string, unknown>) =>
+    requestJson<{ context: WorkspaceUserContextRecord }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/context`,
+      { method: "PATCH", body: JSON.stringify({ preferences }) },
+    ),
+  deleteWorkspace: (workspaceId: string) =>
+    requestJson<{ ok: boolean }>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}`, {
       method: "DELETE",
     }),
   getHealth: () => requestJson<HealthProbeResponse>("/api/health"),
@@ -603,10 +749,19 @@ export const api = {
     }),
 
   // Factory Manager Workspaces (/api/v1/workspaces)
-  listWorkspaces: (params?: { status?: string; limit?: number }) => {
+  listWorkspaces: (params?: {
+    status?: string;
+    limit?: number;
+    kind?: "personal" | "shared";
+    organizationId?: string;
+    teamId?: string;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.status) qs.set("status", params.status);
     if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.kind) qs.set("kind", params.kind);
+    if (params?.organizationId) qs.set("organizationId", params.organizationId);
+    if (params?.teamId) qs.set("teamId", params.teamId);
     const query = qs.toString();
     return requestJson<{ workspaces: WorkspaceSummaryItem[] }>(
       `/api/v1/workspaces${query ? `?${query}` : ""}`,

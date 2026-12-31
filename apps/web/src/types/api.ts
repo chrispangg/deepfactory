@@ -931,9 +931,19 @@ export type WorkspaceStatus = "active" | "paused" | "archived";
 export type WorkspaceFactoryChoice = "auto" | "repo" | "server";
 export type WorkspaceMessageRole = "user" | "assistant" | "system";
 
+export type WorkspaceKind = "personal" | "shared";
+export type WorkspaceRole = "owner" | "editor" | "viewer";
+export type OrganizationRole = "owner" | "admin" | "member";
+export type TeamRole = "admin" | "member";
+export type InvitationScope = "instance" | "organization" | "team" | "workspace";
+
 export interface WorkspaceRecord {
   id: string;
   name: string;
+  organizationId?: string;
+  teamId?: string;
+  ownerUserId?: string;
+  kind?: WorkspaceKind;
   goal?: string;
   instructions?: string;
   factoryChoice: WorkspaceFactoryChoice;
@@ -951,6 +961,109 @@ export interface WorkspaceRecord {
   sessionSummary?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorkspaceMemberRecord {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  role: WorkspaceRole;
+  name?: string;
+  email?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceInviteCandidate {
+  userId: string;
+  name: string;
+  email: string;
+  sourceRole?: string;
+}
+
+export interface WorkspaceUserContextRecord {
+  workspaceId: string;
+  userId: string;
+  preferences: Record<string, unknown>;
+  sessionSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationRecord {
+  id: string;
+  name: string;
+  slug: string;
+  logo?: string;
+  metadata?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationMemberRecord {
+  id: string;
+  organizationId: string;
+  userId: string;
+  role: OrganizationRole;
+  name?: string;
+  email?: string;
+  createdAt: string;
+}
+
+export interface TeamRecord {
+  id: string;
+  name: string;
+  organizationId: string;
+  memberCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamMemberRecord {
+  id: string;
+  teamId: string;
+  userId: string;
+  role: TeamRole;
+  organizationId?: string;
+  name?: string;
+  email?: string;
+  createdAt: string;
+}
+
+export interface OrganizationSettingsRecord {
+  organizationId: string;
+  settings: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationWorkspaceMetadata {
+  id: string;
+  name: string;
+  organizationId?: string;
+  teamId?: string;
+  ownerUserId?: string;
+  kind: WorkspaceKind;
+  status: WorkspaceStatus;
+  version: number;
+  memberCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationDetailResponse {
+  organization: OrganizationRecord;
+  members: OrganizationMemberRecord[];
+  teams: TeamRecord[];
+  workspaces?: OrganizationWorkspaceMetadata[];
+  settings: Record<string, unknown>;
+  role: OrganizationRole | null;
+}
+
+export interface TeamDetailResponse {
+  team: TeamRecord;
+  members: TeamMemberRecord[];
+  organizationId?: string;
 }
 
 export interface WorkspaceSummaryItem {
@@ -975,6 +1088,8 @@ export interface WorkspaceMessageRecord {
   seq: number;
   role: WorkspaceMessageRole;
   content: string;
+  /** User whose private Factory Manager conversation owns this message. */
+  userId?: string;
   toolCalls?: WorkspaceToolCallSummary[];
   triggerEventIds?: string[];
   usage?: {
@@ -988,6 +1103,9 @@ export interface WorkspaceMessageRecord {
 
 export interface WorkspaceDetailResponse {
   workspace: WorkspaceRecord;
+  role?: WorkspaceRole;
+  members?: WorkspaceMemberRecord[];
+  managerContext?: WorkspaceUserContextRecord;
   messages: WorkspaceMessageRecord[];
   runs: RunRecord[];
   tasks: TaskRecord[];
@@ -1003,6 +1121,8 @@ export interface CreateWorkspaceRequest {
   repos?: RunRepoSpec[];
   factoryChoice?: WorkspaceFactoryChoice;
   factoryName?: string;
+  organizationId?: string;
+  teamId?: string;
 }
 
 export interface UpdateWorkspaceRequest {

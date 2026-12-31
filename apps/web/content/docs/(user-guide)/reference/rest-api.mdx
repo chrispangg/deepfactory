@@ -58,13 +58,13 @@ Organizations/teams use Better Auth's organization plugin tables (`/api/auth/org
 | --- | --- | --- |
 | `GET` | `/api/v1/organizations` | Lists organizations the caller belongs to (instance admins see all metadata) |
 | `POST` | `/api/v1/organizations` | Creates an organization `{ name, slug?, logo?, metadata? }` (`201`); the creator becomes owner and gets a `General` team |
-| `GET` | `/api/v1/organizations/:id` | Returns `{ organization, members, teams, settings, role }` for org members or instance admins |
+| `GET` | `/api/v1/organizations/:id` | Returns `{ organization, members, teams, workspaces, settings, role }` for org members or instance admins. `workspaces` is membership-management metadata only (id, name, kind, status, team, owner, memberCount) and never includes shared content |
 | `PATCH` | `/api/v1/organizations/:id` | Org owner/admin or instance admin updates `{ name?, slug?, logo?, metadata? }` |
 | `DELETE` | `/api/v1/organizations/:id` | Org owner or instance admin deletes the organization |
 | `GET` | `/api/v1/organizations/:id/members` | Org members or instance admins list `{ members }` |
-| `POST` | `/api/v1/organizations/:id/members` | Adds `{ userId \| email, role: "owner" \| "admin" \| "member" }` (`201`) |
+| `POST` | `/api/v1/organizations/:id/members` | Adds `{ userId \| email, role: "owner" \| "admin" \| "member" }` (`201`); member responses include `name`/`email` |
 | `PATCH` | `/api/v1/organizations/:id/members/:userId` | Updates an org member's role; the last owner cannot be demoted |
-| `DELETE` | `/api/v1/organizations/:id/members/:userId` | Removes an org member; the last owner cannot be removed |
+| `DELETE` | `/api/v1/organizations/:id/members/:userId` | Removes an org member; the last owner cannot be removed. A member may remove themselves to leave the organization |
 | `GET` | `/api/v1/organizations/:id/teams` | Lists teams in the organization |
 | `POST` | `/api/v1/organizations/:id/teams` | Creates a team `{ name }` (`201`) |
 | `GET` | `/api/v1/teams` | Lists teams the caller belongs to or administers via their organization |
@@ -78,10 +78,10 @@ Organizations/teams use Better Auth's organization plugin tables (`/api/auth/org
 | `GET` | `/api/v1/workspaces/:id/members` | Lists explicit workspace members (personal spaces: owner only; instance admins may read shared membership metadata) |
 | `POST` | `/api/v1/workspaces/:id/members` | Workspace owner or instance admin adds `{ userId \| email, role: "owner" \| "editor" \| "viewer" }` (`201`) |
 | `PATCH` | `/api/v1/workspaces/:id/members/:userId` | Workspace owner or instance admin changes a member's role; the last owner cannot be demoted |
-| `DELETE` | `/api/v1/workspaces/:id/members/:userId` | Workspace owner or instance admin removes a member; the workspace owner cannot be removed |
+| `DELETE` | `/api/v1/workspaces/:id/members/:userId` | Workspace owner or instance admin removes a member; the workspace owner cannot be removed. A non-owner member may remove themselves to leave the workspace |
 | `GET` | `/api/v1/workspaces/:id/invite-candidates` | Returns team members (or org members when no team is set) who are not yet workspace members, as the default invite pool |
 
-Workspace creation accepts `{ organizationId?, teamId? }`; team-scoped workspaces require team membership or org admin. Workspace deletion (`DELETE /api/v1/workspaces/:id`) is owner-only and refuses personal spaces (`400`). Personal workspaces reject `factoryChoice` changes with `400`.
+Workspace creation accepts `{ organizationId?, teamId? }`; team-scoped workspaces require team membership or org admin. Workspace deletion (`DELETE /api/v1/workspaces/:id`) is owner-only and refuses personal spaces (`400`). Personal workspaces reject `factoryChoice` changes with `400`. Team and organization members can leave their own membership with `DELETE` on their own member id; last owners are refused. All member lists are enriched with `name` and `email` for the Control Plane UI.
 
 ### Checking What a Server Supports
 
@@ -116,7 +116,7 @@ When auth is on, `answeredBy` and `author` are always the user that the key or c
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/factory` | Returns live `CompiledFactory` IR and React Flow `blueprintGraph` (`nodes`, `edges`). `scopePath` lists the groups a node is in, outermost first, and a group's last stage links to whatever follows the group. [Stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) lead to a node of the `kind` `merge`, whose `merges` lists them |
-| `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `question_opened`, `question_answered`, `scores_updated`, `workspace_updated`, `workspace_message_updated`). Optional `?taskId=`, `?runId=`, and `?workspaceId=` filters |
+| `GET` | `/api/events/stream` | Global SSE stream (`connected`, `task_updated`, `run_updated`, `message_updated`, `event`, `gate_opened`, `gate_answered`, `question_opened`, `question_answered`, `scores_updated`, `workspace_updated`, `workspace_message_updated`). Optional `?taskId=`, `?runId=`, and `?workspaceId=` filters. `workspace_message_updated` frames are delivered only for the caller's own private manager conversation |
 | `GET` | `/api/tasks` | Lists Blueprint tasks (`?limit=50`, [`?repo=`](#listing-one-repos-work)), each with its `task`, [`stages`](#task-stages), [`agents`](#agents-and-models), `openGates`, `scores` and [`missingScores`](#missing-scores). `openGate` is the one that has been open longest. `blueprints` has the Blueprint of each task whose factory came from its repo, by `snapshotId` |
 | `POST` | `/api/tasks` | Starts a Blueprint task `{ prompt, startStage?, triggerSource?, repo?, factory?, budget? }`. Runs synchronously by default; pass `?sync=false` to run in background |
 | `GET` | `/api/tasks/:id` | Returns `{ task, stages, runs, gates, questions, events, scores, missingScores, usage, limit, reachedLimit?, blueprintGraph?, sessions?, foremanRunId? }` for one task. `questions` holds its agents' `AskUserQuestion` records. Each run carries its `sessionId`; `sessions` lists each worker conversation (the Factory Foreman's root session first) with stage names, model, tokens, cost and status. `blueprintGraph` comes from the task's pinned factory snapshot |
@@ -244,17 +244,21 @@ Scoring the run again replaces the entry, with a score or a newer reason.
 
 Enabled by default (`coordinator.enabled: true` in `runtime.yaml`, exposing `"manager"` (legacy alias `"foreman"`) in `/api/version` `features`; returns `404` when opted out). When sign-in is on, every workspace route requires explicit membership (or ownership for personal spaces): `viewer` is read-only (`403` on mutations), `editor` writes content, and `owner` manages members and deletes. Instance admins have no content bypass. `goal`, `instructions`, and message bodies are redacted through `SecretRedactor` before persistence or SSE broadcast.
 
+**Private manager context vs shared content:** a workspace's Task Board, Library documents, attached repositories, runs and Blueprint tasks are shared with every workspace member according to their role. The Factory Manager conversation (`workspace_messages`), wake events (`coordinator_events`), preferences, and rolling `session_summary` are private per `(workspace, user)` in `workspace_user_context`; background coordinator wakes belong to the workspace owner. Legacy unscoped messages/events/summaries are migrated to the workspace owner on tenancy bootstrap. All workspace detail, SSE backlog/live streams, and global event streams filter private manager messages by the authenticated user.
+
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/v1/workspaces` | Lists workspaces the caller can read (personal space + explicit memberships; `?status=active,paused,archived`, `?kind=personal\|shared`, `?organizationId=`, `?teamId=`, `?limit=50`, max `200`), each with `{ workspace, activeRunsCount, activeTasksCount, openGatesCount }` |
 | `POST` | `/api/v1/workspaces` | Creates a shared workspace (`201`). Body: `{ name, goal?, instructions?, repos?, factoryChoice?, factoryName?, organizationId?, teamId? }`. `repos` supports `0..N` `RunRepoSpec` entries (`[]` by default). The creator becomes workspace owner; `kind: "personal"` is rejected because personal spaces are created automatically |
 | `DELETE` | `/api/v1/workspaces/:id` | Owner-only: deletes a shared workspace; personal spaces return `400` |
-| `GET` | `/api/v1/workspaces/:id` | Returns `{ workspace, messages, runs, tasks, gates, questions }` with bounded recent `messages` (`?limit=100`, max `200`, optional `?afterSeq=`), linked runs/tasks, open gates, and open agent questions |
+| `GET` | `/api/v1/workspaces/:id` | Returns `{ workspace, role, members, managerContext, messages, runs, tasks, gates, questions }` with bounded recent **caller-private** `messages` (`?limit=100`, max `200`, optional `?afterSeq=`), linked runs/tasks, open gates, and open agent questions. `managerContext` is the caller's per-(user, workspace) private preferences + rolling session summary; `workspace.sessionSummary` is never exposed |
 | `PATCH` | `/api/v1/workspaces/:id` | Updates `{ name?, goal?, instructions?, repos?, factoryChoice?, status?, expectedVersion? }` (`status`: `active`, `paused`, `archived`). Returns `409` with `code: "WORKSPACE_VERSION_CONFLICT"` when `expectedVersion` does not match |
-| `POST` | `/api/v1/workspaces/:id/messages` | Appends a user message `{ content, author? }` and enqueues an immediate `user_message` coordinator wake event (`202`). Returns `409` if the workspace is `archived` |
+| `POST` | `/api/v1/workspaces/:id/messages` | Appends a user message `{ content, author? }` scoped to the caller's private Factory Manager conversation (`userId` on the message and wake event) and enqueues an immediate `user_message` coordinator wake event (`202`). Returns `409` if the workspace is `archived` |
 | `POST` | `/api/v1/workspaces/:id/attach` | Links an existing standalone `runId` and/or Blueprint `taskId` into this workspace (`200`) |
 | `POST` | `/api/v1/workspaces/:id/promote-factory-pr` | Generates and validates Open Factory Spec `v0.2.0` `factory/` files from workspace instructions, `MEMORY.md`, and `preferences.md` (redacted via `SecretRedactor`). Body: `{ repo?, dryRun?, title?, body?, allowConcurrentPr? }`. `dryRun: true` returns `{ ok: true, dryRun: true, mode, repo, files, validation, prTitle, prBody, forgeConfigured, canOpenPr, reason? }`; live mode opens a PR via `RepoFactoryEditor` (`201`) or returns a structured `{ ok: false, code, error, files, validation }` fallback when offline or unconfigured |
-| `GET` | `/api/v1/workspaces/:id/stream` | Workspace-scoped SSE stream; replays recent persisted messages honoring `?afterSeq=` or `Last-Event-ID`, then streams live `workspace_updated`, `workspace_message_updated`, `project_task_updated`, `project_document_updated`, and linked run/task frames |
+| `GET` | `/api/v1/workspaces/:id/stream` | Workspace-scoped SSE stream; replays only the caller's private persisted messages honoring `?afterSeq=` or `Last-Event-ID`, then streams live `workspace_updated`, caller-private `workspace_message_updated`, `project_task_updated`, `project_document_updated`, and linked run/task frames. Other users' private manager messages are filtered from backlog and live frames |
+| `GET` | `/api/v1/workspaces/:id/context` | Returns `{ context }` for the caller's private Factory Manager context: `{ workspaceId, userId, preferences, sessionSummary?, createdAt, updatedAt }` |
+| `PATCH` | `/api/v1/workspaces/:id/context` | Updates the caller's private context preferences (`{ preferences: { privateInstructions?, includeSharedLibrary?, ... } }`, strings redacted and capped). Readable/writable by any workspace member (including viewers) and never shared with other members or admins outside the workspace |
 
 ### Workspace Task Board (`/api/v1/workspaces/:id/tasks`)
 

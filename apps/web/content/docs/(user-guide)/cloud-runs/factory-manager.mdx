@@ -5,18 +5,38 @@ description: Run an always-available, non-blocking Factory Manager at /manager f
 
 **Factory Manager** (`/manager?id=<workspaceId>`) gives every project or repository a persistent, non-blocking manager chat for incoming work and factory health. Instead of holding a sandbox container open between turns, the Factory Manager dispatches work into independent background worker runs and Blueprint tasks, stays immediately ready for your next message, and wakes automatically when children finish or open human approval gates. Blueprint tasks are then coordinated by their own **Factory Foreman**, while stage workers do the implementation and review.
 
+## Private Manager Chat vs Shared Workspace Content
+
+Every user has a **private Factory Manager conversation** in each workspace (including their owner-only **Personal space**):
+
+- **Private to you:** the chat transcript, tool activity, wake summaries addressed to you, private instructions, preferences, and rolling session summary. These are stored per `(workspace, user)` and filtered out of workspace detail, lists, SSE backlog/live streams and global event streams for everyone else — including instance admins who are not workspace members.
+- **Shared with the workspace:** **Tasks** (Task Board), **Library/Files** documents (including `MEMORY.md` and `preferences.md`), attached **Repositories**, linked **Runs**, Blueprint tasks and approvals. Members see these according to their workspace role (`owner`, `editor`, `viewer`).
+- The UI labels the chat **“Private to you”** and the panels **Shared with workspace**. Open **Settings** inside `/manager` to edit your private instructions and whether shared `MEMORY.md` is included in your manager context, and to see only your own private session summary.
+- Background coordinator wakes (worker finished, Blueprint gate opened) are delivered to the workspace owner's private context. Legacy unscoped manager transcripts are migrated to the workspace owner on first boot; a shared workspace's old `sessionSummary` is moved into that owner's private context and cleared from the workspace.
+
 ## Creating a Workspace (Zero YAML)
 
 The Factory Manager is enabled by default (`coordinator.enabled: true` in `runtime.yaml`). Workspaces are shared within an organization/team (explicit workspace membership controls access, with owner/editor/viewer roles), while every user also has a private Personal space used for standalone runs/tasks. See [Organizations, Teams, Workspaces & Personal Spaces](/docs/concepts/organizations-teams-workspaces) for the role matrix and admin boundary.
 
-1. Open **Workspaces** in the sidebar on `/chat` or `/manager` (or click **Factory Manager** in the top bar) and choose **New workspace**.
-2. Fill in the 3-field setup modal:
+1. Open the **Workspace switcher** in the top bar/sidebar (it groups **Personal space** and **Shared workspaces** and remembers your active selection) or go to **Settings → Workspaces & access** (`/settings/workspaces`). Choose **New workspace**.
+2. Fill in the setup modal:
    - **Name** — short workspace label (for example `storefront` or `q1-rfcs`).
+   - **Organization / Team (optional)** — choose which organization and team own the shared workspace.
    - **Repository(s)** — choose `None` (docs/research), pick a single repository, or attach multiple repositories (`0..N`).
    - **Goal / Standing instructions** — describe the workspace focus and durable conventions for the Factory Manager and workers.
 3. Optionally expand **Factory source** (`auto`, `server`, or `repo`) and click **Create workspace**.
 
-You can edit `name`, `status` (`active`, `paused`, `archived`), `repos`, `goal`, or `instructions` anytime from **Settings** inside `/manager`.
+You can edit `name`, `status` (`active`, `paused`, `archived`), `repos`, `goal`, or `instructions` anytime from **Settings** inside `/manager`. Shared workspace headers show the organization/team breadcrumb, whether it is a **Personal space** or **Shared workspace**, and your workspace role. Role-aware controls hide or disable mutations a `viewer` cannot perform.
+
+### Members, Roles & Invitations UI
+
+Open **Settings → Workspaces & access** (`/settings/workspaces`) or the **Members** link in a shared workspace header to manage the full hierarchy:
+
+- **Organizations** — create an organization (creators become owners), view roles, add existing users by email, invite by one-time link, change roles, remove members or leave. Instance admins see all organizations and metadata, but not workspace content unless they are members.
+- **Teams** — create teams inside an organization, manage team members/admins, and leave teams. Team membership is the default invite pool for team-scoped workspaces but does not grant workspace access by itself.
+- **Shared workspaces** — list organization workspaces, create workspaces for an organization/team, manage workspace members (`owner`, `editor`, `viewer`), add existing users, create copyable invite links, inspect pending/expired invitations, regenerate or revoke links, leave, or delete the workspace as owner.
+- **Invite acceptance** — signed-out invitees sign up with the exact invited email; signed-in users opening `/invite/<token>` see an **Accept invitation** card and join the target scope. Every user also has a private **Personal space**.
+- **Settings integration** — **Settings → Account** shows your organizations/teams/workspaces and links here; **Settings → Admin → Users** adds scope details to invitations and links to the same access page. Organization default factory / team override settings are placeholders until the next release; workspace factory settings remain editable inside the workspace Settings panel.
 
 ### Promoting a Workspace to a `factory/` PR
 

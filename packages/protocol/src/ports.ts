@@ -701,10 +701,28 @@ export interface WorkspaceMessageRecord {
   seq: number;
   role: WorkspaceMessageRole;
   content: string;
+  /** User whose private Factory Manager conversation this message belongs to. */
+  userId?: string;
   toolCalls?: unknown[];
   triggerEventIds?: string[];
   usage?: UsageMetrics;
   createdAt: string;
+}
+
+/** Per-(user, workspace) private Factory Manager context: preferences and rolling session summary. */
+export interface WorkspaceUserContextRecord {
+  workspaceId: string;
+  userId: string;
+  /** e.g. `privateInstructions`, `includeSharedLibrary`; visible only to this user. */
+  preferences: Record<string, unknown>;
+  sessionSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceUserContextPatch {
+  preferences?: Record<string, unknown>;
+  sessionSummary?: string | null;
 }
 
 export type CoordinatorEventStatus = "pending" | "processing" | "done" | "failed";
@@ -721,6 +739,8 @@ export interface CoordinatorEventRecord {
   workspaceId: string;
   kind: CoordinatorEventKind;
   dedupeKey?: string;
+  /** User whose private Factory Manager context handles this event (owner for background events). */
+  userId?: string;
   payload: Record<string, unknown>;
   status: CoordinatorEventStatus;
   attempts: number;
@@ -1012,6 +1032,8 @@ export interface UserQuestionRecord {
   taskId?: string;
   /** The workspace that run belongs to, when it is one. */
   workspaceId?: string;
+  /** User whose private Factory Manager conversation asked the question, when not a shared task/run. */
+  userId?: string;
   questions: UserQuestionItem[];
   status: "open" | "answered";
   answers?: UserQuestionAnswer[];
@@ -1181,6 +1203,9 @@ export interface OrganizationMemberRecord {
   userId: string;
   role: OrganizationRole;
   createdAt: string;
+  /** Enriched by API responses for member lists. */
+  name?: string;
+  email?: string;
 }
 
 export interface TeamRecord {
@@ -1199,6 +1224,9 @@ export interface TeamMemberRecord {
   role: TeamRole;
   createdAt: string;
   organizationId?: string;
+  /** Enriched by API responses for member lists. */
+  name?: string;
+  email?: string;
 }
 
 export interface WorkspaceMemberRecord {
@@ -1208,6 +1236,9 @@ export interface WorkspaceMemberRecord {
   role: WorkspaceRole;
   createdAt: string;
   updatedAt: string;
+  /** Enriched by API responses for member lists. */
+  name?: string;
+  email?: string;
 }
 
 export interface OrganizationSettingsRecord {
@@ -1548,8 +1579,21 @@ export interface StateStore {
   ): Promise<WorkspaceMessageRecord>;
   listWorkspaceMessages(
     workspaceId: string,
-    options?: { limit?: number; afterSeq?: number },
+    options?: { limit?: number; afterSeq?: number; userId?: string },
   ): Promise<WorkspaceMessageRecord[]>;
+
+  /** Per-(user, workspace) private Factory Manager context (preferences + rolling summary). */
+  getWorkspaceUserContext?(
+    workspaceId: string,
+    userId: string,
+  ): Promise<WorkspaceUserContextRecord | null>;
+  saveWorkspaceUserContext?(
+    workspaceId: string,
+    userId: string,
+    patch: WorkspaceUserContextPatch,
+  ): Promise<WorkspaceUserContextRecord>;
+  /** Moves legacy unscoped workspace messages/events/summary to the workspace owner's private context. */
+  assignWorkspacePrivateDataToUser?(workspaceId: string, userId: string): Promise<void>;
 
   /**
    * Enqueues a coordinator wake event. When `dedupeKey` is non-empty and an event with the same

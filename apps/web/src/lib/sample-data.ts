@@ -2950,11 +2950,56 @@ export const SAMPLE_ONBOARDING: OnboardingStatus = {
   configuredProviders: 4,
 };
 
+export const SAMPLE_ORGANIZATIONS = [
+  {
+    id: "org-sample-acme",
+    name: "Acme Engineering",
+    slug: "acme-engineering",
+    createdAt: "2026-12-01T08:00:00.000Z",
+    updatedAt: "2026-12-23T09:15:00.000Z",
+  },
+];
+
+export const SAMPLE_TEAMS = [
+  {
+    id: "team-sample-platform",
+    name: "Platform",
+    organizationId: "org-sample-acme",
+    memberCount: 3,
+    createdAt: "2026-12-01T08:05:00.000Z",
+    updatedAt: "2026-12-23T09:15:00.000Z",
+  },
+];
+
 export const SAMPLE_WORKSPACES: WorkspaceSummaryItem[] = [
+  {
+    workspace: {
+      id: "ws-sample-personal",
+      name: "Ada's Personal Space",
+      ownerUserId: "usr_sample_ada",
+      kind: "personal",
+      goal: "Your private space for standalone runs and personal Factory Manager context.",
+      factoryChoice: "auto",
+      factoryName: "acme-engineering",
+      repos: [],
+      status: "active",
+      version: 1,
+      wakeCountWindow: 0,
+      createdAt: "2026-12-20T08:00:00.000Z",
+      updatedAt: "2026-12-23T08:00:00.000Z",
+    },
+    activeRunsCount: 0,
+    activeTasksCount: 0,
+    openGatesCount: 0,
+  },
   {
     workspace: {
       id: "ws-sample-storefront",
       name: "storefront",
+      organizationId: "org-sample-acme",
+      teamId: "team-sample-platform",
+      ownerUserId: "usr_sample_ada",
+      kind: "shared",
       goal: "Coordinate checkout migration, EgressProxy hardening, and OAuth cleanup.",
       instructions:
         "Prefer small focused PRs with unit tests. Route schema migrations through the Blueprint for signoff.",
@@ -2980,6 +3025,10 @@ export const SAMPLE_WORKSPACES: WorkspaceSummaryItem[] = [
     workspace: {
       id: "ws-sample-notes",
       name: "architecture-notes",
+      organizationId: "org-sample-acme",
+      teamId: "team-sample-platform",
+      ownerUserId: "usr_sample_ada",
+      kind: "shared",
       goal: "Zero-repo research & planning workspace for Q1 platform RFCs.",
       factoryChoice: "server",
       factoryName: "acme-engineering",
@@ -2997,12 +3046,25 @@ export const SAMPLE_WORKSPACES: WorkspaceSummaryItem[] = [
 ];
 
 const SAMPLE_WORKSPACE_MESSAGES: Record<string, WorkspaceMessageRecord[]> = {
+  "ws-sample-personal": [
+    {
+      id: "wmsg_sample_personal_01",
+      workspaceId: "ws-sample-personal",
+      seq: 1,
+      role: "assistant",
+      content:
+        "Your personal Factory Manager chat is ready. This conversation is private to you; standalone runs and personal tasks stay in your Personal space.",
+      userId: "usr_sample_ada",
+      createdAt: "2026-12-23T08:10:00.000Z",
+    },
+  ],
   "ws-sample-storefront": [
     {
       id: "wmsg_sample_01",
       workspaceId: "ws-sample-storefront",
       seq: 1,
       role: "user",
+      userId: "usr_sample_ada",
       content:
         "Kick off the checkout currency schema migration via Blueprint, and start a standalone worker to harden EgressProxy.",
       createdAt: "2026-12-23T08:55:00.000Z",
@@ -3012,6 +3074,7 @@ const SAMPLE_WORKSPACE_MESSAGES: Record<string, WorkspaceMessageRecord[]> = {
       workspaceId: "ws-sample-storefront",
       seq: 2,
       role: "assistant",
+      userId: "usr_sample_ada",
       content:
         "Started both in parallel so you can keep messaging here while they run:\n\n- **Checkout currency migration** is running through the Blueprint so the `schema_signoff` gate catches migration review.\n- **EgressProxy hardening** is running as an independent background worker.",
       toolCalls: [
@@ -3042,6 +3105,7 @@ const SAMPLE_WORKSPACE_MESSAGES: Record<string, WorkspaceMessageRecord[]> = {
       workspaceId: "ws-sample-storefront",
       seq: 3,
       role: "assistant",
+      userId: "usr_sample_ada",
       content:
         "Update from workspace background work:\n- Blueprint task `task_01j9spec_checkout` opened human approval gate `schema_signoff`. Review the proposed migration diff and approve below when ready.\n- Standalone worker `run_01j9cloud_000` finished and opened PR #42.",
       triggerEventIds: ["evt_sample_02", "evt_sample_03"],
@@ -3054,6 +3118,7 @@ const SAMPLE_WORKSPACE_MESSAGES: Record<string, WorkspaceMessageRecord[]> = {
       workspaceId: "ws-sample-notes",
       seq: 1,
       role: "assistant",
+      userId: "usr_sample_ada",
       content:
         "Factory Manager is ready for zero-repo research, planning, and cross-team RFC coordination. Ask a question anytime.",
       createdAt: "2026-12-22T12:00:05.000Z",
@@ -3077,6 +3142,20 @@ export function getSampleWorkspaceDetail(workspaceId: string): WorkspaceDetailRe
     );
     return {
       workspace: summary.workspace,
+      role: "owner",
+      managerContext: {
+        workspaceId,
+        userId: "usr_sample_ada",
+        preferences: {
+          privateInstructions:
+            "Keep me focused on checkout migration risk and PR review follow-ups.",
+          includeSharedLibrary: true,
+        },
+        sessionSummary:
+          "Private context: coordinating the checkout currency migration and EgressProxy hardening.",
+        createdAt: "2026-12-22T08:00:00.000Z",
+        updatedAt: "2026-12-23T09:15:00.000Z",
+      },
       messages: SAMPLE_WORKSPACE_MESSAGES[workspaceId] ?? [],
       runs: linkedRuns,
       tasks: linkedTasks,
@@ -3085,6 +3164,20 @@ export function getSampleWorkspaceDetail(workspaceId: string): WorkspaceDetailRe
   }
   return {
     workspace: summary.workspace,
+    role: "owner",
+    managerContext: {
+      workspaceId,
+      userId: "usr_sample_ada",
+      preferences: {},
+      ...(summary.workspace.kind === "personal"
+        ? {
+            sessionSummary:
+              "Private context: personal standalone runs and notes live only in this space.",
+          }
+        : {}),
+      createdAt: "2026-12-22T08:00:00.000Z",
+      updatedAt: "2026-12-23T08:00:00.000Z",
+    },
     messages: SAMPLE_WORKSPACE_MESSAGES[workspaceId] ?? [],
     runs: [],
     tasks: [],

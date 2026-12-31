@@ -22,6 +22,7 @@ import migration0019 from "../drizzle/0019_task_sessions_foreman_pg.sql" with { 
 import migration0020 from "../drizzle/0020_user_questions_pg.sql" with { type: "text" };
 import migration0021 from "../drizzle/0021_better_auth_pg.sql" with { type: "text" };
 import migration0022 from "../drizzle/0022_tenancy_pg.sql" with { type: "text" };
+import migration0023 from "../drizzle/0023_workspace_private_context_pg.sql" with { type: "text" };
 import { PgStateStore, type PgQueryExecutor, type PgQueryResult, type PgStateStoreOptions } from "./pg-store.ts";
 
 // Imported, not read from disk, so they are also there when the CLI is built as one file.
@@ -48,6 +49,7 @@ const MIGRATIONS = [
   migration0020,
   migration0021,
   migration0022,
+  migration0023,
 ];
 
 export function splitSqlStatements(sqlText: string): string[] {

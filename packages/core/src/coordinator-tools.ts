@@ -52,6 +52,8 @@ export interface CoordinatorToolContext {
   secretRedactor?: SecretRedactor;
   /** Optional coordinator run ID (set in sandboxed coordinator mode for revision provenance). */
   authorRunId?: string;
+  /** User whose private Factory Manager context initiated this turn; owns spawned runs/tasks. */
+  actorUserId?: string;
   /** Cap on simultaneously active child runs and Blueprint tasks in this workspace (default 10). */
   maxActiveChildrenPerWorkspace?: number;
   /** Optional UTC daily spend cap (USD) per workspace across coordinator turns and workspace runs. */
@@ -1443,6 +1445,7 @@ export async function executeCoordinatorTool(
       ...(typeof args.model === "string" && args.model.trim() ? { model: args.model.trim() } : {}),
       ...(repo ? { repo } : {}),
       workspaceId: ctx.workspace.id,
+      ...(ctx.actorUserId ? { ownerUserId: ctx.actorUserId } : {}),
       ...(linkedProjectTask ? { projectTaskId: linkedProjectTask.id } : {}),
       ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
       parentRunId: undefined,
@@ -1511,6 +1514,7 @@ export async function executeCoordinatorTool(
     const task = await ctx.orchestrator.startTask(ctx.factory, {
       prompt,
       workspaceId: ctx.workspace.id,
+      ...(ctx.actorUserId ? { ownerUserId: ctx.actorUserId } : {}),
       ...(linkedProjectTask ? { projectTaskId: linkedProjectTask.id } : {}),
       ...(allowedWritePaths.length > 0 ? { allowedWritePaths } : {}),
       triggerSource: "coordinator",
@@ -1929,6 +1933,7 @@ export async function executeCoordinatorTool(
     const record: UserQuestionRecord = {
       id: `uq-${randomUUID()}`,
       workspaceId: ctx.workspace.id,
+      ...(ctx.actorUserId ? { userId: ctx.actorUserId } : {}),
       questions,
       status: "open",
       createdAt: new Date().toISOString(),

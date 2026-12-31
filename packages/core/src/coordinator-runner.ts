@@ -1198,6 +1198,19 @@ function formatRepoLine(repo: RunRepoSpec): string {
   return details.length > 0 ? `${label} (${details.join(", ")})` : label;
 }
 
+/** Resolves the user whose private Factory Manager context handles a turn. */
+export function resolveTurnAudienceUserId(input: {
+  userId?: string;
+  events?: CoordinatorEventRecord[];
+  workspace: WorkspaceRecord;
+}): string | undefined {
+  if (input.userId) return input.userId;
+  for (const event of input.events ?? []) {
+    if (event.userId) return event.userId;
+  }
+  return input.workspace.ownerUserId;
+}
+
 export interface CoordinatorPromptSnapshot {
   workspace: WorkspaceRecord;
   factory?: CompiledFactory;
@@ -1207,6 +1220,8 @@ export interface CoordinatorPromptSnapshot {
   projectTasks?: ProjectTaskRecord[];
   memoryContent?: string;
   sessionSummary?: string;
+  /** Per-user private instructions from the caller's private Factory Manager context. */
+  privateInstructions?: string;
   mode: CoordinatorExecutionMode;
 }
 
@@ -1257,6 +1272,11 @@ export function buildCoordinatorSystemPrompt(
   sections.push(`- Name: ${workspace.name}`);
   sections.push(`- ID: ${workspace.id}`);
   sections.push(`- Status: ${workspace.status}`);
+  if (snapshot.privateInstructions?.trim()) {
+    sections.push(
+      `- Private Instructions (visible only to the current user; follow them for this conversation):\n${redactor.redactString(snapshot.privateInstructions.trim())}`,
+    );
+  }
   if (workspace.goal?.trim()) {
     sections.push(`- Goal: ${redactor.redactString(workspace.goal.trim())}`);
   }
@@ -1454,6 +1474,8 @@ export interface CompactHistoryOptions {
   keepRecentMessages: number;
   rolloverTokenThreshold: number;
   maxSessionSummaryChars: number;
+  /** Per-user session summary; falls back to workspace.sessionSummary for legacy tests. */
+  sessionSummary?: string;
   llmClient?: CoordinatorLlmClient;
   model?: string;
   signal?: AbortSignal;
@@ -1471,7 +1493,8 @@ export interface CompactHistoryResult {
 export async function compactWorkspaceHistory(
   opts: CompactHistoryOptions,
 ): Promise<CompactHistoryResult> {
-  const alreadyCompactedSeq = parseCompactedThroughSeq(opts.workspace.sessionSummary);
+  const existingSummary = opts.sessionSummary ?? opts.workspace.sessionSummary;
+  const alreadyCompactedSeq = parseCompactedThroughSeq(existingSummary);
   const uncompacted = opts.messages.filter((m) => m.seq > alreadyCompactedSeq);
 
   const estimatedHistoryTokens = estimateTokens(
@@ -1505,7 +1528,7 @@ export async function compactWorkspaceHistory(
   const recentMessages = uncompacted.slice(splitIndex);
   const throughSeq = toCompact.at(-1)!.seq;
 
-  const priorClean = stripCompactedWatermark(opts.workspace.sessionSummary);
+  const priorClean = stripCompactedWatermark(existingSummary);
   const transcriptLines = toCompact.map((m) => formatMessageForCompaction(m, opts.redactor));
   const rawInput = [
     ...(priorClean ? [`Previous summary:\n${priorClean}`] : []),
@@ -1865,15 +1888,30 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
       llmApiKeySecret: this.llmApiKeySecret,
       env: this.env,
     });
+    const audienceUserId = resolveTurnAudienceUserId(input);
+    const userContext = audienceUserId
+      ? await this.stateStore.getWorkspaceUserContext?.(workspace.id, audienceUserId) ?? null
+      : null;
+    const privateInstructions =
+      typeof userContext?.preferences.privateInstructions === "string"
+        ? userContext.preferences.privateInstructions
+        : undefined;
+    const includeSharedLibrary = userContext?.preferences.includeSharedLibrary !== false;
 
-    const [runs, tasks, allOpenGates, storedMessages, projectTasks, memoryContent] = await Promise.all([
+    const [runs, tasks, allOpenGates, storedMessages, projectTasks, loadedMemory] = await Promise.all([
       this.stateStore.listRuns({ workspaceId: workspace.id, limit: 30 }),
       this.stateStore.listTasksForWorkspace(workspace.id, 20),
       this.stateStore.listOpenGates(),
-      this.stateStore.listWorkspaceMessages(workspace.id, { limit: 200 }),
+      this.stateStore.listWorkspaceMessages(workspace.id, {
+        limit: 200,
+        ...(audienceUserId ? { userId: audienceUserId } : {}),
+      }),
       this.stateStore.listProjectTasks(workspace.id, { limit: 50 }),
-      loadWorkspaceMemoryText(this.workspaceLibrary, workspace.id),
+      includeSharedLibrary
+        ? loadWorkspaceMemoryText(this.workspaceLibrary, workspace.id)
+        : Promise.resolve(undefined),
     ]);
+    const memoryContent = loadedMemory;
 
     const taskIds = new Set(tasks.map((t) => t.id));
     const runIds = new Set(runs.map((r) => r.id));
@@ -1900,6 +1938,7 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
         workspaceId: workspace.id,
         role: "assistant",
         content: `Coordinator paused before calling the model: ${safeReason}`,
+        ...(audienceUserId ? { userId: audienceUserId } : {}),
         triggerEventIds: events.map((e) => e.id),
         ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
         createdAt: new Date().toISOString(),
@@ -1934,6 +1973,7 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
       keepRecentMessages: this.keepRecentMessages,
       rolloverTokenThreshold: this.rolloverTokenThreshold,
       maxSessionSummaryChars: this.maxSessionSummaryChars,
+      ...(userContext?.sessionSummary ? { sessionSummary: userContext.sessionSummary } : {}),
       llmClient: this.llmClient,
       model: this.model,
       signal,
@@ -1955,7 +1995,9 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
         openGates,
         projectTasks,
         memoryContent,
-        sessionSummary: rolledOverSummary ?? workspace.sessionSummary,
+        ...(privateInstructions ? { privateInstructions } : {}),
+        sessionSummary:
+          rolledOverSummary ?? userContext?.sessionSummary ?? workspace.sessionSummary,
         mode: "direct",
       },
       redactor,
@@ -2037,6 +2079,7 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
               workspaceLibrary: this.workspaceLibrary,
               factory,
               secretRedactor: redactor,
+              ...(audienceUserId ? { actorUserId: audienceUserId } : {}),
               maxActiveChildrenPerWorkspace: this.maxActiveChildrenPerWorkspace,
               maxDailySpendUsd: this.maxDailySpendUsd,
               now: this.now,
@@ -2137,6 +2180,7 @@ export class DirectCoordinatorTurnRunner implements CoordinatorTurnRunner {
       workspaceId: workspace.id,
       role: "assistant",
       content: redactText(finalAssistantText),
+      ...(audienceUserId ? { userId: audienceUserId } : {}),
       ...(toolCallRecords.length > 0 ? { toolCalls: toolCallRecords } : {}),
       triggerEventIds: events.map((e) => e.id),
       ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
@@ -2276,6 +2320,7 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
     input.signal.throwIfAborted();
     const { workspace, events, signal } = input;
     const factory = this.getFactory();
+    const audienceUserId = resolveTurnAudienceUserId(input);
 
     const mcpConfig = this.getMcpConfig();
     if (!mcpConfig?.controlPlaneUrl || !mcpConfig?.tokenSecret || mcpConfig.enabled === false) {
@@ -2334,6 +2379,7 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
         workspaceId: workspace.id,
         role: "assistant",
         content: `Coordinator paused before launching sandbox: ${redactText(initialBudgetRefusal)}`,
+        ...(audienceUserId ? { userId: audienceUserId } : {}),
         triggerEventIds: events.map((e) => e.id),
         createdAt: new Date().toISOString(),
       });
@@ -2383,13 +2429,26 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
         env: this.env,
       });
 
+      const userContext = audienceUserId
+        ? await this.stateStore.getWorkspaceUserContext?.(workspace.id, audienceUserId) ?? null
+        : null;
+      const privateInstructions =
+        typeof userContext?.preferences.privateInstructions === "string"
+          ? userContext.preferences.privateInstructions
+          : undefined;
+      const includeSharedLibrary = userContext?.preferences.includeSharedLibrary !== false;
       const [runs, tasks, allOpenGates, storedMessages, projectTasks, memoryContent] = await Promise.all([
         this.stateStore.listRuns({ workspaceId: workspace.id, limit: 30 }),
         this.stateStore.listTasksForWorkspace(workspace.id, 20),
         this.stateStore.listOpenGates(),
-        this.stateStore.listWorkspaceMessages(workspace.id, { limit: 200 }),
+        this.stateStore.listWorkspaceMessages(workspace.id, {
+          limit: 200,
+          ...(audienceUserId ? { userId: audienceUserId } : {}),
+        }),
         this.stateStore.listProjectTasks(workspace.id, { limit: 50 }),
-        loadWorkspaceMemoryText(this.workspaceLibrary, workspace.id),
+        includeSharedLibrary
+          ? loadWorkspaceMemoryText(this.workspaceLibrary, workspace.id)
+          : Promise.resolve(undefined),
       ]);
       const taskIds = new Set(tasks.map((t) => t.id));
       const runIds = new Set(runs.map((r) => r.id));
@@ -2411,6 +2470,7 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
         keepRecentMessages: this.keepRecentMessages,
         rolloverTokenThreshold: this.rolloverTokenThreshold,
         maxSessionSummaryChars: this.maxSessionSummaryChars,
+        ...(userContext?.sessionSummary ? { sessionSummary: userContext.sessionSummary } : {}),
         summarizeWithLlm: false,
       });
       const rolledOverSummary = compaction.compacted && compaction.sessionSummary
@@ -2426,7 +2486,9 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
           openGates,
           projectTasks,
           memoryContent,
-          sessionSummary: rolledOverSummary ?? workspace.sessionSummary,
+          ...(privateInstructions ? { privateInstructions } : {}),
+          sessionSummary:
+            rolledOverSummary ?? userContext?.sessionSummary ?? workspace.sessionSummary,
           mode: "sandbox",
         },
         redactor,
@@ -2574,6 +2636,7 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
           workspaceId: workspace.id,
           role: "assistant",
           content: `Coordinator sandbox stopped due to usage limit: ${redactText(budgetExceededReason)}`,
+          ...(audienceUserId ? { userId: audienceUserId } : {}),
           ...(observedToolCalls.length > 0 ? { toolCalls: observedToolCalls } : {}),
           triggerEventIds: events.map((e) => e.id),
           ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),
@@ -2600,6 +2663,7 @@ export class SandboxCoordinatorTurnRunner implements CoordinatorTurnRunner {
         workspaceId: workspace.id,
         role: "assistant",
         content,
+        ...(audienceUserId ? { userId: audienceUserId } : {}),
         ...(observedToolCalls.length > 0 ? { toolCalls: observedToolCalls } : {}),
         triggerEventIds: events.map((e) => e.id),
         ...(cumulativeUsage ? { usage: cumulativeUsage } : {}),

@@ -53,11 +53,12 @@ If `/api/health` shows `false`, anyone who can reach the server can read every r
 
 ### Invitations & Onboarding
 
-- Instance admins invite users from **Settings → Users** (`/settings/admin/users`) with an email, role (`admin` or `member`) and optional expiry.
-- Invitations are scoped to the **instance**, an **organization** (`owner`/`admin`/`member`), a **team** (`admin`/`member`), or a **shared workspace** (`owner`/`editor`/`viewer`). Organization owners/admins, team admins and workspace owners can create and manage invitations for their own scope through the REST API; instance admins can manage all invitation scopes.
-- Each invitation produces a copyable `/invite/<token>` link. Invitations are **one-time**, revocable, and expire if you set an expiry.
-- The invitee opens the link and signs up with email/password or OAuth using **the exact invited email address**. A different email is rejected (`invitation_email_mismatch`); used, revoked or expired links are rejected too. Existing signed-in users accept a scoped invitation via `POST /api/v1/invitations/accept { token }` with the matching email.
+- Instance admins invite users from **Settings → Users** (`/settings/admin/users`) with an email, role (`admin` or `member`) and optional expiry. That page also links to **Workspaces & access** for organization, team and workspace administration.
+- Invitations are scoped to the **instance**, an **organization** (`owner`/`admin`/`member`), a **team** (`admin`/`member`), or a **shared workspace** (`owner`/`editor`/`viewer`). Organization owners/admins, team admins and workspace owners create and manage invitations through **Settings → Workspaces & access** (`/settings/workspaces`) or the REST API; instance admins can manage all invitation scopes.
+- Each invitation produces a copyable `/invite/<token>` link. Invitations are **one-time**, revocable, and expire if you set an expiry; the UI lists pending, accepted, revoked and expired invitations and lets managers regenerate or revoke pending links.
+- The invitee opens the link and signs up with email/password or OAuth using **the exact invited email address**. A different email is rejected (`invitation_email_mismatch`); used, revoked or expired links are rejected too. Existing signed-in users open the same `/invite/<token>` page and click **Accept invitation** (or call `POST /api/v1/invitations/accept { token }`) with the matching email.
 - Accepting an invitation applies its scope and target role, and every user also receives an auto-created private **Personal space**. See [Organizations, Teams, Workspaces & Personal Spaces](/docs/concepts/organizations-teams-workspaces) for the full hierarchy and role matrix.
+- The Control Plane's workspace switcher groups **Personal space** separately from shared workspaces and remembers the active selection in the browser. Personal spaces cannot be shared, invited to, or given their own factory; members can leave a shared organization, team or workspace unless they are the last owner.
 
 ### Personal API Keys
 
@@ -103,7 +104,16 @@ Even when auth is disabled locally, `server.ts` rejects cross-site browser mutat
 
 ### Organizations, Teams, Workspaces & Personal Spaces
 
-See [Organizations, Teams, Workspaces & Personal Spaces](/docs/concepts/organizations-teams-workspaces) for the hierarchy, legacy migration behavior and scoped invitation rules. Tenancy tables and migrations are bundled for both SQLite and PostgreSQL (`0022_tenancy_pg.sql`) and need no new environment variables.
+See [Organizations, Teams, Workspaces & Personal Spaces](/docs/concepts/organizations-teams-workspaces) for the hierarchy, legacy migration behavior and scoped invitation rules. Tenancy tables and migrations are bundled for both SQLite and PostgreSQL (`0022_tenancy_pg.sql`); private Factory Manager context columns/tables ship in `0023_workspace_private_context_pg.sql`. No new environment variables are needed.
+
+### Private Factory Manager Context & Shared Workspace Content
+
+Every Factory Manager workspace separates **private per-user manager context** from **shared workspace content**:
+
+- **Shared with workspace members (role-gated):** Tasks (Task Board), Library/Files documents, attached repositories, linked runs, Blueprint tasks, gates and shared workspace settings. `viewer` reads, `editor` writes shared content, `owner` manages members/invitations and deletes.
+- **Private to each user:** the Factory Manager conversation (`workspace_messages.user_id`), wake events (`coordinator_events.user_id`), preferences (`workspace_user_context.preferences_json`), rolling `session_summary`, and manager-asked `AskUserQuestion` records (`user_questions.user_id`). Background coordinator wakes (and runs/tasks started from a user's turn) belong to that user's private context; user messages and replies stay with the sender.
+- **No leaks:** `GET /api/v1/workspaces/:id`, workspace list summaries, `/api/v1/workspaces/:id/stream`, and `/api/events/stream` filter private manager messages to the caller. `workspace.sessionSummary` is cleared after migration and never exposed. Organization detail for admins who are not workspace members returns only membership metadata, never goals, instructions, repositories or content.
+- Legacy unscoped workspace messages/events/summaries are assigned to the workspace owner during the first authenticated tenancy bootstrap, so existing deployments keep working without exposing old transcripts to new members. Personal spaces remain owner-only, including to instance admins.
 
 ### Factory Foreman & Session Access
 

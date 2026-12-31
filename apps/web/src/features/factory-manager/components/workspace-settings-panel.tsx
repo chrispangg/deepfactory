@@ -8,9 +8,12 @@ import {
   FolderGit2,
   GitPullRequestArrow,
   Loader2,
+  Lock,
   Plus,
+  Users,
   X,
 } from "lucide-react";
+import Link from "next/link";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import {
   formatWorkspaceRepoLabel,
@@ -28,7 +31,9 @@ import type {
   UpdateWorkspaceRequest,
   WorkspaceFactoryChoice,
   WorkspaceRecord,
+  WorkspaceRole,
   WorkspaceStatus,
+  WorkspaceUserContextRecord,
 } from "@/types/api";
 
 const FIELD_LABEL_CLASS = "block font-mono text-xs text-muted-foreground";
@@ -44,12 +49,24 @@ export function WorkspaceSettingsPanel({
   workspace,
   factory,
   canWrite,
+  workspaceRole,
+  managerContext,
+  canManageMembers,
+  accessHref,
+  onUpdateManagerContext,
   onSave,
   onPromoteFactoryPr,
 }: {
   workspace: WorkspaceRecord;
   factory: FactoryInfo | undefined;
   canWrite: boolean;
+  workspaceRole?: WorkspaceRole;
+  managerContext?: WorkspaceUserContextRecord;
+  canManageMembers?: boolean;
+  accessHref?: string;
+  onUpdateManagerContext: (
+    preferences: Record<string, unknown>,
+  ) => Promise<boolean>;
   onSave: (patch: UpdateWorkspaceRequest) => Promise<boolean>;
   onPromoteFactoryPr: (
     body: PromoteWorkspaceFactoryPrRequest,
@@ -67,6 +84,18 @@ export function WorkspaceSettingsPanel({
   const [customBranch, setCustomBranch] = useState("");
   const [saving, setSaving] = useState(false);
   const [savedNote, setSavedNote] = useState(false);
+  const [privateInstructions, setPrivateInstructions] = useState(
+    typeof managerContext?.preferences.privateInstructions === "string"
+      ? managerContext.preferences.privateInstructions
+      : "",
+  );
+  const [includeSharedLibrary, setIncludeSharedLibrary] = useState(
+    managerContext?.preferences.includeSharedLibrary !== false,
+  );
+  const [savingPrivate, setSavingPrivate] = useState(false);
+  const [savedPrivate, setSavedPrivate] = useState(false);
+  const privateInstructionsId = useId();
+  const includeSharedLibraryId = useId();
 
   // Promote to factory/ PR state
   const [promoteRepoIdx, setPromoteRepoIdx] = useState(0);
@@ -99,6 +128,29 @@ export function WorkspaceSettingsPanel({
     setStatus(workspace.status);
     setPromoteRepoIdx(0);
   }, [workspace]);
+
+  useEffect(() => {
+    setPrivateInstructions(
+      typeof managerContext?.preferences.privateInstructions === "string"
+        ? managerContext.preferences.privateInstructions
+        : "",
+    );
+    setIncludeSharedLibrary(managerContext?.preferences.includeSharedLibrary !== false);
+  }, [managerContext?.updatedAt, managerContext?.preferences.includeSharedLibrary, managerContext?.preferences.privateInstructions, workspace.id]);
+
+  const handleSavePrivate = async () => {
+    setSavingPrivate(true);
+    setSavedPrivate(false);
+    const ok = await onUpdateManagerContext({
+      privateInstructions: privateInstructions.trim(),
+      includeSharedLibrary,
+    });
+    setSavingPrivate(false);
+    if (ok) {
+      setSavedPrivate(true);
+      window.setTimeout(() => setSavedPrivate(false), 3_000);
+    }
+  };
 
   const knownRepos = factory?.repositories ?? [];
   const attachedKeys = new Set(repos.map(repoKey));
@@ -178,6 +230,103 @@ export function WorkspaceSettingsPanel({
 
   return (
     <div className="space-y-5 p-4">
+      <section
+        aria-label="Private Factory Manager context"
+        data-testid="private-manager-context-settings"
+        className="space-y-3 rounded-md border border-signal/35 bg-signal-surface/15 p-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
+            <Lock className="size-3.5 text-signal-text" aria-hidden />
+            Private Factory Manager context
+            <span className="rounded-sm border border-signal/45 bg-card px-1 py-0.5 text-[9px] tracking-wider text-signal-text uppercase">
+              Private to you
+            </span>
+          </h3>
+          {workspaceRole && (
+            <span className="rounded-sm border border-border px-1.5 py-0.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+              Your role: {workspaceRole}
+            </span>
+          )}
+        </div>
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          Only you can see this conversation, its private instructions, preferences, and rolling
+          summary. Other workspace members and instance admins outside this workspace cannot read
+          it. Tasks, Library/Files, repositories, and runs are shared with the workspace.
+        </p>
+        <div className="space-y-1.5">
+          <label htmlFor={privateInstructionsId} className={FIELD_LABEL_CLASS}>
+            Private instructions for your Factory Manager
+          </label>
+          <Textarea
+            id={privateInstructionsId}
+            rows={3}
+            placeholder="e.g. Keep me focused on migration risk and PR review follow-ups..."
+            value={privateInstructions}
+            onChange={(e) => setPrivateInstructions(e.target.value)}
+            disabled={savingPrivate}
+            className="font-sans text-xs"
+          />
+        </div>
+        <label htmlFor={includeSharedLibraryId} className="flex items-start gap-2 font-mono text-[11px] text-muted-foreground">
+          <input
+            id={includeSharedLibraryId}
+            type="checkbox"
+            checked={includeSharedLibrary}
+            onChange={(e) => setIncludeSharedLibrary(e.target.checked)}
+            disabled={savingPrivate}
+            className="mt-0.5 size-3.5 accent-[var(--signal)]"
+          />
+          <span>
+            Include shared workspace Library memory (MEMORY.md) in my manager context. Shared
+            workspace settings still apply to everyone.
+          </span>
+        </label>
+        {managerContext?.sessionSummary && (
+          <div className="space-y-1 rounded-md border border-border bg-background/70 p-2.5">
+            <p className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+              Your private session summary
+            </p>
+            <p className="whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground">
+              {managerContext.sessionSummary}
+            </p>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={savingPrivate}
+            onClick={() => void handleSavePrivate()}
+            className="font-mono text-xs"
+          >
+            {savingPrivate && <Loader2 className="mr-1.5 size-3.5 animate-spin" aria-hidden />}
+            Save private context
+          </Button>
+          {savedPrivate && (
+            <span role="status" className="font-mono text-[11px] text-status-ok">
+              Saved private context
+            </span>
+          )}
+          {accessHref && workspace.kind !== "personal" && (
+            <Link
+              href={accessHref}
+              className="inline-flex items-center gap-1 font-mono text-[11px] text-signal-text underline-offset-4 hover:underline"
+            >
+              <Users className="size-3" aria-hidden />
+              {canManageMembers ? "Manage members & invitations" : "Workspace members"}
+            </Link>
+          )}
+        </div>
+        {workspace.kind === "personal" && (
+          <p className="font-mono text-[10px] text-muted-foreground">
+            Personal space · owner-only. Organization default factory settings are managed in
+            Workspaces &amp; access (coming in a later release).
+          </p>
+        )}
+      </section>
+
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="space-y-1.5">
           <label htmlFor={nameId} className={FIELD_LABEL_CLASS}>

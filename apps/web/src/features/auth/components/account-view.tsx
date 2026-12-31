@@ -29,6 +29,7 @@ import {
   type AccountSession,
   type AuthMeResponse,
 } from "@/lib/api-client";
+import { ACCESS_ROUTE, ADMIN_ROUTES } from "@/lib/control-plane-routes";
 import type { FactoryResponse } from "@/types/api";
 
 const ROLE_SUMMARIES = {
@@ -255,6 +256,62 @@ export function AccountView({
 
         {authenticated && (
           <>
+            <section className="space-y-3">
+              <div>
+                <h2 className="font-mono text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                  Organizations, teams &amp; workspaces
+                </h2>
+                <p className="mt-1 max-w-2xl text-xs leading-relaxed text-muted-foreground">
+                  Your shared workspaces follow explicit roles (owner, editor, viewer). Your
+                  Personal space and private Factory Manager chats are visible only to you, even
+                  to instance admins. Organization-wide default factory settings live in
+                  Workspaces &amp; access (expanded in a future release).
+                </p>
+              </div>
+              <div className="grid gap-2 rounded-md border border-border p-3 text-xs sm:grid-cols-3">
+                <div>
+                  <p className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                    Organizations
+                  </p>
+                  <p className="mt-1 font-mono text-sm text-foreground">
+                    {authState?.organizations?.length ?? 0}
+                  </p>
+                  {(authState?.organizations?.length ?? 0) > 0 && (
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                      {authState!.organizations!.map((m) => m.organizationId + " (" + m.role + ")").join(", ")}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <p className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                    Teams
+                  </p>
+                  <p className="mt-1 font-mono text-sm text-foreground">
+                    {authState?.teams?.length ?? 0}
+                  </p>
+                </div>
+                <div>
+                  <p className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                    Shared workspaces
+                  </p>
+                  <p className="mt-1 font-mono text-sm text-foreground">
+                    {authState?.workspaces?.length ?? 0}
+                  </p>
+                  <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+                    Plus your private Personal space
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button asChild variant="outline" size="sm" className="h-8 text-xs">
+                  <Link href={ACCESS_ROUTE}>Manage workspaces &amp; access</Link>
+                </Button>
+                <Button asChild variant="ghost" size="sm" className="h-8 text-xs">
+                  <Link href={ADMIN_ROUTES.factory}>Server factory</Link>
+                </Button>
+              </div>
+            </section>
+
             <section className="space-y-3">
               <div>
                 <h2 className="font-mono text-xs font-semibold tracking-wider text-muted-foreground uppercase">

@@ -74,6 +74,8 @@ import type {
   WorkspaceRecord,
   WorkspaceStatus,
   WorkspaceUpdatePatch,
+  WorkspaceUserContextPatch,
+  WorkspaceUserContextRecord,
 } from "@deepagentsdk/factory-protocol";
 import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
@@ -239,6 +241,7 @@ function mapUserQuestionRow(row: Record<string, unknown>): UserQuestionRecord {
     ...(row.run_id != null ? { runId: String(row.run_id) } : {}),
     ...(row.task_id != null ? { taskId: String(row.task_id) } : {}),
     ...(row.workspace_id != null ? { workspaceId: String(row.workspace_id) } : {}),
+    ...(row.user_id != null ? { userId: String(row.user_id) } : {}),
     questions: parseJson<UserQuestionRecord["questions"]>(row.questions_json),
     status: String(row.status) as UserQuestionRecord["status"],
     ...(row.answers_json != null
@@ -293,6 +296,7 @@ function mapWorkspaceMessageRow(row: Record<string, unknown>): WorkspaceMessageR
     seq: Number(row.seq),
     role: String(row.role) as WorkspaceMessageRole,
     content: String(row.content),
+    ...(row.user_id != null ? { userId: String(row.user_id) } : {}),
     ...(row.tool_calls_json != null ? { toolCalls: parseJson<unknown[]>(row.tool_calls_json) } : {}),
     ...(row.trigger_event_ids_json != null
       ? { triggerEventIds: parseJson<string[]>(row.trigger_event_ids_json) }
@@ -308,6 +312,7 @@ function mapCoordinatorEventRow(row: Record<string, unknown>): CoordinatorEventR
     workspaceId: String(row.workspace_id),
     kind: String(row.kind) as CoordinatorEventKind,
     ...(row.dedupe_key != null ? { dedupeKey: String(row.dedupe_key) } : {}),
+    ...(row.user_id != null ? { userId: String(row.user_id) } : {}),
     payload: parseJson<Record<string, unknown>>(row.payload_json),
     status: String(row.status) as CoordinatorEventStatus,
     attempts: Number(row.attempts ?? 0),
@@ -315,6 +320,20 @@ function mapCoordinatorEventRow(row: Record<string, unknown>): CoordinatorEventR
     ...(row.error_message != null ? { errorMessage: String(row.error_message) } : {}),
     createdAt: asIso(row.created_at),
     ...(row.processed_at != null ? { processedAt: asIso(row.processed_at) } : {}),
+  };
+}
+
+function mapWorkspaceUserContextRow(row: Record<string, unknown>): WorkspaceUserContextRecord {
+  return {
+    workspaceId: String(row.workspace_id),
+    userId: String(row.user_id),
+    preferences:
+      typeof row.preferences_json === "string"
+        ? parseJson<Record<string, unknown>>(row.preferences_json)
+        : ((row.preferences_json as Record<string, unknown> | null) ?? {}),
+    ...(row.session_summary != null ? { sessionSummary: String(row.session_summary) } : {}),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
   };
 }
 
@@ -1832,13 +1851,14 @@ export class PgStateStore implements StateStore {
   async createUserQuestion(question: UserQuestionRecord): Promise<void> {
     await this.pg.query(
       `INSERT INTO user_questions
-       (id, run_id, task_id, workspace_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8, $9::timestamptz, $10::timestamptz)`,
+       (id, run_id, task_id, workspace_id, user_id, questions_json, status, answers_json, answered_by, created_at, answered_at)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb, $9, $10::timestamptz, $11::timestamptz)`,
       [
         question.id,
         question.runId ?? null,
         question.taskId ?? null,
         question.workspaceId ?? null,
+        question.userId ?? null,
         JSON.stringify(question.questions),
         question.status,
         question.answers ? JSON.stringify(question.answers) : null,
@@ -2478,11 +2498,11 @@ export class PgStateStore implements StateStore {
       await pg.query(`SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, [msg.workspaceId]);
       const res = await pg.query(
         `INSERT INTO workspace_messages
-         (id, workspace_id, seq, role, content, tool_calls_json, trigger_event_ids_json, usage_json, created_at)
+         (id, workspace_id, seq, role, content, user_id, tool_calls_json, trigger_event_ids_json, usage_json, created_at)
          VALUES (
            $1, $2,
            COALESCE((SELECT MAX(seq) FROM workspace_messages WHERE workspace_id = $2), 0) + 1,
-           $3, $4, $5, $6, $7, $8::timestamptz
+           $3, $4, $5, $6, $7, $8, $9::timestamptz
          )
          RETURNING *`,
         [
@@ -2490,6 +2510,7 @@ export class PgStateStore implements StateStore {
           msg.workspaceId,
           msg.role,
           msg.content,
+          msg.userId ?? null,
           msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
           msg.triggerEventIds ? JSON.stringify(msg.triggerEventIds) : null,
           msg.usage ? JSON.stringify(msg.usage) : null,
@@ -2503,6 +2524,7 @@ export class PgStateStore implements StateStore {
         seq: 1,
         role: msg.role,
         content: msg.content,
+        ...(msg.userId ? { userId: msg.userId } : {}),
         ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
         ...(msg.triggerEventIds ? { triggerEventIds: msg.triggerEventIds } : {}),
         ...(msg.usage ? { usage: msg.usage } : {}),
@@ -2513,28 +2535,118 @@ export class PgStateStore implements StateStore {
 
   async listWorkspaceMessages(
     workspaceId: string,
-    options: { limit?: number; afterSeq?: number } = {},
+    options: { limit?: number; afterSeq?: number; userId?: string } = {},
   ): Promise<WorkspaceMessageRecord[]> {
     const limit = clampLimit(options.limit, 100, 200);
+    const conds = ["workspace_id = $1"];
+    const params: unknown[] = [workspaceId];
+    let idx = 2;
+    if (options.userId !== undefined) {
+      conds.push(`user_id = ${idx++}`);
+      params.push(options.userId);
+    }
     if (options.afterSeq !== undefined) {
+      conds.push(`seq > ${idx++}`);
+      params.push(options.afterSeq);
+      params.push(limit);
       const res = await this.pg.query(
         `SELECT * FROM workspace_messages
-         WHERE workspace_id = $1 AND seq > $2
+         WHERE ${conds.join(" AND ")}
          ORDER BY seq ASC
-         LIMIT $3`,
-        [workspaceId, options.afterSeq, limit],
+         LIMIT ${idx}`,
+        params,
       );
       return res.rows.map(mapWorkspaceMessageRow);
     }
 
+    params.push(limit);
     const res = await this.pg.query(
       `SELECT * FROM workspace_messages
-       WHERE workspace_id = $1
+       WHERE ${conds.join(" AND ")}
        ORDER BY seq DESC
-       LIMIT $2`,
-      [workspaceId, limit],
+       LIMIT ${idx}`,
+      params,
     );
     return res.rows.map(mapWorkspaceMessageRow).reverse();
+  }
+
+  async getWorkspaceUserContext(
+    workspaceId: string,
+    userId: string,
+  ): Promise<WorkspaceUserContextRecord | null> {
+    const res = await this.pg.query(
+      `SELECT * FROM workspace_user_context WHERE workspace_id = $1 AND user_id = $2 LIMIT 1`,
+      [workspaceId, userId],
+    );
+    return res.rows[0] ? mapWorkspaceUserContextRow(res.rows[0]) : null;
+  }
+
+  async saveWorkspaceUserContext(
+    workspaceId: string,
+    userId: string,
+    patch: WorkspaceUserContextPatch,
+  ): Promise<WorkspaceUserContextRecord> {
+    const existing = await this.getWorkspaceUserContext(workspaceId, userId);
+    const preferences = {
+      ...(existing?.preferences ?? {}),
+      ...(patch.preferences ?? {}),
+    };
+    const sessionSummary =
+      patch.sessionSummary !== undefined
+        ? patch.sessionSummary
+        : (existing?.sessionSummary ?? null);
+    const nowIso = new Date().toISOString();
+    const res = await this.pg.query(
+      `INSERT INTO workspace_user_context
+       (workspace_id, user_id, preferences_json, session_summary, created_at, updated_at)
+       VALUES ($1, $2, $3::jsonb, $4, $5::timestamptz, $6::timestamptz)
+       ON CONFLICT (workspace_id, user_id) DO UPDATE SET
+         preferences_json = EXCLUDED.preferences_json,
+         session_summary = EXCLUDED.session_summary,
+         updated_at = EXCLUDED.updated_at
+       RETURNING *`,
+      [
+        workspaceId,
+        userId,
+        JSON.stringify(preferences),
+        sessionSummary,
+        existing?.createdAt ?? nowIso,
+        nowIso,
+      ],
+    );
+    return res.rows[0]
+      ? mapWorkspaceUserContextRow(res.rows[0])
+      : {
+          workspaceId,
+          userId,
+          preferences,
+          ...(sessionSummary ? { sessionSummary } : {}),
+          createdAt: existing?.createdAt ?? nowIso,
+          updatedAt: nowIso,
+        };
+  }
+
+  async assignWorkspacePrivateDataToUser(workspaceId: string, userId: string): Promise<void> {
+    await this.pg.query(
+      `UPDATE workspace_messages SET user_id = $1 WHERE workspace_id = $2 AND user_id IS NULL`,
+      [userId, workspaceId],
+    );
+    await this.pg.query(
+      `UPDATE coordinator_events SET user_id = $1 WHERE workspace_id = $2 AND user_id IS NULL`,
+      [userId, workspaceId],
+    );
+    const wsRes = await this.pg.query(
+      `SELECT session_summary FROM workspaces WHERE id = $1`,
+      [workspaceId],
+    );
+    const summary = wsRes.rows[0]?.session_summary;
+    if (typeof summary === "string" && summary.length > 0) {
+      const existing = await this.getWorkspaceUserContext(workspaceId, userId);
+      await this.saveWorkspaceUserContext(workspaceId, userId, {
+        sessionSummary: existing?.sessionSummary ?? summary,
+      });
+      await this.pg.query(`UPDATE workspaces SET session_summary = NULL WHERE id = $1`, [workspaceId]);
+    }
   }
 
   async enqueueCoordinatorEvent(
@@ -2551,8 +2663,8 @@ export class PgStateStore implements StateStore {
     const dedupeKey = event.dedupeKey && event.dedupeKey.length > 0 ? event.dedupeKey : null;
     const res = await this.pg.query(
       `INSERT INTO coordinator_events
-       (id, workspace_id, kind, dedupe_key, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
-       VALUES ($1, $2, $3, $4, $5, 'pending', 0, $6::timestamptz, $7, $8::timestamptz, NULL)
+       (id, workspace_id, kind, dedupe_key, user_id, payload_json, status, attempts, available_at, error_message, created_at, processed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, 'pending', 0, $7::timestamptz, $8, $9::timestamptz, NULL)
        ON CONFLICT (workspace_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
        RETURNING *`,
       [
@@ -2560,6 +2672,7 @@ export class PgStateStore implements StateStore {
         event.workspaceId,
         event.kind,
         dedupeKey,
+        event.userId ?? null,
         JSON.stringify(event.payload ?? {}),
         availableAt,
         event.errorMessage ?? null,

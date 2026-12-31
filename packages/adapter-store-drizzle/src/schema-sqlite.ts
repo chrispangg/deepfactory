@@ -126,6 +126,7 @@ export const workspaceMessages = sqliteTable(
     seq: integer("seq").notNull(),
     role: text("role").notNull(),
     content: text("content").notNull(),
+    userId: text("user_id"),
     toolCallsJson: text("tool_calls_json"),
     triggerEventIdsJson: text("trigger_event_ids_json"),
     usageJson: text("usage_json"),
@@ -146,6 +147,7 @@ export const coordinatorEvents = sqliteTable(
       .references(() => workspaces.id, { onDelete: "cascade" }),
     kind: text("kind").notNull(),
     dedupeKey: text("dedupe_key"),
+    userId: text("user_id"),
     payloadJson: text("payload_json").notNull(),
     status: text("status").notNull().default("pending"),
     attempts: integer("attempts").notNull().default(0),
@@ -159,6 +161,24 @@ export const coordinatorEvents = sqliteTable(
     uniqueIndex("idx_coord_events_dedupe")
       .on(t.workspaceId, t.dedupeKey)
       .where(sql`${t.dedupeKey} IS NOT NULL`),
+  ],
+);
+
+export const workspaceUserContext = sqliteTable(
+  "workspace_user_context",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    preferencesJson: text("preferences_json").notNull().default("{}"),
+    sessionSummary: text("session_summary"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("idx_workspace_user_context_ws_user_uniq").on(t.workspaceId, t.userId),
+    index("idx_workspace_user_context_ws_user").on(t.workspaceId, t.userId),
   ],
 );
 
@@ -327,6 +347,7 @@ export const userQuestions = sqliteTable(
     runId: text("run_id"),
     taskId: text("task_id"),
     workspaceId: text("workspace_id"),
+    userId: text("user_id"),
     questionsJson: text("questions_json").notNull(),
     status: text("status").notNull().default("open"),
     answersJson: text("answers_json"),

@@ -2157,6 +2157,7 @@ export class BlueprintOrchestrator {
         workspaceId: task.workspaceId,
         kind: "blueprint_gate_opened",
         dedupeKey: `gate:${gate.id}:opened`,
+        ...(task.ownerUserId ? { userId: task.ownerUserId } : {}),
         payload: {
           taskId: task.id,
           gateId: gate.id,
@@ -2206,6 +2207,7 @@ export class BlueprintOrchestrator {
         workspaceId: task.workspaceId,
         kind: "blueprint_task_finished",
         dedupeKey: `task:${task.id}:${status}:${task.updatedAt}`,
+        ...(task.ownerUserId ? { userId: task.ownerUserId } : {}),
         payload: {
           taskId: task.id,
           status,
