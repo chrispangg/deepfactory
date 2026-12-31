@@ -97,17 +97,54 @@ function startServer({ hasSignIn = true, codeHost = "https://github.com", token 
     );
     return { status: response.status, data: (await response.json()) as T };
   };
+  let sharedWorkspacePromise: Promise<string> | null = null;
+  const sharedWorkspaceId = () =>
+    (sharedWorkspacePromise ??= (async () => {
+      const created = await call<{ workspace: { id: string } }>("/api/v1/workspaces", {
+        as: "alice",
+        body: { name: "Shared Workspace" },
+      });
+      if (created.status !== 201) {
+        throw new Error(`Could not create shared workspace: ${created.status}`);
+      }
+      const workspaceId = created.data.workspace.id;
+      for (const [email, role] of [
+        ["bob@example.com", "editor"],
+        ["vera@example.com", "viewer"],
+      ] as const) {
+        const added = await call<Record<string, unknown>>(
+          `/api/v1/workspaces/${workspaceId}/members`,
+          { as: "alice", body: { email, role } },
+        );
+        if (added.status !== 201) {
+          throw new Error(`Could not add ${email} to shared workspace: ${added.status}`);
+        }
+      }
+      return workspaceId;
+    })());
   const openApproval = async () => {
+    const workspaceId = await sharedWorkspaceId();
     const { data } = await call<{ openGate: GateRecord }>("/api/tasks", {
       as: "alice",
-      body: { prompt: "Add a database schema migration" },
+      body: { prompt: "Add a database schema migration", workspaceId },
     });
     return data.openGate;
   };
-  const addTask = (repo?: RunRepoSpec) =>
-    orchestrator.startTask(factory, { prompt: "Do it", ...(repo ? { repo } : {}) });
-  const addRun = (repo?: RunRepoSpec) =>
-    runEngine.enqueueRun({ prompt: "Do it", ...(repo ? { repo } : {}) }, { deferWake: true });
+  const addTask = async (repo?: RunRepoSpec) => {
+    const workspaceId = await sharedWorkspaceId();
+    return orchestrator.startTask(factory, {
+      prompt: "Do it",
+      workspaceId,
+      ...(repo ? { repo } : {}),
+    });
+  };
+  const addRun = async (repo?: RunRepoSpec) => {
+    const workspaceId = await sharedWorkspaceId();
+    return runEngine.enqueueRun(
+      { prompt: "Do it", workspaceId, ...(repo ? { repo } : {}) },
+      { deferWake: true },
+    );
+  };
   return { stateStore, harness, call, openApproval, addTask, addRun };
 }
 

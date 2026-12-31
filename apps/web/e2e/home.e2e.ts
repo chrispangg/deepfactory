@@ -1,5 +1,6 @@
 import type { APIRequestContext, Route } from "@playwright/test";
 import {
+  createSharedWorkspace,
   expect,
   expectNoSidewaysScroll,
   homeContent,
@@ -24,8 +25,16 @@ const section = (page: Page, name: string) => homeRegion(page, name);
 const promptBox = (page: Page) => page.getByRole("textbox", { name: "What needs doing?" });
 const searchFor = (text: string) => `/?${new URLSearchParams({ q: text }).toString()}`;
 
-async function createWaitingTask(request: APIRequestContext, headers = {}, prompt = title) {
-  const response = await request.post("/api/tasks", { data: { prompt }, headers });
+async function createWaitingTask(
+  request: APIRequestContext,
+  headers = {},
+  prompt = title,
+  workspaceId?: string,
+) {
+  const response = await request.post("/api/tasks", {
+    data: { prompt, ...(workspaceId ? { workspaceId } : {}) },
+    headers,
+  });
   const { openGate } = (await response.json()) as { openGate?: { id: string } };
   expect(openGate, "the sample factory pauses schema changes for approval").toBeTruthy();
 }
@@ -283,7 +292,13 @@ test.describe("with sign-in on", () => {
   test.use({ baseURL: AUTH_URL });
 
   test("viewers can look but not start or approve", async ({ page, request, consoleErrors }) => {
-    await createWaitingTask(request, { authorization: `Bearer ${OPERATOR_KEY}` });
+    const workspaceId = await createSharedWorkspace(
+      request,
+      OPERATOR_KEY,
+      `Viewer workspace ${title}`,
+      [{ email: "vera@example.com", role: "viewer" }],
+    );
+    await createWaitingTask(request, { authorization: `Bearer ${OPERATOR_KEY}` }, title, workspaceId);
     await signIn(page, VIEWER_KEY);
     await expect(row(page)).toBeVisible();
     await expect(page.getByRole("link", { name: `Open: ${title}` })).toBeVisible();

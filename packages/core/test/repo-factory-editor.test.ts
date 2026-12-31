@@ -321,20 +321,45 @@ function createTestServer(gitFixture: HttpGitFixture, tokenEnv: Record<string, s
   };
 
   const repoSpec: RunRepoSpec = { codeForge: "github", owner: "acme", name: "shop" };
+  let sharedWorkspacePromise: Promise<string> | null = null;
+  const sharedWorkspaceId = () =>
+    (sharedWorkspacePromise ??= (async () => {
+      const created = await request("/api/v1/workspaces", {
+        body: { name: "Repo Factory Editors" },
+      });
+      if (created.status !== 201) {
+        throw new Error(`Could not create shared workspace: ${JSON.stringify(created.body)}`);
+      }
+      const workspaceId = String((created.body.workspace as { id: string }).id);
+      for (const [email, role] of [
+        ["alice@example.com", "editor"],
+        ["bob@example.com", "editor"],
+      ] as const) {
+        const added = await request(`/api/v1/workspaces/${workspaceId}/members`, {
+          body: { email, role },
+        });
+        if (added.status !== 201) {
+          throw new Error(`Could not add ${email} to shared workspace: ${JSON.stringify(added.body)}`);
+        }
+      }
+      return workspaceId;
+    })());
 
   return {
     store,
     request,
     startRepoTask: async (): Promise<RunTaskOutcome> => {
+      const workspaceId = await sharedWorkspaceId();
       const reply = await request("/api/tasks", {
-        body: { prompt: "Test storefront run", repo: repoSpec },
+        body: { prompt: "Test storefront run", repo: repoSpec, workspaceId },
       });
       if (reply.status !== 201) throw new Error(JSON.stringify(reply.body));
       return reply.body as unknown as RunTaskOutcome;
     },
     startRepoRun: async (): Promise<RunRecord> => {
+      const workspaceId = await sharedWorkspaceId();
       const reply = await request("/api/v1/runs?sync=true", {
-        body: { prompt: "Test standalone repo run", repo: repoSpec },
+        body: { prompt: "Test standalone repo run", repo: repoSpec, workspaceId },
       });
       if (reply.status !== 201) throw new Error(JSON.stringify(reply.body));
       return reply.body.run as RunRecord;

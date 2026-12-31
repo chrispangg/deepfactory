@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { ADMIN_KEY, OPERATOR_KEY, VIEWER_KEY } from "./servers";
 
 export { expect, type Page };
@@ -51,6 +51,31 @@ export async function expectNoSidewaysScroll(page: Page) {
       .map((link) => link.textContent),
   );
   expect(cutOff).toEqual([]);
+}
+
+/** Creates a shared workspace owned by `ownerKey` and adds the given members. */
+export async function createSharedWorkspace(
+  request: APIRequestContext,
+  ownerKey: string,
+  name: string,
+  members: Array<{ email: string; role: "owner" | "editor" | "viewer" }>,
+): Promise<string> {
+  const headers = { authorization: `Bearer ${ownerKey}` };
+  const created = await request.post("/api/v1/workspaces", { headers, data: { name } });
+  const createdBody = await created.text();
+  expect(created.status(), createdBody).toBe(201);
+  const workspaceId = String(
+    (JSON.parse(createdBody) as { workspace: { id: string } }).workspace.id,
+  );
+  for (const member of members) {
+    const added = await request.post(`/api/v1/workspaces/${workspaceId}/members`, {
+      headers,
+      data: member,
+    });
+    const addedBody = await added.text();
+    expect(added.status(), addedBody).toBe(201);
+  }
+  return workspaceId;
 }
 
 /** Static hosting has no API, which is what puts the app in sample-data mode. */

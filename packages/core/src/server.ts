@@ -3103,16 +3103,16 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const limit = Number.isFinite(limitParam) ? limitParam : 50;
       const getRepo = (task: TaskRecord) => task.triggerPayload?._repo as RunRepoSpec | undefined;
       let listedTasks = repoParam
-        ? (await keepWithRepo(repoParam, await deps.stateStore.listTasks(REPO_FILTER_DEPTH), getRepo)).slice(0, limit)
+        ? await keepWithRepo(repoParam, await deps.stateStore.listTasks(REPO_FILTER_DEPTH), getRepo)
         : await deps.stateStore.listTasks(Math.max(limit, 100));
       if (isAuthEnforced) {
         const filteredTasks: TaskRecord[] = [];
         for (const task of listedTasks) {
           if (await canReadTaskRecord(task)) filteredTasks.push(task);
         }
-        listedTasks = filteredTasks.slice(0, limit);
+        listedTasks = filteredTasks;
       }
-      const tasks = listedTasks;
+      const tasks = listedTasks.slice(0, limit);
       const items: TaskListItem[] = await Promise.all(
         tasks.map(async (task) => {
           const [runs, gates, scores, missingScores] = await Promise.all([
@@ -5683,13 +5683,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         for (const run of runs) {
           if (await canReadRunRecord(run)) allowedRuns.push(run);
         }
-        runs = allowedRuns.slice(0, limit);
+        runs = allowedRuns;
       }
-      return jsonResponse({
-        runs: repoParam
-          ? (await keepWithRepo(repoParam, runs, (run) => run.repoSpec)).slice(0, limit)
-          : runs,
-      });
+      const matchingRuns = repoParam
+        ? await keepWithRepo(repoParam, runs, (run) => run.repoSpec)
+        : runs;
+      return jsonResponse({ runs: matchingRuns.slice(0, limit) });
     }
 
     if (pathname === "/api/v1/runs" && req.method === "POST") {

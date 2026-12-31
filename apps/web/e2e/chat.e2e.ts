@@ -1,5 +1,6 @@
 import type { APIRequestContext, Locator } from "@playwright/test";
 import {
+  createSharedWorkspace,
   expect,
   expectNoSidewaysScroll,
   openHomeDrawer,
@@ -22,8 +23,16 @@ async function startRun(request: APIRequestContext, prompt: string): Promise<str
 }
 
 /** Starts a Blueprint. A schema change makes the sample factory stop for approval. */
-async function startTask(request: APIRequestContext, prompt: string, headers = {}) {
-  const response = await request.post("/api/tasks", { data: { prompt }, headers });
+async function startTask(
+  request: APIRequestContext,
+  prompt: string,
+  headers = {},
+  workspaceId?: string,
+) {
+  const response = await request.post("/api/tasks", {
+    data: { prompt, ...(workspaceId ? { workspaceId } : {}) },
+    headers,
+  });
   return (await response.json()) as { task: { id: string }; openGate?: { id: string } };
 }
 
@@ -531,9 +540,18 @@ test.describe("with sign-in on", () => {
   test.use({ baseURL: AUTH_URL });
 
   test("viewers can read a chat but not act on it", async ({ page, request, consoleErrors, isMobile }) => {
-    const { task } = await startTask(request, "Add a database schema migration for seats", {
-      authorization: `Bearer ${OPERATOR_KEY}`,
-    });
+    const workspaceId = await createSharedWorkspace(
+      request,
+      OPERATOR_KEY,
+      "Viewer chat workspace",
+      [{ email: "vera@example.com", role: "viewer" }],
+    );
+    const { task } = await startTask(
+      request,
+      "Add a database schema migration for seats",
+      { authorization: `Bearer ${OPERATOR_KEY}` },
+      workspaceId,
+    );
     await signIn(page, VIEWER_KEY);
     if (isMobile) await openHomeDrawer(page);
     await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();
