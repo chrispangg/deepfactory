@@ -159,7 +159,11 @@ You may use one of these, you may use several, it is unlikely you will use all o
 
 Concrete evidence that the change works. Show a before and after.
 
-Screenshots are S-tier - when the environment is set up for it and the change is visual.
+**Include images almost always** — at least one image in the PR body, even for backend/architecture changes:
+
+- **UI or workflow changes:** real before/after screenshots (Playwright Chromium), or a short GIF/video. Commit them under `docs/prototypes/<feature>/` and embed raw GitHub URLs (`https://github.com/<owner>/<repo>/blob/<sha-or-branch>/<path>?raw=true`). No hand-drawn mockups when real screenshots are possible.
+- **Backend, schema, auth, protocol, or architecture changes:** commit a rendered architecture/flow/ACL diagram image (PNG or SVG, e.g. rendered from HTML with Chromium) or a real screenshot of the CLI/API output, and embed it in `## Summary` or `## Evidence`. A diagram image makes the model or migration easy to review at a glance.
+- Keep exact command output as the A-tier execution evidence alongside the image; state **Before:** and **After:** clearly.
 
 Execution-based evidence is A-tier. Test results, console output. Show the exact test that now fails and passes, using pseudocode.
 
