@@ -53,6 +53,8 @@ COPY --from=deps /app/package.json /app/bun.lock /app/tsconfig.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY packages ./packages
 COPY apps/cli ./apps/cli
+# Bundled agent skills imported as text by apps/cli/src/skill-content.ts (resolved at runtime).
+COPY .agents ./.agents
 # The CLI prints chats with the web app's own code.
 COPY apps/web/package.json ./apps/web/package.json
 COPY apps/web/src ./apps/web/src
