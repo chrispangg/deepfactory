@@ -249,6 +249,10 @@ export function RequestSidebar({
     [requests, settledState],
   );
   const groups = useMemo(() => groupRequests(active, isOpened), [active, isOpened]);
+  const doneIds = useMemo(
+    () => new Set(groupRequests(requests, isOpened).done.map((request) => request.id)),
+    [requests, isOpened],
+  );
   const visibleWorkspaces = useMemo(
     () => (workspaces ?? []).filter((item) => item.factory.status !== "archived"),
     [workspaces],
@@ -410,7 +414,7 @@ export function RequestSidebar({
                   key={request.id}
                   request={request}
                   currentId={currentId}
-                  showProgress
+                  showProgress={!doneIds.has(request.id)}
                   isSettled
                   onUnsettle={() => {
                     unsettle(request.id);
@@ -440,6 +444,10 @@ export function RequestSidebar({
                   request={request}
                   currentId={currentId}
                   showProgress={false}
+                  onSettle={() => {
+                    settle(request);
+                    setSettledNotice({ id: request.id, title: request.title });
+                  }}
                 />
               ))}
             </Group>

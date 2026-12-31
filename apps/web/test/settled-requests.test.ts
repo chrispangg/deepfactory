@@ -62,6 +62,36 @@ describe("settled requests", () => {
     ).toEqual({ settled: { a: at(5) } });
   });
 
+  test("settling done work hides it from the Done partition and un-settle restores it", () => {
+    const done = { ...request("run-done", 5), state: "done" as const };
+    const donePr = { ...request("task-done-pr", 7), state: "pr" as const };
+    const doneList = [done, donePr];
+
+    const state = withSettled(NOTHING_SETTLED, done);
+    expect(partitionSettled(doneList, state)).toEqual({
+      active: [donePr],
+      settled: [done],
+    });
+
+    const restored = withoutSettled(state, done.id);
+    expect(partitionSettled(doneList, restored)).toEqual({
+      active: doneList,
+      settled: [],
+    });
+  });
+
+  test("settled done work resurfaces automatically when its timestamp changes", () => {
+    const done = { ...request("run-done", 5), state: "done" as const };
+    const state = withSettled(NOTHING_SETTLED, done);
+    const updated = { ...done, since: at(9) };
+
+    expect(partitionSettled([updated], state)).toEqual({
+      active: [updated],
+      settled: [],
+    });
+    expect(isSettled(state, updated)).toBe(false);
+  });
+
   test("sample mode uses isolated storage", () => {
     expect(settledStorageKey(false)).toBe(SETTLED_STORAGE_KEY);
     expect(settledStorageKey(true)).toBe(`${SETTLED_STORAGE_KEY}:sample`);
