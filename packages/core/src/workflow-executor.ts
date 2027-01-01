@@ -3,7 +3,6 @@ import type {
   NormalizedEvent,
   RunRecord,
   StateStore,
-  UsageMetrics,
   WorkflowJobRecord,
   WorkflowStepRecord,
 } from "@deepagentsdk/factory-protocol";
@@ -24,6 +23,12 @@ import {
   WorkflowScriptError,
   type WorkflowScriptRuntimeLimits,
 } from "./workflow-runtime.ts";
+import {
+  cancelWorkflowSteps,
+  finalizeCancelledWorkflowJob,
+  settleWorkflowStep,
+  type WorkflowLifecycleRuntime,
+} from "./workflow-lifecycle.ts";
 
 /** A step's `changes: "apply"` merge failed (conflicts, missing workspace, etc.). */
 export class WorkflowApplyError extends Error {
@@ -136,56 +141,14 @@ export async function cancelWorkflowJob(options: {
   if (!job) return null;
   if (job.status !== "queued" && job.status !== "running") return job;
   const reason = options.reason ?? "Workflow job was cancelled.";
-  const at = new Date().toISOString();
-  const updated = await stateStore.updateWorkflowJob(job.id, {
-    status: "cancelled",
-    finishedAt: at,
-    updatedAt: at,
-    leaseOwner: null,
-    leaseExpiresAt: null,
+  return finalizeCancelledWorkflowJob({
+    stateStore,
+    emit: (event) => runEngine.emitRunEvent(job.parentRunId, event),
+    cancelRun: (runId) => runEngine.cancelRun(runId),
+    job,
+    reason,
+    finishedAt: new Date().toISOString(),
   });
-  const steps = await stateStore.listWorkflowSteps(job.id);
-  for (const step of steps) {
-    if (step.status === "running" || step.status === "pending") {
-      await stateStore.updateWorkflowStep(step.id, {
-        status: "cancelled",
-        finishedAt: at,
-        error: reason,
-      });
-      await runEngine.emitRunEvent(job.parentRunId, {
-        kind: "workflow_step_completed",
-        jobId: job.id,
-        stepId: step.id,
-        ordinal: step.ordinal,
-        worker: step.workerName,
-        status: "cancelled",
-        ...(step.childRunId ? { childRunId: step.childRunId } : {}),
-        error: reason,
-      });
-    }
-    if (step.childRunId) {
-      const child = await stateStore.getRun(step.childRunId);
-      if (
-        child &&
-        (child.status === "queued" ||
-          child.status === "running" ||
-          child.status === "paused_on_gate")
-      ) {
-        try {
-          await runEngine.cancelRun(child.id);
-        } catch {
-          // The child may have finished between reading it and cancelling it.
-        }
-      }
-    }
-  }
-  await runEngine.emitRunEvent(job.parentRunId, {
-    kind: "workflow_job_completed",
-    jobId: job.id,
-    status: "cancelled",
-    error: reason,
-  });
-  return updated;
 }
 
 interface JobContext {
@@ -570,49 +533,24 @@ export class WorkflowExecutor {
       ...(safeError ? { error: safeError } : {}),
     });
     if (status !== "completed") {
-      await this.cancelRunningChildren(ctx, safeError ?? (status === "cancelled" ? "Workflow was cancelled." : "Workflow failed."));
+      const reason =
+        safeError ?? (status === "cancelled" ? "Workflow was cancelled." : "Workflow failed.");
+      const steps = await cancelWorkflowSteps({
+        ...this.lifecycleFor(ctx),
+        jobId: ctx.job.id,
+        reason,
+      });
+      for (const step of steps) ctx.steps.set(step.ordinal, step);
     }
     return updated;
   }
 
-  private async cancelRunningChildren(ctx: JobContext, reason: string): Promise<void> {
-    const at = new Date().toISOString();
-    for (const step of [...ctx.steps.values()]) {
-      if (!step.childRunId) continue;
-      const child = await this.stateStore.getRun(step.childRunId);
-      if (
-        child &&
-        (child.status === "queued" ||
-          child.status === "running" ||
-          child.status === "paused_on_gate")
-      ) {
-        try {
-          await this.runEngine.cancelRun(child.id);
-        } catch {
-          // Already finished.
-        }
-      }
-      if (step.status === "running" || step.status === "pending") {
-        const updated = await this.stateStore.updateWorkflowStep(step.id, {
-          status: "cancelled",
-          finishedAt: at,
-          error: reason,
-        });
-        if (updated) {
-          ctx.steps.set(step.ordinal, updated);
-          await ctx.emit({
-            kind: "workflow_step_completed",
-            jobId: ctx.job.id,
-            stepId: step.id,
-            ordinal: step.ordinal,
-            worker: step.workerName,
-            status: "cancelled",
-            childRunId: step.childRunId,
-            error: reason,
-          });
-        }
-      }
-    }
+  private lifecycleFor(ctx: JobContext): WorkflowLifecycleRuntime {
+    return {
+      stateStore: this.stateStore,
+      emit: ctx.emit,
+      cancelRun: (runId) => this.runEngine.cancelRun(runId),
+    };
   }
 
   private async acquireTurn(ctx: JobContext): Promise<() => void> {
@@ -900,23 +838,15 @@ export class WorkflowExecutor {
     status: "failed" | "cancelled",
   ): Promise<WorkflowStepRecord> {
     const safe = this.safeError(ctx.rootRunId, message);
-    const finishedAt = new Date().toISOString();
-    const updated = (await this.stateStore.updateWorkflowStep(step.id, {
-      status,
-      error: safe,
-      finishedAt,
-    }))!;
+    const updated =
+      (await settleWorkflowStep({
+        stateStore: this.stateStore,
+        emit: ctx.emit,
+        step,
+        status,
+        error: safe,
+      })) ?? step;
     ctx.steps.set(step.ordinal, updated);
-    await ctx.emit({
-      kind: "workflow_step_completed",
-      jobId: ctx.job.id,
-      stepId: step.id,
-      ordinal: step.ordinal,
-      worker: step.workerName,
-      status,
-      ...(updated.childRunId ? { childRunId: updated.childRunId } : {}),
-      error: safe,
-    });
     return updated;
   }
 
@@ -927,7 +857,7 @@ export class WorkflowExecutor {
     callHash: string,
     childRunId: string,
   ): Promise<unknown> {
-    const { rootRunId, controller, job } = ctx;
+    const { rootRunId, controller } = ctx;
     const child = await this.waitForChild(ctx, childRunId, call.timeoutSec);
     if (child.status !== "succeeded") {
       const error =
@@ -935,24 +865,16 @@ export class WorkflowExecutor {
           ? `Child run ${child.id} failed${child.errorCode ? ` (${child.errorCode})` : ""}${child.errorMessage ? `: ${child.errorMessage}` : "."}`
           : `Child run ${child.id} was cancelled.`;
       const safe = this.safeError(rootRunId, error);
-      const updated = (await this.stateStore.updateWorkflowStep(step.id, {
-        status: child.status === "cancelled" ? "cancelled" : "failed",
-        error: safe,
-        ...(child.usage ? { usage: child.usage } : {}),
-        finishedAt: new Date().toISOString(),
-      }))!;
+      const updated =
+        (await settleWorkflowStep({
+          stateStore: this.stateStore,
+          emit: ctx.emit,
+          step,
+          status: child.status === "cancelled" ? "cancelled" : "failed",
+          error: safe,
+          ...(child.usage ? { usage: child.usage } : {}),
+        })) ?? step;
       ctx.steps.set(step.ordinal, updated);
-      await ctx.emit({
-        kind: "workflow_step_completed",
-        jobId: job.id,
-        stepId: step.id,
-        ordinal: step.ordinal,
-        worker: call.worker,
-        status: updated.status === "cancelled" ? "cancelled" : "failed",
-        childRunId: child.id,
-        error: safe,
-        ...(child.usage ? { usage: child.usage } : {}),
-      });
       throw new Error(safe);
     }
 
@@ -964,24 +886,16 @@ export class WorkflowExecutor {
           rootRunId,
           `Child run ${child.id} succeeded without structured output.`,
         );
-        const updated = (await this.stateStore.updateWorkflowStep(step.id, {
-          status: "failed",
-          error: safe,
-          ...(child.usage ? { usage: child.usage } : {}),
-          finishedAt: new Date().toISOString(),
-        }))!;
+        const updated =
+          (await settleWorkflowStep({
+            stateStore: this.stateStore,
+            emit: ctx.emit,
+            step,
+            status: "failed",
+            error: safe,
+            ...(child.usage ? { usage: child.usage } : {}),
+          })) ?? step;
         ctx.steps.set(step.ordinal, updated);
-        await ctx.emit({
-          kind: "workflow_step_completed",
-          jobId: job.id,
-          stepId: step.id,
-          ordinal: step.ordinal,
-          worker: call.worker,
-          status: "failed",
-          childRunId: child.id,
-          error: safe,
-          ...(child.usage ? { usage: child.usage } : {}),
-        });
         throw new Error(safe);
       }
       result = structured;
@@ -1029,24 +943,17 @@ export class WorkflowExecutor {
     }
 
     const safeResult = this.runEngine.redactForRun(rootRunId, result);
-    const updated = (await this.stateStore.updateWorkflowStep(step.id, {
-      status: "succeeded",
-      result: safeResult,
-      error: null,
-      ...(child.usage ? { usage: child.usage } : {}),
-      finishedAt: new Date().toISOString(),
-    }))!;
+    const updated =
+      (await settleWorkflowStep({
+        stateStore: this.stateStore,
+        emit: ctx.emit,
+        step,
+        status: "succeeded",
+        result: safeResult,
+        error: null,
+        ...(child.usage ? { usage: child.usage } : {}),
+      })) ?? step;
     ctx.steps.set(step.ordinal, updated);
-    await ctx.emit({
-      kind: "workflow_step_completed",
-      jobId: job.id,
-      stepId: step.id,
-      ordinal: step.ordinal,
-      worker: call.worker,
-      status: "succeeded",
-      childRunId: child.id,
-      ...(child.usage ? { usage: child.usage } : {}),
-    });
     void callHash;
     return result;
   }

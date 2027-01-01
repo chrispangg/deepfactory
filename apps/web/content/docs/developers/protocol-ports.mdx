@@ -173,8 +173,8 @@ All coding harnesses and orchestrator transitions normalize onto a single discri
 | `workflow_phase` | `jobId`, `title`, `atOrdinal?` | `WorkflowExecutor` (`phase()`) |
 | `workflow_log` | `jobId`, `message` | `WorkflowExecutor` (`log()`) |
 | `workflow_step_started` | `jobId`, `stepId`, `ordinal`, `worker`, `title?`, `childRunId?` | `WorkflowExecutor` |
-| `workflow_step_completed` | `jobId`, `stepId`, `ordinal`, `worker`, `status`, `childRunId?`, `error?`, `usage?` | `WorkflowExecutor` / cancellation |
-| `workflow_job_completed` | `jobId`, `status`, `error?` | `WorkflowExecutor` / cancellation |
+| `workflow_step_completed` | `jobId`, `stepId`, `ordinal`, `worker`, `status`, `childRunId?`, `error?`, `usage?` | `workflow-lifecycle.ts` (`settleWorkflowStep`, from `WorkflowExecutor` / cancellation) |
+| `workflow_job_completed` | `jobId`, `status`, `error?` | `WorkflowExecutor` / `workflow-lifecycle.ts` (`finalizeCancelledWorkflowJob`) |
 
 Workflow events are persisted on the root run and pass through `SecretRedactor` like other run events; old clients ignore unknown kinds. Inline subagent lifecycle/transcript events are persisted on the parent run and redacted recursively. Each completed/active subagent also has an `InlineSubagentRecord` in `run.outputs.inlineSubagents` (separate from `RunRecord`s of child runs).
 

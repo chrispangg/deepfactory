@@ -218,6 +218,20 @@ export {
   type WorkflowExecutorOptions,
 } from "./workflow-executor.ts";
 export {
+  cancelChildRunIfActive,
+  cancelWorkflowSteps,
+  finalizeCancelledWorkflowJob,
+  settleWorkflowStep,
+  type CancelChildRunIfActiveOptions,
+  type CancelWorkflowStepsOptions,
+  type FinalizeCancelledWorkflowJobOptions,
+  type SettleWorkflowStepOptions,
+  type WorkflowEventEmitter,
+  type WorkflowLifecycleRuntime,
+  type WorkflowStepRuntime,
+  type WorkflowStepTerminalStatus,
+} from "./workflow-lifecycle.ts";
+export {
   buildMultiAgentSystemPromptHint,
   createRunScopedToken,
   MULTI_AGENT_MCP_PATH,
