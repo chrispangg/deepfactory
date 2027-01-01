@@ -92,6 +92,25 @@ triggers:
 ```
 
 `CronScheduler` runs automatically inside `deepfactory serve` and uses durable delivery keys so restarts or multi-replica deployments never fire the same UTC minute twice.
+### Factory Cron Jobs (Schedules)
+
+Factory `factory.yaml` automations are declarative and bound to the compiled definition. To create a recurring cron job for a managed **Factory** without editing YAML, use **Factory Schedules** from the CLI, the Factory Manager UI (`/manager` → **Schedules** tab), or `/api/v1/factories/:id/schedules`:
+
+```bash
+deepfactory schedule create --factory storefront --name nightly-audit \
+  --cron "0 2 * * *" --kind agent --worker implementer \
+  --prompt "Audit the docs and open a PR for broken links"
+
+deepfactory schedule create --factory storefront --name weekly-release \
+  --cron "0 9 * * 1" --kind blueprint --prompt "Prepare the weekly release notes"
+
+deepfactory schedule list --factory storefront
+deepfactory schedule run nightly-audit --factory storefront
+deepfactory schedule update nightly-audit --factory storefront --disabled
+```
+
+Each schedule stores a Factory-scoped launch configuration (kind `agent` or `blueprint`, prompt, optional title, repo, worker/harness/model/reasoning level/runner for Agent Runs, start stage for Blueprint Runs, and budget). Schedules are validated when created or edited and again when they fire; a run that fails validation records its error in `lastError` without stopping the scheduler. The server ticker fires due schedules in UTC, records `lastRunAt`/`lastRunId`, and uses durable per-minute delivery keys so restarts and multi-replica deployments never start the same scheduled run twice. With sign-in enabled, reading schedules needs Factory `read`; creating, editing, pausing, running, or deleting them needs `manageRuns` (Factory `owner` or `manager`).
+
 
 ## Manual Triggering & Delivery Inspector
 

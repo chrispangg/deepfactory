@@ -75,3 +75,10 @@
 
 - `organization_factory_settings` (`allowTeamDefinitionOverride` default false), `team_factory_overrides`, and `factory_resolution_json` on Tasks/Blueprint Runs/Runs on SQLite + PostgreSQL migration `0027_org_team_factory_definitions_pg.sql`; org/team/Patch validation (`validateOnly`), `TEAM_OVERRIDE_DISABLED`, ignored stored overrides, precedence repo → Factory explicit → team override → organization default → instance, standalone private Factory server-default resolution, Task/Run pinning and child/stage inheritance: `packages/core/test/org-factories.test.ts`, `packages/adapter-store-drizzle/test/org-factory.test.ts`.
 - Control Plane `/settings/factories` org default Factory definition editor, **Allow teams to override** toggle, team override editor disabled/enabled, effective Factory display, and `/manager` effective Factory header/settings/run panel: `apps/web/e2e/org-factories.e2e.ts` with Chromium screenshots under `docs/prototypes/p2-3-org-factories/`.
+
+## Factory Schedules
+
+- `deepfactory schedule <list|show|create|update|delete|run>` manages Factory cron jobs; UI `/manager` → **Schedules** tab supports create/edit, run now, pause/resume, delete.
+- A schedule starts an Agent Run or Blueprint Run at a 5-field UTC cron time; launch config is validated on create/update and at fire time, recorded in `lastRunId`/`lastError`.
+- Auth: read needs `read`; mutations/run need `manageRuns` (owner/manager); viewer/approver read-only. Tick uses durable per-minute delivery keys; `handler.tickFactorySchedules(now)` is testable.
+- Tests: `packages/core/test/factory-schedules.test.ts`, `apps/cli/test/schedule-cli.test.ts`, `packages/adapter-store-drizzle/test/factory-schedules-store.test.ts`.

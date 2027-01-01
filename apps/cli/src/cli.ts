@@ -66,6 +66,7 @@ import { runLibraryCommand } from "./library-commands.ts";
 import { formatNormalizedEvent, formatRunScores } from "./run-format.ts";
 import { runBlueprintCommand, runRunsCommand } from "./runs-commands.ts";
 import { runTaskCommand } from "./task-commands.ts";
+import { runScheduleCommand } from "./schedule-commands.ts";
 import { findUnusedEnvFiles, loadEnvFile, useBothSettingNames } from "./env-file.ts";
 import { resolveFactoryDir } from "./factory-dir.ts";
 import { printCommandHelp, printGlobalHelp } from "./help.ts";
@@ -187,6 +188,7 @@ const VALUE_FLAGS = new Set([
   "run",
   "limit",
   "agent",
+  "cron",
 ]);
 
 const REPEATABLE_FLAGS = new Set([
@@ -548,6 +550,7 @@ const SERVER_COMMANDS = new Set([
   "agent",
   "task",
   "factory",
+  "schedule",
   "runs",
   "library",
   "gate",
@@ -610,6 +613,7 @@ const KNOWN_COMMANDS = [
   "agent",
   "task",
   "factory",
+  "schedule",
   "runs",
   "blueprint",
   "library",
@@ -665,6 +669,12 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
     ...REMOTE_SERVER_FLAGS, "local", "status", "messages", "after-seq", "name", "goal", "goal-file",
     "instructions", "instructions-file", "repo", "definition-mode", "definition-name", "expected-version",
     "add-repo", "remove-repo",
+  ],
+  schedule: [
+    ...REMOTE_SERVER_FLAGS, "factory", "name", "cron", "description", "description-file", "clear-description",
+    "enabled", "disabled", "kind", "worker", "harness", "model", "reasoning-level", "runner", "start-stage",
+    "prompt", "prompt-file", "title", "repo", "max-run-tokens", "max-run-cost-usd", "max-task-tokens",
+    "max-task-cost-usd",
   ],
   task: [
     ...REMOTE_SERVER_FLAGS, "local", "max-task-tokens", "max-task-cost-usd", "max-run-tokens", "max-run-cost-usd",
@@ -785,7 +795,7 @@ function factorySelectorMode(
   flags: Record<string, string | boolean>,
   positional: string[],
 ): boolean {
-  if (command === "factory" || command === "library" || command === "inbox" || command === "blueprint") {
+  if (command === "factory" || command === "schedule" || command === "library" || command === "inbox" || command === "blueprint") {
     return true;
   }
   if (command === "task") {
@@ -1065,6 +1075,9 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
 
   if (command === "factory") {
     return runFactoryCommand(io, positional, flags, repeated, exitMode, argv);
+  }
+  if (command === "schedule") {
+    return runScheduleCommand(io, positional, flags, repeated, exitMode, argv);
   }
   if (command === "library") {
     return runLibraryCommand(io, positional, flags, repeated, exitMode, argv);

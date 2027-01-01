@@ -17,3 +17,7 @@
 - The CLI built as one file, run without Bun from a hostile folder: `apps/cli/test/one-file.test.ts`. It only covers the system it runs on. After changing `apps/cli/scripts/build-file.ts`, also run `bun run build:web && bun run build:cli --all` and try the Linux file on a machine with only `git`.
 
 `verify` doesn't check the Compose files or the image. After changing a setting there, start Compose with only the old name set, then only the new one, and check that `/api/health` says `"authEnabled":true` when API keys are set.
+
+## Schedule CLI
+
+- `deepfactory schedule` is registered in `KNOWN_COMMANDS`/`SERVER_COMMANDS`/`COMMAND_FLAGS`/`help.ts`/`docs-agents.ts`/`api-catalog.ts` with `--cron` as a value flag and `--enabled`/`--disabled` booleans. `factory.yaml` automation schedules remain unchanged; Factory Schedules are persisted via the API.

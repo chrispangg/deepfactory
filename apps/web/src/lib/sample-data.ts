@@ -3765,3 +3765,7 @@ export const SAMPLE_AUDIT_EVENTS: AuditEvent[] = [
     metadata: { masked: "••••7Qk2" },
   },
 ];
+
+export function getSampleFactorySchedules(_factoryId: string): import("@/types/api").FactoryScheduleRecord[] {
+  return [];
+}

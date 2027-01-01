@@ -263,6 +263,7 @@ export {
   CronScheduler,
   formatUtcMinuteKey,
   matchesCron,
+  nextCronOccurrence,
   parseCronExpression,
   type CronSchedulerOptions,
   type ParsedCron,

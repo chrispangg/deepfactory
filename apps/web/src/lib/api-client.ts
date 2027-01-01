@@ -86,6 +86,10 @@ import type {
   NotificationUpdateRequest,
   AuditEventListResponse,
   AuditQuery,
+  CreateFactoryScheduleRequest,
+  UpdateFactoryScheduleRequest,
+  FactoryScheduleRecord,
+  FactoryScheduleRunResponse,
 } from "@/types/api";
 
 export type AuthRole =
@@ -1064,6 +1068,36 @@ export const api = {
       unavailable: html || !parsed.ok,
     });
   },
+
+  // Factory Schedules (cron jobs that start Agent or Blueprint Runs)
+  listFactorySchedules: (factoryId: string) =>
+    requestJson<{ schedules: FactoryScheduleRecord[] }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/schedules`,
+    ),
+  createFactorySchedule: (factoryId: string, body: CreateFactoryScheduleRequest) =>
+    requestJson<{ schedule: FactoryScheduleRecord }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/schedules`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  updateFactorySchedule: (
+    factoryId: string,
+    scheduleId: string,
+    body: UpdateFactoryScheduleRequest,
+  ) =>
+    requestJson<{ schedule: FactoryScheduleRecord }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/schedules/${encodeURIComponent(scheduleId)}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+    ),
+  deleteFactorySchedule: (factoryId: string, scheduleId: string) =>
+    requestJson<{ ok: boolean; deleted: boolean; id: string }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/schedules/${encodeURIComponent(scheduleId)}`,
+      { method: "DELETE" },
+    ),
+  runFactorySchedule: (factoryId: string, scheduleId: string) =>
+    requestJson<FactoryScheduleRunResponse>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/schedules/${encodeURIComponent(scheduleId)}/run`,
+      { method: "POST" },
+    ),
 
   // Workspace Project Task Board (/api/v1/factories/:id/tasks)
   listTasks: (

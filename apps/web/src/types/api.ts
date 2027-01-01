@@ -1250,6 +1250,81 @@ export interface UpdateFactoryRequest {
   expectedVersion?: number;
 }
 
+export type FactoryScheduleKind = "agent" | "blueprint";
+
+export interface FactoryScheduleLaunch {
+  prompt: string;
+  title?: string;
+  repo?: RunRepoSpec;
+  worker?: string;
+  harness?: string;
+  model?: string;
+  reasoningLevel?: string;
+  runner?: string;
+  startStage?: string;
+  budget?: TaskBudget | { maxRunTokens?: number; maxRunCostUsd?: number };
+}
+
+export interface FactoryScheduleRecord {
+  id: string;
+  factoryId: string;
+  name: string;
+  description?: string;
+  cron: string;
+  enabled: boolean;
+  kind: FactoryScheduleKind;
+  launch: FactoryScheduleLaunch;
+  lastRunAt?: string;
+  lastRunId?: string;
+  lastError?: string | null;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  nextRunAt?: string | null;
+}
+
+export interface CreateFactoryScheduleRequest {
+  name: string;
+  cron: string;
+  kind: FactoryScheduleKind;
+  prompt: string;
+  description?: string;
+  enabled?: boolean;
+  title?: string;
+  repo?: RunRepoSpec;
+  worker?: string;
+  harness?: string;
+  model?: string;
+  reasoningLevel?: string;
+  runner?: string;
+  startStage?: string;
+  budget?: TaskBudget | { maxRunTokens?: number; maxRunCostUsd?: number };
+}
+
+export interface UpdateFactoryScheduleRequest {
+  name?: string;
+  cron?: string;
+  description?: string | null;
+  enabled?: boolean;
+  kind?: FactoryScheduleKind;
+  prompt?: string | null;
+  title?: string | null;
+  repo?: RunRepoSpec | null;
+  worker?: string | null;
+  harness?: string | null;
+  model?: string | null;
+  reasoningLevel?: string | null;
+  runner?: string | null;
+  startStage?: string | null;
+  budget?: TaskBudget | { maxRunTokens?: number; maxRunCostUsd?: number } | null;
+}
+
+export interface FactoryScheduleRunResponse {
+  schedule: FactoryScheduleRecord;
+  run: RunRecord | BlueprintRunRecord;
+  kind: FactoryScheduleKind;
+}
+
 // Workspace Project Task Board (/api/v1/workspaces/:id/tasks)
 export type TaskStatus =
   | "queued"

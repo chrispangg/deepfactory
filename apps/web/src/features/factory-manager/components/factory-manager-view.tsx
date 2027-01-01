@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowLeft,
   BookOpen,
+  CalendarClock,
   Check,
   FolderGit2,
   Kanban,
@@ -101,6 +102,7 @@ import { WorkerInspectorDrawer } from "./worker-inspector-drawer";
 import { WorkspaceLibraryPanel } from "./workspace-library-panel";
 import { WorkspaceMessageList } from "./workspace-message-list";
 import { WorkspaceRunsPanel } from "./workspace-runs-panel";
+import { WorkspaceSchedulesPanel } from "./workspace-schedules-panel";
 import { WorkspaceSettingsPanel } from "./workspace-settings-panel";
 import { type TaskBoardViewMode, WorkspaceTasksPanel } from "./workspace-tasks-panel";
 
@@ -114,6 +116,7 @@ const BASE_PANELS = [
   { kind: "tasks", label: "Tasks", icon: Kanban },
   { kind: "library", label: "Library", icon: BookOpen },
   { kind: "runs", label: "Runs", icon: Layers },
+  { kind: "schedules", label: "Schedules", icon: CalendarClock },
   { kind: "settings", label: "Settings", icon: SlidersHorizontal },
 ] as const;
 
@@ -162,7 +165,7 @@ function tileFromId(id: string): MultiplexerTile | null {
     const targetId = id.slice(INSPECTOR_PREFIX.length);
     return targetId ? { id, kind: "inspector", targetId } : null;
   }
-  if (id === "tasks" || id === "library" || id === "runs" || id === "settings") {
+  if (id === "tasks" || id === "library" || id === "runs" || id === "schedules" || id === "settings") {
     return { id, kind: id };
   }
   return null;
@@ -324,6 +327,7 @@ const PANEL_ARIA_LABELS: Record<MultiplexerTileKind, string> = {
   runs: "Factory runs panel",
   tasks: "Factory tasks panel",
   library: "Factory library panel",
+  schedules: "Factory schedules panel",
   settings: "Factory settings panel",
   inspector: "Worker inspector panel",
 };
@@ -939,6 +943,8 @@ export function FactoryManagerView({
           return { label: "Tasks", icon: Kanban, count: projectTasks.length };
         case "library":
           return { label: "Library", icon: BookOpen, count: documents.length };
+        case "schedules":
+          return { label: "Schedules", icon: CalendarClock };
         case "settings":
           return { label: "Settings", icon: SlidersHorizontal };
         case "inspector": {
@@ -1194,6 +1200,16 @@ export function FactoryManagerView({
             },
           })}
         </WorkerInspectorDrawer>
+      );
+    }
+    if (tile.kind === "schedules") {
+      return (
+        <WorkspaceSchedulesPanel
+          factoryId={workspace.id}
+          isSampleMode={isSampleMode}
+          canWrite={canManageRuns}
+          repos={workspace.repos}
+        />
       );
     }
     if (tile.kind === "settings") {

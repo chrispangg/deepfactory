@@ -74,6 +74,7 @@ const FORWARDED_STREAM_TYPES = new Set<LiveStreamMessage["type"]>([
   "library_document_updated",
   "blueprint_run_created",
   "blueprint_run_updated",
+  "schedule_updated",
 ]);
 
 function serializeEnvelopeSafely(envelope: PgEventBusEnvelope): string {

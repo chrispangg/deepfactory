@@ -787,6 +787,32 @@ export const pgNotificationDeliveries = pgTable(
   ],
 );
 
+export const pgFactorySchedules = pgTable(
+  "factory_schedules",
+  {
+    id: text("id").primaryKey(),
+    factoryId: text("factory_id")
+      .notNull()
+      .references(() => pgFactories.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    description: text("description"),
+    cron: text("cron").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    kind: text("kind").notNull(),
+    launchJson: text("launch_json").notNull(),
+    lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+    lastRunId: text("last_run_id"),
+    lastError: text("last_error"),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_factory_schedules_factory").on(t.factoryId, t.createdAt),
+    index("idx_factory_schedules_enabled").on(t.enabled),
+  ],
+);
+
 export const pgAuditEvents = pgTable(
   "audit_events",
   {

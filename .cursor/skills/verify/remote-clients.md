@@ -9,3 +9,7 @@
 - `GET /api/gates` supports `status=open|answered|expired|all`, `factoryId`, `taskId` (board `DF-N`/id or Blueprint Run id), `runId`, `limit`, and `cursor`/`nextCursor`, with factory-scoped filtering/403s; `GET /api/v1/factories/:id/tasks` supports `priority` CSV alongside `status`, `parentTaskId` (id or `DF-N`), `tag`, and cursors: `packages/core/test/factory-scoped-access.test.ts`, `packages/core/test/agent-first-api.test.ts`.
 - When the API gains something a client must not assume, add a name to `API_FEATURES` in `packages/core/src/server.ts` and to the table in `reference/rest-api.mdx`. `cursor-pagination` and `idempotency-keys` are listed there now.
 - Local CLI surfaces added in Ticket 7 (`deepfactory docs agents`, `deepfactory setup`, runtime setup hint) do not contact a server or read saved server config; `docs agents` is tested with an unreachable `DEEPFACTORY_SERVER_URL` in `apps/cli/test/agent-cli.test.ts`, and setup writes only the embedded coordinator skill in temp project/HOME roots.
+
+## Schedules CLI
+
+- `deepfactory schedule <list|show|create|update|delete|run>` resolves a Factory, supports `--json`/`--jq`, `--idempotency-key` on create/update/delete, and requires `--yes` for non-TTY delete. Tests: `apps/cli/test/schedule-cli.test.ts`.

@@ -65,7 +65,7 @@ For a private repo, set the same git token the server uses, such as `GITHUB_TOKE
 
 Prints the fully flattened `CompiledFactory` IR after applying `workerDefaults`, `scorerDefaults`, skill inheritance, and `runnerHash` calculation:
 
-Use `--factory-dir <path>` to point at another definition directory (the legacy path-style `--factory <path>` warns and still works on local/runtime commands; `--dir <path>` is an alias). On remote-first Factory commands (`factory`, `task`, `runs`, `library`, `gate` remote, `inbox`, `blueprint`), `--factory <id|name>` selects the Factory instead. See the [CLI Reference](/docs/reference/cli#factory-manager-cli-factory-task-runs-blueprint-library-gate-inbox) for those commands and the shared machine contract (`--format json`, `--jq`, `--exit-codes=agent`, `--yes`).
+Use `--factory-dir <path>` to point at another definition directory (the legacy path-style `--factory <path>` warns and still works on local/runtime commands; `--dir <path>` is an alias). On remote-first Factory commands (`factory`, `schedule`, `task`, `runs`, `library`, `gate` remote, `inbox`, `blueprint`), `--factory <id|name>` selects the Factory instead. Factory cron schedules created with `deepfactory schedule` are server-side resources and do not change local `factory.yaml` validation. See the [CLI Reference](/docs/reference/cli#factory-manager-cli-factory-task-runs-blueprint-library-gate-inbox) for those commands and the shared machine contract (`--format json`, `--jq`, `--exit-codes=agent`, `--yes`).
 
 ```bash
 # Full factory summary

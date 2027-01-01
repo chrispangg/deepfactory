@@ -129,6 +129,23 @@ interface StateStore {
 
 Key record types: `NotificationSubscriptionRecord` (`kind`/`format` `t3code|teams|generic`, `events`, `enabled`, optional encrypted `secretCiphertext`, display-only `secretLast4`), `NotificationDeliveryRecord` (`status` `pending|delivering|delivered|failed|dead`, `attempt`, `httpStatus`, `error`, `responseMs`, `nextAttemptAt`, redacted `payloadJson`, `createdAt`, `deliveredAt`), and `CanonicalOutboundEvent` (shared with the SSE `schema=2` event vocabulary). `replayNotificationDelivery` only resets rows in `failed` or `dead` back to `pending` (`attempt: 0`), and `nextNotificationSequence` atomically increments the per-Factory outbound sequence.
 
+### Factory Schedule Records & `StateStore` Methods
+
+Factory cron jobs live in `factory_schedules` (SQLite schema and PostgreSQL migration `0031_factory_schedules_pg.sql`) and are exposed through `StateStore` alongside Tasks and Runs:
+
+```ts title="packages/protocol/src/ports.ts"
+interface StateStore {
+  createFactorySchedule(input: FactoryScheduleInput): Promise<FactoryScheduleRecord>;
+  listFactorySchedules(factoryId: string): Promise<FactoryScheduleRecord[]>;
+  listEnabledFactorySchedules(): Promise<FactoryScheduleRecord[]>;
+  getFactorySchedule(id: string): Promise<FactoryScheduleRecord | null>;
+  updateFactorySchedule(id: string, patch: FactorySchedulePatch): Promise<FactoryScheduleRecord | null>;
+  deleteFactorySchedule(id: string): Promise<boolean>;
+}
+```
+
+`FactoryScheduleRecord` carries `id` (`sched_*`), `factoryId`, `name`, optional `description`, `cron` (5-field UTC), `enabled`, `kind` (`agent|blueprint`), `launch` (`FactoryScheduleLaunch`: `prompt`, optional `title`, `repo`, `worker`, `harness`, `model`, `reasoningLevel`, `runner`, `startStage`, `budget`), `lastRunAt`, `lastRunId`, `lastError`, `createdBy` and timestamps. `nextRunAt` is computed by the server from `nextCronOccurrence(cron, now)` (exported from `@deepagentsdk/factory-core` with `parseCronExpression`/`matchesCron`). The server ticker uses `recordWebhookDelivery("schedule", "factory-schedule:<id>:<UTC minute>")` for durable per-minute dedupe before starting a Run.
+
 ## `NormalizedEvent` Union
 
 All coding harnesses and orchestrator transitions normalize onto a single discriminated union (`packages/protocol/src/events.ts`), stored in `StateStore.appendEvent` and streamed over SSE:

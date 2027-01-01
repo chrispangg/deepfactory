@@ -100,6 +100,7 @@ Earlier versions used `--profile dind`, which let sandboxes control the second D
 docker compose exec control-plane deepfactory validate /factory
 docker compose exec control-plane deepfactory doctor /factory --runtime /app/examples/runtime.docker-compose.yaml
 docker compose exec control-plane deepfactory agent list /factory
+docker compose exec control-plane deepfactory schedule list --factory <id|name>
 docker compose exec control-plane deepfactory secrets set acme/shop NPM_READ_TOKEN
 ```
 

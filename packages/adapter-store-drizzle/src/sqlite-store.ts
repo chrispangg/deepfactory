@@ -67,6 +67,9 @@ import type {
   NotificationDeliveryInput,
   NotificationDeliveryFailure,
   NotificationDeliveryCompletion,
+  FactoryScheduleRecord,
+  FactoryScheduleInput,
+  FactorySchedulePatch,
   AuditEventRecord,
   AuditEventInput,
   AuditEventListFilter,
@@ -656,6 +659,25 @@ CREATE TABLE IF NOT EXISTS scoped_invitations (
 );
 CREATE INDEX IF NOT EXISTS idx_scoped_invitations_target ON scoped_invitations (target_type, target_id);
 CREATE INDEX IF NOT EXISTS idx_scoped_invitations_email ON scoped_invitations (email);
+
+CREATE TABLE IF NOT EXISTS factory_schedules (
+  id TEXT PRIMARY KEY,
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  description TEXT,
+  cron TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  kind TEXT NOT NULL,
+  launch_json TEXT NOT NULL,
+  last_run_at TEXT,
+  last_run_id TEXT,
+  last_error TEXT,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_factory_schedules_factory ON factory_schedules (factory_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_factory_schedules_enabled ON factory_schedules (enabled);
 
 CREATE TABLE IF NOT EXISTS notification_subscriptions (
   id TEXT PRIMARY KEY,
@@ -2118,6 +2140,25 @@ function mapAuditEventRow(row: Record<string, unknown>): AuditEventRecord {
     ...(row.team_id != null ? { teamId: String(row.team_id) } : {}),
     metadata,
     ...(row.user_agent != null ? { userAgent: String(row.user_agent) } : {}),
+  };
+}
+
+function mapFactoryScheduleRow(row: Record<string, unknown>): FactoryScheduleRecord {
+  return {
+    id: String(row.id),
+    factoryId: String(row.factory_id),
+    name: String(row.name),
+    ...(row.description != null ? { description: String(row.description) } : {}),
+    cron: String(row.cron),
+    enabled: Number(row.enabled) !== 0,
+    kind: (String(row.kind) === "blueprint" ? "blueprint" : "agent") as FactoryScheduleRecord["kind"],
+    launch: JSON.parse(String(row.launch_json ?? "{}")),
+    ...(row.last_run_at != null ? { lastRunAt: String(row.last_run_at) } : {}),
+    ...(row.last_run_id != null ? { lastRunId: String(row.last_run_id) } : {}),
+    ...(row.last_error != null ? { lastError: String(row.last_error) } : {}),
+    ...(row.created_by != null ? { createdBy: String(row.created_by) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 
@@ -5227,6 +5268,96 @@ export class SqliteStateStore implements StateStore {
       )
       .all(...(params as any[]), limit);
     return rows.map(mapAuditEventRow);
+  }
+
+  async createFactorySchedule(input: FactoryScheduleInput): Promise<FactoryScheduleRecord> {
+    const createdAt = normalizeIso(input.createdAt);
+    const updatedAt = normalizeIso(input.updatedAt ?? input.createdAt);
+    this.sqlite
+      .query(
+        `INSERT INTO factory_schedules
+         (id, factory_id, name, description, cron, enabled, kind, launch_json, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.factoryId,
+        input.name,
+        input.description ?? null,
+        input.cron,
+        input.enabled === false ? 0 : 1,
+        input.kind,
+        JSON.stringify(input.launch),
+        input.createdBy ?? null,
+        createdAt,
+        updatedAt,
+      );
+    return (await this.getFactorySchedule(input.id))!;
+  }
+
+  async listFactorySchedules(factoryId: string): Promise<FactoryScheduleRecord[]> {
+    const rows = this.sqlite
+      .query<Record<string, unknown>, [string]>(
+        `SELECT * FROM factory_schedules WHERE factory_id = ? ORDER BY created_at DESC, id DESC`,
+      )
+      .all(factoryId);
+    return rows.map(mapFactoryScheduleRow);
+  }
+
+  async listEnabledFactorySchedules(): Promise<FactoryScheduleRecord[]> {
+    const rows = this.sqlite
+      .query<Record<string, unknown>, []>(
+        `SELECT * FROM factory_schedules WHERE enabled = 1 ORDER BY created_at ASC, id ASC`,
+      )
+      .all();
+    return rows.map(mapFactoryScheduleRow);
+  }
+
+  async getFactorySchedule(id: string): Promise<FactoryScheduleRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string]>(
+        `SELECT * FROM factory_schedules WHERE id = ? LIMIT 1`,
+      )
+      .get(id);
+    return row ? mapFactoryScheduleRow(row) : null;
+  }
+
+  async updateFactorySchedule(
+    id: string,
+    patch: FactorySchedulePatch,
+  ): Promise<FactoryScheduleRecord | null> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const add = (column: string, value: unknown) => {
+      sets.push(`${column} = ?`);
+      params.push(value);
+    };
+    if (patch.name !== undefined) add("name", patch.name);
+    if (patch.description !== undefined) add("description", patch.description);
+    if (patch.cron !== undefined) add("cron", patch.cron);
+    if (patch.enabled !== undefined) add("enabled", patch.enabled ? 1 : 0);
+    if (patch.kind !== undefined) add("kind", patch.kind);
+    if (patch.launch !== undefined) add("launch_json", JSON.stringify(patch.launch));
+    if (patch.lastRunAt !== undefined) {
+      add("last_run_at", patch.lastRunAt === null ? null : normalizeIso(patch.lastRunAt));
+    }
+    if (patch.lastRunId !== undefined) add("last_run_id", patch.lastRunId);
+    if (patch.lastError !== undefined) add("last_error", patch.lastError);
+    if (patch.updatedAt !== undefined) add("updated_at", normalizeIso(patch.updatedAt));
+    if (sets.length === 0) return this.getFactorySchedule(id);
+    params.push(id);
+    const res = this.sqlite
+      .query(`UPDATE factory_schedules SET ${sets.join(", ")} WHERE id = ?`)
+      .run(...(params as never[]));
+    if (res.changes === 0) return null;
+    return this.getFactorySchedule(id);
+  }
+
+  async deleteFactorySchedule(id: string): Promise<boolean> {
+    const res = this.sqlite
+      .query(`DELETE FROM factory_schedules WHERE id = ?`)
+      .run(id);
+    return res.changes > 0;
   }
 
   async createNotificationSubscription(

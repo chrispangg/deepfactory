@@ -64,6 +64,9 @@ import type {
   NotificationDeliveryInput,
   NotificationDeliveryFailure,
   NotificationDeliveryCompletion,
+  FactoryScheduleRecord,
+  FactoryScheduleInput,
+  FactorySchedulePatch,
   AuditEventRecord,
   AuditEventInput,
   AuditEventListFilter,
@@ -303,6 +306,25 @@ function pushDescCursor(
   allEq.push(`${idColumn} < ${idPh}`);
   terms.push(`(${allEq.join(" AND ")})`);
   conds.push(`(${terms.join(" OR ")})`);
+}
+
+function mapFactoryScheduleRow(row: Record<string, unknown>): FactoryScheduleRecord {
+  return {
+    id: String(row.id),
+    factoryId: String(row.factory_id),
+    name: String(row.name),
+    ...(row.description != null ? { description: String(row.description) } : {}),
+    cron: String(row.cron),
+    enabled: row.enabled === true || row.enabled === 1 || row.enabled === "t",
+    kind: (String(row.kind) === "blueprint" ? "blueprint" : "agent") as FactoryScheduleRecord["kind"],
+    launch: parseJson<FactoryScheduleRecord["launch"]>(String(row.launch_json ?? "{}")),
+    ...(row.last_run_at != null ? { lastRunAt: asIso(row.last_run_at) } : {}),
+    ...(row.last_run_id != null ? { lastRunId: String(row.last_run_id) } : {}),
+    ...(row.last_error != null ? { lastError: String(row.last_error) } : {}),
+    ...(row.created_by != null ? { createdBy: String(row.created_by) } : {}),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+  };
 }
 
 function mapFactoryRow(row: Record<string, unknown>): FactoryRecord {
@@ -2832,6 +2854,91 @@ export class PgStateStore implements StateStore {
       params,
     );
     return res.rows.map((row) => this.mapAuditEventRow(row));
+  }
+
+  async createFactorySchedule(input: FactoryScheduleInput): Promise<FactoryScheduleRecord> {
+    await this.pg.query(
+      `INSERT INTO factory_schedules
+       (id, factory_id, name, description, cron, enabled, kind, launch_json, created_by, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz, $11::timestamptz)`,
+      [
+        input.id,
+        input.factoryId,
+        input.name,
+        input.description ?? null,
+        input.cron,
+        input.enabled === false ? false : true,
+        input.kind,
+        JSON.stringify(input.launch),
+        input.createdBy ?? null,
+        input.createdAt,
+        input.updatedAt ?? input.createdAt,
+      ],
+    );
+    return (await this.getFactorySchedule(input.id))!;
+  }
+
+  async listFactorySchedules(factoryId: string): Promise<FactoryScheduleRecord[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM factory_schedules WHERE factory_id = $1 ORDER BY created_at DESC, id DESC`,
+      [factoryId],
+    );
+    return res.rows.map((row) => mapFactoryScheduleRow(row));
+  }
+
+  async listEnabledFactorySchedules(): Promise<FactoryScheduleRecord[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM factory_schedules WHERE enabled = TRUE ORDER BY created_at ASC, id ASC`,
+    );
+    return res.rows.map((row) => mapFactoryScheduleRow(row));
+  }
+
+  async getFactorySchedule(id: string): Promise<FactoryScheduleRecord | null> {
+    const res = await this.pg.query(
+      `SELECT * FROM factory_schedules WHERE id = $1 LIMIT 1`,
+      [id],
+    );
+    return res.rows[0] ? mapFactoryScheduleRow(res.rows[0]) : null;
+  }
+
+  async updateFactorySchedule(
+    id: string,
+    patch: FactorySchedulePatch,
+  ): Promise<FactoryScheduleRecord | null> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const add = (expr: string, value: unknown) => {
+      params.push(value);
+      sets.push(`${expr} = $${params.length}`);
+    };
+    if (patch.name !== undefined) add("name", patch.name);
+    if (patch.description !== undefined) add("description", patch.description);
+    if (patch.cron !== undefined) add("cron", patch.cron);
+    if (patch.enabled !== undefined) add("enabled", patch.enabled);
+    if (patch.kind !== undefined) add("kind", patch.kind);
+    if (patch.launch !== undefined) add("launch_json", JSON.stringify(patch.launch));
+    if (patch.lastRunAt !== undefined) {
+      params.push(patch.lastRunAt);
+      sets.push(`last_run_at = $${params.length}::timestamptz`);
+    }
+    if (patch.lastRunId !== undefined) add("last_run_id", patch.lastRunId);
+    if (patch.lastError !== undefined) add("last_error", patch.lastError);
+    if (patch.updatedAt !== undefined) {
+      params.push(patch.updatedAt);
+      sets.push(`updated_at = $${params.length}::timestamptz`);
+    }
+    if (sets.length === 0) return this.getFactorySchedule(id);
+    params.push(id);
+    const res = await this.pg.query(
+      `UPDATE factory_schedules SET ${sets.join(", ")} WHERE id = $${params.length} RETURNING *`,
+      params,
+    );
+    return res.rows[0] ? mapFactoryScheduleRow(res.rows[0]) : null;
+  }
+
+  async deleteFactorySchedule(id: string): Promise<boolean> {
+    const res = await this.pg.query(`DELETE FROM factory_schedules WHERE id = $1`, [id]);
+    return (res.rowCount ?? res.rows.length) > 0;
   }
 
   async createNotificationSubscription(

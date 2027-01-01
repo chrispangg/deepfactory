@@ -13,3 +13,7 @@
 - Organization default Factory definition settings (`allow_team_definition_override`, `default_definition_json`), team overrides (`definition_json`) and `factory_resolution` on `tasks`/`blueprint_runs`/`runs` on SQLite + PostgreSQL migration `0027_org_team_factory_definitions_pg.sql`: `packages/adapter-store-drizzle/test/org-factory.test.ts`.
 
 - Audit event storage on SQLite + PostgreSQL (`audit_events`, migration `0029_audit_log_pg.sql`): append newest-first, action/actor/target/Factory/org/team/since/until filters, opaque cursor pagination, `excludeFactoryScoped`, redacted metadata preservation, and PostgreSQL migration idempotency: `packages/adapter-store-drizzle/test/audit-store.test.ts`, `packages/adapter-store-drizzle/test/store.test.ts`, `packages/core/test/factory-tenancy-acl.test.ts`.
+
+## Factory schedules
+
+- `factory_schedules` table in SQLite DDL + `schema-sqlite.ts`/`schema-pg.ts` and `0031_factory_schedules_pg.sql` (registered in `pg-client.ts`), with `StateStore` CRUD/listEnabled methods implemented in both `sqlite-store.ts` and `pg-store.ts`. Store tests: `packages/adapter-store-drizzle/test/factory-schedules-store.test.ts`.

@@ -1,4 +1,4 @@
-export type BasePanelKind = "runs" | "tasks" | "library" | "settings";
+export type BasePanelKind = "runs" | "tasks" | "library" | "schedules" | "settings";
 export type MultiplexerTileKind = BasePanelKind | "inspector";
 
 export interface MultiplexerTile {
