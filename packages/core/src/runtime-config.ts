@@ -147,10 +147,16 @@ export interface RuntimeLlmConfig {
   baseUrl?: string;
 }
 
-/** Factories that repos bring themselves. They need Docker sandboxes and sign-in. */
+/** Factories that repos bring themselves. They need strict sandbox network isolation or an explicit opt-in, and sign-in. */
 export interface RuntimeRepoFactoriesConfig extends RepoFactorySettings {
   /** Set to false to run everything with the server's own factory. */
   enabled?: boolean;
+  /**
+   * Allow repo factories on sandbox providers that don't enforce network policy, or Docker without
+   * its internal network. Untrusted repo factory prompts and agents can then reach arbitrary hosts
+   * and private network addresses. Defaults to false.
+   */
+  allowUnenforcedNetwork?: boolean;
   /** Where `secrets set` keeps the secrets given to each repo. */
   secretsDir?: string;
 }
@@ -589,6 +595,8 @@ function parseRepoFactories(raw: object): RuntimeRepoFactoriesConfig {
     };
     if (key === "enabled") {
       parsed.enabled = coerceBoolean(value) ?? fail("true or false");
+    } else if (key === "allowUnenforcedNetwork") {
+      parsed.allowUnenforcedNetwork = coerceBoolean(value) ?? fail("true or false");
     } else if (key === "secretsDir") {
       parsed.secretsDir = typeof value === "string" && value.trim() ? value.trim() : fail("a folder");
     } else if (key === "hosts" || key === "images") {

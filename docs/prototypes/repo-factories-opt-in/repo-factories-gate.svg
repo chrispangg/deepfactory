@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="720" viewBox="0 0 1120 720" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif">
+  <rect width="1120" height="720" fill="#0b1220"/>
+  <text x="40" y="54" fill="#f8fafc" font-size="26" font-weight="700">Repo factories gate — capability-based + explicit opt-in</text>
+  <text x="40" y="82" fill="#94a3b8" font-size="14">findRepoFactoriesOffReason(profile, env, sandboxProvider.capabilities)</text>
+
+  <!-- enabled false -->
+  <rect x="40" y="112" width="280" height="74" rx="12" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
+  <text x="60" y="142" fill="#f8fafc" font-size="16" font-weight="600">repoFactories.enabled === false</text>
+  <text x="60" y="166" fill="#94a3b8" font-size="13">absolute off — wins over everything</text>
+  <line x1="320" y1="149" x2="392" y2="149" stroke="#f87171" stroke-width="2"/>
+  <polygon points="392,149 380,142 380,156" fill="#f87171"/>
+  <rect x="396" y="120" width="250" height="58" rx="10" fill="#3f1d24" stroke="#f87171" stroke-width="2"/>
+  <text x="414" y="145" fill="#fecaca" font-size="15" font-weight="600">OFF — “turned off in runtime.yaml”</text>
+  <text x="414" y="165" fill="#fca5a5" font-size="12">/api/health: repoFactories: false</text>
+
+  <!-- capability decision -->
+  <rect x="40" y="232" width="320" height="98" rx="12" fill="#172554" stroke="#60a5fa" stroke-width="2"/>
+  <text x="60" y="262" fill="#f8fafc" font-size="16" font-weight="600">capabilities.networkPolicyEnforcement</text>
+  <text x="60" y="286" fill="#bfdbfe" font-size="13">docker → strict (unless DOCKER_HOST is remote</text>
+  <text x="60" y="305" fill="#bfdbfe" font-size="13">or useInternalNetwork is false)</text>
+
+  <!-- strict branch -->
+  <line x1="360" y1="281" x2="438" y2="281" stroke="#4ade80" stroke-width="2"/>
+  <polygon points="438,281 426,274 426,288" fill="#4ade80"/>
+  <text x="374" y="270" fill="#86efac" font-size="12" font-weight="600">strict</text>
+  <rect x="442" y="246" width="282" height="70" rx="10" fill="#143326" stroke="#4ade80" stroke-width="2"/>
+  <text x="460" y="272" fill="#dcfce7" font-size="15" font-weight="600">ON without opt-in</text>
+  <text x="460" y="294" fill="#86efac" font-size="12">Docker safety checks hold (local DOCKER_HOST, internal net)</text>
+
+  <!-- non-strict branch -->
+  <line x1="200" y1="330" x2="200" y2="392" stroke="#fbbf24" stroke-width="2"/>
+  <polygon points="200,392 193,380 207,380" fill="#fbbf24"/>
+  <text x="214" y="372" fill="#fcd34d" font-size="12" font-weight="600">non-strict (computesdk none · local best-effort · azure none) or Docker isolation off</text>
+
+  <!-- opt-in decision -->
+  <rect x="40" y="396" width="360" height="104" rx="12" fill="#3b2a12" stroke="#fbbf24" stroke-width="2"/>
+  <text x="60" y="426" fill="#f8fafc" font-size="16" font-weight="600">allowUnenforcedNetwork opt-in?</text>
+  <text x="60" y="450" fill="#fde68a" font-size="13">env DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK</text>
+  <text x="60" y="469" fill="#fde68a" font-size="13">wins over runtime.yaml repoFactories.allowUnenforcedNetwork</text>
+  <text x="60" y="487" fill="#fca5a5" font-size="12">invalid env values fail startup</text>
+
+  <!-- false branch -->
+  <line x1="400" y1="432" x2="470" y2="432" stroke="#f87171" stroke-width="2"/>
+  <polygon points="470,432 458,425 458,439" fill="#f87171"/>
+  <text x="412" y="421" fill="#fca5a5" font-size="12" font-weight="600">false / unset (default)</text>
+  <rect x="474" y="370" width="586" height="118" rx="10" fill="#3f1d24" stroke="#f87171" stroke-width="2"/>
+  <text x="494" y="397" fill="#fecaca" font-size="15" font-weight="600">OFF — offReason explains risk + opt-in</text>
+  <text x="494" y="419" fill="#fca5a5" font-size="12">“The 'computesdk' provider reports networkPolicyEnforcement 'none', so a repo</text>
+  <text x="494" y="436" fill="#fca5a5" font-size="12">factory's prompts and agents could reach arbitrary hosts and private network addresses.”</text>
+  <text x="494" y="460" fill="#fda4af" font-size="12">Allows: repoFactories.allowUnenforcedNetwork: true · DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK=true</text>
+  <text x="494" y="478" fill="#fda4af" font-size="12">/api/health: repoFactories: false + repoFactoriesOffReason</text>
+
+  <!-- true branch -->
+  <line x1="220" y1="500" x2="220" y2="558" stroke="#4ade80" stroke-width="2"/>
+  <polygon points="220,558 213,546 227,546" fill="#4ade80"/>
+  <text x="234" y="534" fill="#86efac" font-size="12" font-weight="600">true (explicit acknowledgement)</text>
+  <rect x="40" y="562" width="360" height="82" rx="10" fill="#143326" stroke="#4ade80" stroke-width="2"/>
+  <text x="60" y="590" fill="#dcfce7" font-size="15" font-weight="600">ON — repo factory allowed</text>
+  <text x="60" y="612" fill="#86efac" font-size="12">/api/health: repoFactories: true (no offReason)</text>
+  <text x="60" y="631" fill="#86efac" font-size="12">sign-in, limits, secrets, hosts/images/scopes unchanged</text>
+
+  <!-- footer -->
+  <rect x="474" y="562" width="586" height="82" rx="10" fill="#111c33" stroke="#334155" stroke-width="1.5"/>
+  <text x="494" y="590" fill="#e2e8f0" font-size="14" font-weight="600">After the gate</text>
+  <text x="494" y="612" fill="#94a3b8" font-size="12">createRepoFactories passes the provider's capabilities and the resolved profile;</text>
+  <text x="494" y="631" fill="#94a3b8" font-size="12">sign-in requirement (withSignIn), repo budgets, secrets, image and host limits still apply.</text>
+</svg>

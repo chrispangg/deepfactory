@@ -202,7 +202,11 @@ Capabilities reported by the provider: Linux only, live exec, one isolated sandb
 
 - **No `networkPolicy` enforcement.** A worker's `allowedHosts` has no effect; the sandbox runs on
   managed compute outside your network.
-- **No repo factories.** A repository's own `factory/` runs only on the Docker provider — see
+- **Repo factories are opt-in.** ComputeSDK reports `networkPolicyEnforcement: "none"`, so a
+  repository's own `factory/` is refused by default. Set `repoFactories.allowUnenforcedNetwork: true`
+  in `runtime.yaml` or `DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK=true` to allow it. That
+  explicitly accepts that untrusted repo factory prompts and agents can reach arbitrary hosts and
+  private network addresses, because ComputeSDK doesn't enforce `networkPolicy` — see
   [Repo Factories](/docs/foundry-config/repo-factories#what-the-server-needs).
 - **Model calls come from the sandbox unless the server has a public URL.** A ComputeSDK sandbox can't
   reach the Control Plane's internal address, so without
@@ -252,7 +256,7 @@ Capabilities reported by the provider: Linux only, live exec, one isolated sandb
 | `Cannot write /run/factory/... permission denied` / `HARNESS_RUNTIME_DIR_UNWRITABLE` | A non-root placement cannot create `/run/factory/<harness>`. The default path automatically falls back to `/tmp/.deepfactory/<harness>` (mode `0700`); if you explicitly set `harnesses.adapters.<harness>.runtimeDir`, point it at a writable absolute path outside `/workspace`. |
 | `MODEL_CALLED_BY_AGENT` warning on every run | Expected without a public URL: the agent calls its provider directly instead of through the Control Plane gateway. Set `server.publicUrl` (or `DEEPFACTORY_PUBLIC_URL`) to an HTTPS address that reaches the Control Plane, such as a Cloudflare Tunnel public hostname, to clear it. |
 | `Agent 'pi' failed: Connection error.: AggregateError (ECONNREFUSED)` | The sandbox couldn't reach the model gateway or direct provider. Each sandbox re-tests the gateway before the agent starts; a failed test falls back to direct keys with `MODEL_CALLED_BY_AGENT`, and a pre-activity Pi connection failure is retried on fresh sandboxes up to the attempt cap (three by default, `MODEL_CONNECTION_RETRY`). If it persists, check that `server.publicUrl` and its tunnel are reachable from ComputeSDK placements, or allow the provider host in the sandbox's egress. |
-| Run succeeded but `repoFactories` is off in `/api/health` | Repo factories need the Docker provider; ComputeSDK sandboxes can't be held off private networks. |
+| Run succeeded but `repoFactories` is off in `/api/health` | ComputeSDK doesn't enforce `networkPolicy`, so repo factories are off by default. Set `repoFactories.allowUnenforcedNetwork: true` or `DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK=true` if you accept that untrusted repo factory prompts and agents can reach arbitrary hosts and private network addresses. |
 
 The full schema of the `sandbox` block is in the [runtime.yaml reference](/docs/self-hosting/runtime-yaml#sandbox-sandboxprovider);
 runner fields in general are on [Runners & Sandboxes](/docs/foundry-config/runners-and-sandboxes#runner-definition).
