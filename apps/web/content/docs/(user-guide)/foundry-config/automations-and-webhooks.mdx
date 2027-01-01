@@ -112,7 +112,7 @@ Notifications push **signed outbound webhooks** from DeepFactory to external too
 
 ### Events & Presets
 
-Subscriptions choose one or more event types, or `["*"]` for every event. All event data is a compact, redacted summary (never prompts, raw outputs, or token text). `run_updated` is **transition-only**: it fires when a Run's status changes (or a non-`queued` Run is first seen), not on progress or cost ticks.
+Subscriptions choose one or more event types, or `["*"]` for every event. All event data is a compact, redacted summary (never prompts, raw outputs, or token text). Every event's `data` includes a stable machine-readable `action` (such as `run.completed`, `task.status_changed`, `gate.opened`, `library.updated`, `factory.updated`), a bounded redacted `summary` (300 characters max) describing what actually happened or completed, and `statusLabel` when a status exists. Event-specific fields add the details — for example `run_updated` carries `previousStatus`, `taskKey`, worker/stage/harness/model, PR URL/number/title/head SHA/branch, diff counts, timing, and cost; `task_updated` carries `previousStatus`/`transition`, priority, tags, linked Run IDs, and `prRefs`; gates and questions carry their stage, redacted prompt/answer, and answerer. See the [REST API reference](/docs/reference/rest-api#outbound-webhook-notifications) for every event's fields and `action` values. `run_updated` is **transition-only**: it fires when a Run's status changes (or a non-`queued` Run is first seen), not on progress or cost ticks.
 
 | Event | Fires when | T3 Code default |
 | --- | --- | --- |
@@ -135,18 +135,19 @@ Three destination kinds exist: **T3 Code** (`t3code`), **Teams** (`teams`), and 
 1. In T3 Code, create a **webhook scheduled task** bound to your coordinator thread and copy the webhook URL it provides.
 2. In DeepFactory **Settings → Notifications**, add a **T3 Code** subscription for your Factory and paste that URL. DeepFactory generates a `whsec_...` signing secret and shows it **once** at creation (rotating it later shows the new secret once).
 3. In the T3 Code webhook task, configure signature verification with header **`X-DeepFactory-Signature`**, prefix **`sha256=`**, and the DeepFactory signing secret; T3 Code verifies HMAC-SHA256 hex over the raw body.
-4. Add a body filter on `type` (for example `run_updated` or `gate_opened`) if you only want certain events, and dedupe on `{{body.id}}` so retries or replays never trigger the same event twice.
-5. Click **Test** in Settings → Notifications to send a `notification.test` delivery immediately and confirm the task receives it.
+4. Add a body filter on `type` (for example `run_updated` or `gate_opened`) or on `data.action` (for example `run.completed` or `gate.opened`) if you only want certain events, and dedupe on `{{body.id}}` so retries or replays never trigger the same event twice.
+5. In the T3 Code prompt/body template, render the specific event fields instead of a generic blob — for example `{{body.type}}`, `{{body.data.action}}`, `{{body.data.summary}}`, or targeted fields such as `{{body.data.title}}`, `{{body.data.prUrl}}`, `{{body.data.taskKey}}`, and `{{body.data.status}}`. `{{body.data}}` also dereferences to the full redacted data object.
+6. Click **Test** in Settings → Notifications to send a `notification.test` delivery immediately and confirm the task receives it.
 
 T3 Code and Generic destinations receive the JSON envelope `{ id, type, occurredAt, factoryId, sequence, data }` with `X-DeepFactory-Event`, `X-DeepFactory-Delivery`, `X-DeepFactory-Timestamp`, and `X-DeepFactory-Signature` headers. See [Signature verification](/docs/reference/rest-api#envelope-headers-signature) for a Node/Bun HMAC-SHA256 snippet.
 
 ### Teams Adaptive Card Setup
 
-Add a **Teams** subscription with the channel's incoming webhook URL. Teams receives an Adaptive Card `message` (`application/vnd.microsoft.card.adaptive`, version `1.4`) with a headline, a `FactSet` of event/factory/run/task/status/PR/cost details, and an **Open in DeepFactory** button when a URL is available. Teams webhook URLs are bearer secrets: they are stored for delivery but always redacted in API responses and the UI (showing only host/path with `?[REDACTED]`), and Teams deliveries omit the signature header and have no signing secret.
+Add a **Teams** subscription with the channel's incoming webhook URL. Teams receives an Adaptive Card `message` (`application/vnd.microsoft.card.adaptive`, version `1.4`) whose headline is the event `summary`, with a `FactSet` of action/entity/status/previous status/worker/stage/harness/model/PR/branch/head SHA/diff/cost details, and an **Open in DeepFactory** button when a URL is available. Teams webhook URLs are bearer secrets: they are stored for delivery but always redacted in API responses and the UI (showing only host/path with `?[REDACTED]`), and Teams deliveries omit the signature header and have no signing secret.
 
 ### Generic Signed JSON Setup
 
-Use **Generic** for your own endpoint. Configure a custom `secret` or accept the generated one, verify `X-DeepFactory-Signature` (`sha256=<hex>` HMAC-SHA256 over the raw body) with constant-time comparison, and dedupe on `X-DeepFactory-Delivery` or the envelope `id`. Return any `2xx` to acknowledge.
+Use **Generic** for your own endpoint. Configure a custom `secret` or accept the generated one, verify `X-DeepFactory-Signature` (`sha256=<hex>` HMAC-SHA256 over the raw body) with constant-time comparison, and dedupe on `X-DeepFactory-Delivery` or the envelope `id`. Route or filter on `data.action` and display `data.summary` for a specific human message. Return any `2xx` to acknowledge.
 
 ### Retries, At-Least-Once Delivery & Replay
 

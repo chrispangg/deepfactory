@@ -179,6 +179,7 @@ import {
   validateNotificationUrl,
   WebhookEventDispatcher,
   type HostResolver,
+  type OutboundEventContext,
   type WebhookFetchLike,
 } from "./webhook-dispatcher.ts";
 import {
@@ -1972,6 +1973,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
 
   // Outbound webhook capture: cheap, non-blocking event-to-outbox enqueue. No HTTP here.
   const seenRunStatuses = new Map<string, string>();
+  const seenTaskStatuses = new Map<string, string>();
   const resolveMessageFactoryId = async (
     msg: LiveStreamMessage,
     payload: Record<string, unknown>,
@@ -1988,6 +1990,54 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
     return undefined;
   };
+  const mergeMissingFields = (
+    base: Record<string, unknown>,
+    extra: Record<string, unknown> | undefined,
+  ): Record<string, unknown> => {
+    if (!extra) return base;
+    const merged = { ...base };
+    for (const [key, value] of Object.entries(extra)) {
+      if (merged[key] === undefined && value !== undefined) merged[key] = value;
+    }
+    return merged;
+  };
+  const resolveNotificationTaskContext = async (
+    factoryId: string,
+    input: {
+      taskId?: string;
+      taskKey?: string;
+      blueprintRunId?: string;
+      runId?: string;
+    },
+  ): Promise<{ taskId?: string; taskKey?: string }> => {
+    try {
+      let taskId = input.taskId;
+      const taskKey = input.taskKey;
+      if (!taskId && !taskKey && input.blueprintRunId) {
+        const blueprintRun = await deps.stateStore.getBlueprintRun(input.blueprintRunId);
+        taskId = readBlueprintRunTaskLink(blueprintRun?.triggerPayload);
+      }
+      if (!taskId && !taskKey && input.runId) {
+        const run = await deps.stateStore.getRun(input.runId);
+        taskId = readRunTaskLink(run?.inputs);
+      }
+      if (!taskId && taskKey) {
+        const task = await deps.stateStore.getTask(factoryId, taskKey);
+        if (task) return { taskId: task.id, taskKey: task.taskKey };
+      }
+      if (taskId) {
+        const task = await deps.stateStore.getTask(factoryId, taskId);
+        if (task) return { taskId: task.id, taskKey: task.taskKey };
+        return { taskId, ...(taskKey ? { taskKey } : {}) };
+      }
+    } catch {
+      // Context lookup is best-effort; capture must stay non-blocking.
+    }
+    return {
+      ...(input.taskId ? { taskId: input.taskId } : {}),
+      ...(input.taskKey ? { taskKey: input.taskKey } : {}),
+    };
+  };
   const captureNotificationEvent = async (msg: LiveStreamMessage): Promise<void> => {
     if (!notificationsEnabled) return;
     if (!isSubscribableEventType(msg.type)) return;
@@ -1995,20 +2045,187 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       msg.payload && typeof msg.payload === "object" && !Array.isArray(msg.payload)
         ? (msg.payload as Record<string, unknown>)
         : {};
+    let previousRunStatus: string | undefined;
+    let previousTaskStatus: string | undefined;
     if (msg.type === "run_updated") {
       const runId = msg.runId ?? (typeof payloadRecord.id === "string" ? payloadRecord.id : undefined);
       const status = typeof payloadRecord.status === "string" ? payloadRecord.status : undefined;
-      const previous = runId ? seenRunStatuses.get(runId) : undefined;
+      previousRunStatus = runId ? seenRunStatuses.get(runId) : undefined;
       if (runId && status) seenRunStatuses.set(runId, status);
-      if (!runId || !isRunUpdatedTransition(previous, status)) return;
+      if (!runId || !isRunUpdatedTransition(previousRunStatus, status)) return;
+    }
+    if (msg.type === "task_updated") {
+      const taskId =
+        typeof payloadRecord.id === "string"
+          ? payloadRecord.id
+          : typeof payloadRecord.taskId === "string"
+            ? payloadRecord.taskId
+            : undefined;
+      const taskKey = typeof payloadRecord.taskKey === "string" ? payloadRecord.taskKey : undefined;
+      const status = typeof payloadRecord.status === "string" ? payloadRecord.status : undefined;
+      const mapKey = taskId ?? taskKey;
+      if (mapKey) {
+        previousTaskStatus = seenTaskStatuses.get(mapKey);
+        if (status && payloadRecord.action !== "deleted") seenTaskStatuses.set(mapKey, status);
+      }
     }
     const factoryId = await resolveMessageFactoryId(msg, payloadRecord);
     if (!factoryId) return;
     const redactors = await getWorkspaceRedactors();
     const redact = (text: string) => redactors.reduce((acc, r) => r.redactString(acc), text);
-    const data = buildOutboundEventData(msg.type, msg.payload, {
+    const context: OutboundEventContext = { factoryId };
+    if (msg.runId) context.runId = msg.runId;
+    if (msg.blueprintRunId) context.blueprintRunId = msg.blueprintRunId;
+    let effectivePayload: unknown = msg.payload;
+    try {
+      if (msg.type === "run_updated") {
+        const runId =
+          typeof payloadRecord.id === "string"
+            ? payloadRecord.id
+            : typeof payloadRecord.runId === "string"
+              ? payloadRecord.runId
+              : msg.runId;
+        if (runId) context.runId = runId;
+        if (previousRunStatus !== undefined) context.previousStatus = previousRunStatus;
+        const blueprintRunId =
+          typeof payloadRecord.blueprintRunId === "string"
+            ? payloadRecord.blueprintRunId
+            : msg.blueprintRunId;
+        if (blueprintRunId) context.blueprintRunId = blueprintRunId;
+        let merged = payloadRecord;
+        if (
+          runId &&
+          (payloadRecord.workerName === undefined ||
+            payloadRecord.gitOutcome === undefined ||
+            payloadRecord.startedAt === undefined)
+        ) {
+          const stored = await deps.stateStore.getRun(runId).catch(() => undefined);
+          if (stored) {
+            merged = mergeMissingFields(
+              payloadRecord,
+              stored as unknown as Record<string, unknown>,
+            );
+          }
+        }
+        const linked = await resolveNotificationTaskContext(factoryId, {
+          taskId: typeof payloadRecord.taskId === "string" ? payloadRecord.taskId : undefined,
+          taskKey: typeof merged.taskKey === "string" ? merged.taskKey : undefined,
+          blueprintRunId:
+            typeof merged.blueprintRunId === "string" ? merged.blueprintRunId : blueprintRunId,
+          runId,
+        });
+        if (linked.taskKey) context.taskKey = linked.taskKey;
+        if (linked.taskId) context.taskId = linked.taskId;
+        effectivePayload = merged;
+      } else if (msg.type === "task_updated") {
+        const taskId =
+          typeof payloadRecord.id === "string"
+            ? payloadRecord.id
+            : typeof payloadRecord.taskId === "string"
+              ? payloadRecord.taskId
+              : undefined;
+        const taskKey =
+          typeof payloadRecord.taskKey === "string" ? payloadRecord.taskKey : undefined;
+        if (taskId) context.taskId = taskId;
+        if (taskKey) context.taskKey = taskKey;
+        if (previousTaskStatus !== undefined) context.previousStatus = previousTaskStatus;
+        let merged = payloadRecord;
+        if (taskId && payloadRecord.action !== "deleted") {
+          const stored = await deps.stateStore.getTask(factoryId, taskId).catch(() => null);
+          if (stored) {
+            merged = mergeMissingFields(payloadRecord, {
+              taskKey: stored.taskKey,
+              title: stored.title,
+              status: stored.status,
+              priority: stored.priority,
+              tags: stored.tags,
+              linkedRunIds: stored.linkedRunIds,
+              prRefs: stored.prRefs,
+              version: stored.version,
+            });
+          }
+        }
+        effectivePayload = merged;
+      } else if (msg.type === "gate_opened" || msg.type === "gate_answered") {
+        const blueprintRunId =
+          typeof payloadRecord.blueprintRunId === "string"
+            ? payloadRecord.blueprintRunId
+            : msg.blueprintRunId;
+        if (blueprintRunId) context.blueprintRunId = blueprintRunId;
+        const runId =
+          typeof payloadRecord.runId === "string" ? payloadRecord.runId : msg.runId;
+        if (runId) context.runId = runId;
+        const linked = await resolveNotificationTaskContext(factoryId, {
+          blueprintRunId,
+          runId,
+        });
+        if (linked.taskId) context.taskId = linked.taskId;
+        if (linked.taskKey) context.taskKey = linked.taskKey;
+      } else if (msg.type === "question_opened" || msg.type === "question_answered") {
+        const runId =
+          typeof payloadRecord.runId === "string" ? payloadRecord.runId : msg.runId;
+        if (runId) context.runId = runId;
+        const blueprintRunId =
+          typeof payloadRecord.blueprintRunId === "string"
+            ? payloadRecord.blueprintRunId
+            : msg.blueprintRunId;
+        if (blueprintRunId) context.blueprintRunId = blueprintRunId;
+        const linked = await resolveNotificationTaskContext(factoryId, {
+          blueprintRunId,
+          runId,
+        });
+        if (linked.taskId) context.taskId = linked.taskId;
+        if (linked.taskKey) context.taskKey = linked.taskKey;
+      } else if (
+        msg.type === "blueprint_run_created" ||
+        msg.type === "blueprint_run_updated"
+      ) {
+        const blueprintRunId =
+          typeof payloadRecord.id === "string" ? payloadRecord.id : msg.blueprintRunId;
+        if (blueprintRunId) context.blueprintRunId = blueprintRunId;
+        const linked = await resolveNotificationTaskContext(factoryId, {
+          blueprintRunId,
+          taskKey:
+            typeof payloadRecord.taskKey === "string" ? payloadRecord.taskKey : undefined,
+        });
+        if (linked.taskId) context.taskId = linked.taskId;
+        if (linked.taskKey) context.taskKey = linked.taskKey;
+      } else if (msg.type === "library_document_updated") {
+        const docId = typeof payloadRecord.id === "string" ? payloadRecord.id : undefined;
+        if (docId && payloadRecord.authorRunId === undefined) {
+          const stored = await deps.stateStore
+            .getLibraryDocument(factoryId, docId)
+            .catch(() => null);
+          if (stored) {
+            effectivePayload = mergeMissingFields(payloadRecord, {
+              authorKind: stored.authorKind,
+              authorRunId: stored.authorRunId,
+            });
+          }
+        }
+      } else if (msg.type === "scores_updated") {
+        const blueprintRunId =
+          msg.blueprintRunId ??
+          (typeof payloadRecord.blueprintRunId === "string"
+            ? payloadRecord.blueprintRunId
+            : undefined);
+        if (blueprintRunId) context.blueprintRunId = blueprintRunId;
+        const runId =
+          msg.runId ?? (typeof payloadRecord.runId === "string" ? payloadRecord.runId : undefined);
+        if (runId) context.runId = runId;
+        if (blueprintRunId) {
+          const linked = await resolveNotificationTaskContext(factoryId, { blueprintRunId });
+          if (linked.taskId) context.taskId = linked.taskId;
+          if (linked.taskKey) context.taskKey = linked.taskKey;
+        }
+      }
+    } catch {
+      // Context enrichment is best-effort; fall back to the original payload.
+    }
+    const data = buildOutboundEventData(msg.type, effectivePayload, {
       redactText: redact,
       ...(deps.publicUrl ? { controlPlaneUrl: deps.publicUrl } : {}),
+      context,
     });
     if (!data.factoryId) data.factoryId = factoryId;
     const sequence = deps.stateStore.nextNotificationSequence
