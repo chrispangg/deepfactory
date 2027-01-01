@@ -2,7 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
+import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
 import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
+import { LocalFsArtifactStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import type { HarnessCommandRequest, HarnessCommandSpec } from "@deepagentsdk/factory-protocol";
 import {
   buildRepoFactoryLimits,
   confineRepoFactory,
@@ -53,6 +57,32 @@ async function captureCli(argv: string[]): Promise<{ code: number; stdout: strin
   return { code, stdout, stderr };
 }
 
+/** Mock harness whose review stage asks for one revise pass before approving. */
+class ReviewLoopHarness extends MockHarnessAdapter {
+  private reviewVisits = 0;
+
+  override buildCommand(req: HarnessCommandRequest): HarnessCommandSpec {
+    const stage = /^Blueprint Stage: (.+)$/m.exec(req.prompt)?.[1]?.trim();
+    if (stage !== "review") return super.buildCommand(req);
+    this.reviewVisits += 1;
+    const text =
+      this.reviewVisits === 1
+        ? "The reviewer returned Verdict: revise: add the missing docs page and rerun the required check."
+        : "The reviewer returned Verdict: approved: required checks pass.";
+    const events = [
+      { kind: "session_init", sessionId: "mock-session-1", harnessType: this.type },
+      { kind: "assistant_text", text },
+      { kind: "usage", usage: { inputTokens: 100, outputTokens: 40 } },
+      { kind: "run_completed", status: "succeeded", summary: text },
+    ];
+    const payload = events.map((event) => JSON.stringify(event)).join("\n");
+    return {
+      cmd: ["sh", "-c", `printf '%s\\n' '${payload.replaceAll("'", "'\\''")}'`],
+      env: { ...req.authEnv },
+    };
+  }
+}
+
 describe("self-hosting root factory/", () => {
   test("compiles and validates cleanly under Open Factory Spec v0.2.0 with chrispangg/deepfactory", () => {
     const result = compileFactory(ROOT_FACTORY);
@@ -66,9 +96,11 @@ describe("self-hosting root factory/", () => {
     expect(Object.keys(result.factory.workers).sort()).toEqual([
       "foreman",
       "implementer",
-      "planner",
       "reviewer",
     ]);
+    expect(result.factory.workers.foreman?.role).toBe("foreman");
+    expect(result.factory.workers.implementer?.role).toBe("implement");
+    expect(result.factory.workers.reviewer?.role).toBe("verify");
 
     for (const worker of Object.values(result.factory.workers)) {
       expect(worker.execution).toMatchObject({
@@ -85,12 +117,25 @@ describe("self-hosting root factory/", () => {
       kind: "harness",
       harness: { reasoningLevel: "high" },
     });
-    expect(result.factory.workers.planner!.execution).toMatchObject({
+    expect(result.factory.workers.foreman!.execution).toMatchObject({
+      kind: "harness",
+      harness: { reasoningLevel: "medium" },
+    });
+    expect(result.factory.workers.reviewer!.execution).toMatchObject({
       kind: "harness",
       harness: { reasoningLevel: "medium" },
     });
 
-    expect(result.factory.scorers["deepfactory-quality"]?.model).toBe("deepseek-flash");
+    expect(result.factory.scorers).toEqual({});
+    expect(result.factory.automations).toEqual({});
+    expect(result.factory.webhooks).toEqual({});
+    expect(result.factory.mcpServers).toEqual({});
+    expect(result.factory.secrets).toEqual([]);
+    expect(result.factory.coordinator).toEqual({
+      defaultDispatch: "blueprint",
+      workers: ["implementer", "reviewer"],
+      boardColumns: ["queued", "in_progress", "needs_you", "in_review", "done"],
+    });
     expect(result.factory.networkPolicy?.allowedHosts).toContain("api.deepseek.com");
     expect(result.factory.networkPolicy?.allowedHosts).not.toContain("openrouter.ai");
     expect(result.factory.networkPolicy?.allowedHosts).not.toContain("api.anthropic.com");
@@ -110,11 +155,21 @@ describe("self-hosting root factory/", () => {
     );
 
     expect(result.factory.blueprint).toBeDefined();
+    expect(result.factory.blueprint!.start).toEqual([{ stage: "implement" }]);
     expect(Object.keys(result.factory.blueprint!.stageIndex).sort()).toEqual([
       "handoff",
       "implement",
-      "investigate",
-      "verify",
+      "review",
+    ]);
+    expect(result.factory.blueprint!.stageIndex.implement?.worker).toBe("implementer");
+    expect(result.factory.blueprint!.stageIndex.review?.worker).toBe("reviewer");
+    expect(result.factory.blueprint!.stageIndex.handoff?.worker).toBe("foreman");
+    for (const stage of Object.values(result.factory.blueprint!.stages)) {
+      expect(stage.gates).toEqual([]);
+    }
+    expect(result.factory.blueprint!.stages.review!.to.map((edge) => edge.stage)).toEqual([
+      "handoff",
+      "implement",
     ]);
   });
 
@@ -398,7 +453,7 @@ describe("self-hosting root factory/", () => {
     }
   });
 
-  test("self-improvement Blueprint pauses at plan_approval and completes through handoff with mock harness", async () => {
+  test("self-improvement Blueprint completes implement -> review -> handoff with mock harness and no human gates", async () => {
     const tmp = makeTempDir();
     const dbPath = join(tmp, "blueprint.db");
     const artifactsDir = join(tmp, "artifacts");
@@ -417,59 +472,72 @@ describe("self-hosting root factory/", () => {
       "--json",
     ]);
     expect(start.code).toBe(0);
-    const startPayload = JSON.parse(start.stdout) as {
+    const payload = JSON.parse(start.stdout) as {
       task: { id: string; status: string };
       openGates: Array<{ id: string; gateName: string }>;
     };
-    expect(startPayload.task.status).toBe("waiting_on_gate");
-    expect(startPayload.openGates[0]?.gateName).toBe("plan_approval");
+    expect(payload.task.status).toBe("completed");
+    expect(payload.openGates).toEqual([]);
 
-    const approved = await captureCli([
-      "gate",
-      "respond",
-      startPayload.openGates[0]!.id,
-      "--answer",
-      "approved",
-      "--by",
-      "chris",
-      "--harness",
-      "mock",
-      "--sandbox",
-      "local",
-      "--db",
-      dbPath,
-      "--artifacts",
-      artifactsDir,
-      "--json",
-    ]);
-    expect(approved.code).toBe(0);
-    let current = JSON.parse(approved.stdout) as {
-      task: { id: string; status: string };
-      openGates: Array<{ id: string; gateName: string }>;
-    };
-    if (current.task.status === "waiting_on_gate") {
-      expect(current.openGates[0]?.gateName).toBe("sensitive_change_signoff");
-      const signoff = await captureCli([
-        "gate",
-        "respond",
-        current.openGates[0]!.id,
-        "--answer",
-        "approved",
-        "--by",
-        "chris",
-        "--harness",
-        "mock",
-        "--sandbox",
-        "local",
-        "--db",
-        dbPath,
-        "--artifacts",
-        artifactsDir,
-        "--json",
+    const store = new SqliteStateStore(dbPath);
+    try {
+      const runs = await store.listRunsForBlueprintRun(payload.task.id);
+      expect(runs.map((run) => `${run.stageName}:${run.workerName}`)).toEqual([
+        "implement:implementer",
+        "review:reviewer",
+        "handoff:foreman",
       ]);
-      expect(signoff.code).toBe(0);
-      current = JSON.parse(signoff.stdout);
+    } finally {
+      store.close();
     }
-    expect(current.task.status).toBe("completed");
+  });
+
+  test("implement -> review -> implement -> review -> handoff loop completes with no gates or scorer", async () => {
+    const tmp = makeTempDir();
+    const compiled = compileFactory(ROOT_FACTORY);
+    expect(compiled.ok).toBe(true);
+    if (!compiled.ok) return;
+
+    const store = new SqliteStateStore(join(tmp, "loop.db"));
+    try {
+      const orchestrator = new BlueprintOrchestrator({
+        stateStore: store,
+        artifactStore: new LocalFsArtifactStore(join(tmp, "artifacts")),
+        sandboxProvider: new LocalSandboxProvider(),
+        secretProvider: new EnvSecretProvider({ env: {} }),
+        harnesses: { mock: new ReviewLoopHarness() },
+        forceHarnessType: "mock",
+      });
+      const task = await orchestrator.startTask(compiled.factory, {
+        prompt: "Loop through one review revise pass",
+      });
+      const outcome = await orchestrator.runUntilBlocked(task.id);
+      expect(outcome.task.status).toBe("completed");
+      expect(outcome.openGates).toEqual([]);
+      expect(outcome.scores).toEqual([]);
+
+      const runs = await store.listRunsForBlueprintRun(task.id);
+      expect(runs.map((run) => `${run.stageName}:${run.workerName}`)).toEqual([
+        "implement:implementer",
+        "review:reviewer",
+        "implement:implementer",
+        "review:reviewer",
+        "handoff:foreman",
+      ]);
+
+      const events = await store.listEvents({ blueprintRunId: task.id });
+      const transitions = events.flatMap(({ event }) =>
+        event.kind === "stage_transition" ? [`${event.fromStage}->${event.toStage}`] : [],
+      );
+      expect(transitions).toEqual([
+        "implement->review",
+        "review->implement",
+        "implement->review",
+        "review->handoff",
+        "handoff->end",
+      ]);
+    } finally {
+      store.close();
+    }
   });
 });

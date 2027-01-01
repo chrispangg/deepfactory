@@ -1,8 +1,8 @@
-Prepare the final maintainer handoff summary for the verified DeepFactory change.
+Prepare the final maintainer handoff and PR body summary for the reviewed DeepFactory change.
 
 ## Include
 
-1. **Summary of changes:** Concise bullet list of code, test, and documentation changes.
-2. **Verification evidence:** Exact commands run (`bun run imports:check`, `bun run build:web && bun run build:cli`, `bun run verify`) and their pass/fail results.
-3. **Compatibility & invariant notes:** Confirmation that backwards-compatibility aliases, migration parity (if applicable), and docs sync checks passed.
-4. **Pull request details:** Branch name, PR title/URL (when opened), and any follow-up notes for maintainers.
+1. **Summary of changes:** Concise bullets for code, tests, and documentation changes, plus a visual (diagram or real screenshot).
+2. **Reviewer verdict and evidence:** The reviewer's `Verdict: approved` and the exact verification commands and pass/fail output, noting any Docker/PostgreSQL suites skipped in the sandbox.
+3. **Invariant notes:** Confirmation of import rules, migration parity (if applicable), docs updates, compatibility behavior, and DCO sign-off.
+4. **Pull request details:** Branch name, PR title/URL when opened by the runtime, and follow-up notes for maintainers. Keep the template structure from `.agents/skills/pr/SKILL.md`: `## Summary`, `## Evidence`, `## Merge Danger` (Door and Blast Radius).
