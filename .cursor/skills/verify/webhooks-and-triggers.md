@@ -8,6 +8,6 @@
 
 ## Factory Schedules (cron jobs)
 
-- Per-Factory persisted schedules (`/api/v1/factories/:id/schedules`, table `factory_schedules`, migration `0030_factory_schedules_pg.sql`) start Agent or Blueprint Runs from a 5-field UTC cron.
+- Per-Factory persisted schedules (`/api/v1/factories/:id/schedules`, table `factory_schedules`, migration `0031_factory_schedules_pg.sql`) start Agent or Blueprint Runs from a 5-field UTC cron.
 - `nextCronOccurrence` computes `nextRunAt`; server ticker calls `handler.tickFactorySchedules(now)`, dedupes via `recordWebhookDelivery("schedule", "factory-schedule:<id>:<minute>")`, records `lastRunAt`/`lastRunId`/`lastError`.
 - CLI `schedule` and Factory Manager **Schedules** tab share the API; manageRuns gates mutations and manual `POST .../run`.

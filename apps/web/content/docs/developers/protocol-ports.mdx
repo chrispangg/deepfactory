@@ -131,7 +131,7 @@ Key record types: `NotificationSubscriptionRecord` (`kind`/`format` `t3code|team
 
 ### Factory Schedule Records & `StateStore` Methods
 
-Factory cron jobs live in `factory_schedules` (SQLite schema and PostgreSQL migration `0030_factory_schedules_pg.sql`) and are exposed through `StateStore` alongside Tasks and Runs:
+Factory cron jobs live in `factory_schedules` (SQLite schema and PostgreSQL migration `0031_factory_schedules_pg.sql`) and are exposed through `StateStore` alongside Tasks and Runs:
 
 ```ts title="packages/protocol/src/ports.ts"
 interface StateStore {
