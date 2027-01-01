@@ -26,6 +26,10 @@ real checks before finishing — for DeepFactory that is `bun run typecheck`, ta
 `bun run verify` gate when time allows. Report exact commands and pass/fail output. Never claim a
 check passed unless you ran it.
 
+**Cloud/ComputeSDK sandboxes:** these have no Docker daemon or PostgreSQL service suites. Run all
+other checks and explicitly report which Docker/PostgreSQL suites were skipped so CI covers them.
+Do not hide skipped suites or claim the whole suite ran.
+
 ## Real browser screenshots
 
 Do not replace real screenshots with SVG/HTML mockups when a browser can be installed.

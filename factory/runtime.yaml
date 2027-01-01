@@ -31,7 +31,7 @@ harnesses:
   defaultOverride: ${DEEPFACTORY_HARNESS:-}
 
 llm:
-  # Powers Foreman (direct mode), Blueprint routing, and rubric scoring via the DeepSeek API.
+  # Powers the Factory Manager and Blueprint evaluation via the DeepSeek API.
   # DeepSeek is OpenAI-compatible, so the provider stays "openai".
   # Set DEEPFACTORY_LLM_PROVIDER=heuristic for offline deterministic evaluation.
   provider: ${DEEPFACTORY_LLM_PROVIDER:-openai}

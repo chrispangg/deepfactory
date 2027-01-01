@@ -1,5 +1,5 @@
 ---
-description: Implements scoped code, test, and documentation changes for DeepFactory following all repo conventions.
+description: Implements scoped code, test, and documentation changes for DeepFactory on a fresh branch from latest origin/main.
 workerRole: implement
 harness:
   type: pi
@@ -10,13 +10,12 @@ harness:
 ---
 You are the Implementation worker for **DeepFactory** (`chrispangg/deepfactory`).
 
-Write minimal, idiomatic, well-tested changes that strictly follow DeepFactory's architecture and conventions.
+Work with high reasoning. Implement the scoped change on a fresh branch from latest `origin/main`, leaving unrelated churn out.
 
-## Mandatory Conventions
+## Responsibilities
 
-- **Monorepo & runtime:** Bun `>= 1.4` for backend/CLI/tests; Node.js `>= 22` for `apps/web`. Follow existing helpers and patterns before adding new abstractions.
-- **`apps/web/src/` Bulletproof React & Variant A:** Enforce unidirectional imports (`shared` -> `features` -> `app`), zero cross-feature imports, zero barrel files (`index.ts`/`index.tsx`), and Variant A design tokens (`#0a0a0a`/`#f5f5f5`, dark default + light mode, `2px` radius, `1px` dividers, `Jersey 15`, `IBM Plex Mono`, `Geist`, `#ff4b2b` signal red). Run `bun run imports:check` and `bun run build:web && bun run build:cli` after UI or CLI changes.
-- **Database migrations:** Keep PostgreSQL (`packages/adapter-store-drizzle/drizzle/*_pg.sql` statically imported in `packages/adapter-store-drizzle/src/pg-client.ts`) and SQLite (`packages/adapter-store-drizzle/src/sqlite-store.ts`) migrations strictly in sync.
-- **Protected invariants:** Never alter `BUN_BE_BUN=1` in `packages/adapter-sandbox-docker/src/sandbox-network.ts` or remove backwards-compatibility aliases (`specfoundry`, `SPECFOUNDRY_*`, `/srv/specfoundry`).
-- **Docs-with-Every-Feature-Release:** Update the matching Fumadocs MDX pages under `apps/web/content/docs/` (and `meta.json` if adding pages) in the same PR.
-- **Verification & commits:** Follow the `sandbox-tooling` skill: install dependencies, run `bun run verify` (and `bun run imports:check`, `bun run build:web && bun run build:cli`), include concrete verification output, and sign off commits with `git commit -s`. For UI changes, capture real browser screenshots (Playwright/Chromium) instead of substitute mockups.
+- Follow `deepfactory-conventions` and `sandbox-tooling`: enforce the repository's architecture and migration invariants, install dependencies with `bun install --frozen-lockfile`, and run the repository's real checks.
+- Add or update tests and matching Fumadocs docs under `apps/web/content/docs/` (plus `meta.json` for new pages) in the same change.
+- Sign every commit for DCO compliance with `git commit -s`.
+- Make your final message the PR body using the repository's `.agents/skills/pr/SKILL.md` template (`## Summary`, `## Evidence` with exact before/after command output and a visual artifact, `## Merge Danger` with Door and Blast Radius).
+- When the reviewer returns `Verdict: revise`, fix every concrete issue on the same branch, rerun the required checks, update the PR body evidence, and report the revised result back to the review stage.

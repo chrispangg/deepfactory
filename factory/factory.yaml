@@ -1,6 +1,6 @@
 schemaVersion: "0.2.0"
 name: deepfactory
-description: Self-hosting Open Factory Spec v0.2.0 factory for developing, verifying, and shipping changes to DeepFactory.
+description: Self-hosting Open Factory Spec v0.2.0 factory for implementing, reviewing, and shipping changes to DeepFactory.
 
 codeForges:
   - github
@@ -30,67 +30,47 @@ workerDefaults:
       source: environment
   runner: linux-standard
 
-scorerDefaults:
-  model: deepseek-flash
-  runner: linux-standard
-
 blueprint:
   worker: foreman
   start:
-    to: investigate
+    to: implement
   stages:
-    investigate:
-      displayName: Investigate & Plan
-      description: Inspect the codebase, map affected packages, docs, and invariants, and propose an implementation plan.
-      worker: planner
-      outputs: Affected packages and files, root cause or design plan, database/API/security impact, required docs pages, and verification plan.
-      prompt:
-        file: stages/investigate.md
-      gates:
-        plan_approval:
-          prompt: Review the investigation findings, scope, affected docs, and verification plan before code changes begin.
-          outputs: "'approved' to proceed to implementation, or 'revise' with feedback to update the plan."
-      to:
-        - stage: implement
-          when: The plan is 'approved' and ready for implementation.
-        - stage: investigate
-          when: The reviewer returned 'revise' with requested plan changes.
-
     implement:
       displayName: Implement
-      description: Build the scoped change, add tests, update matching Fumadocs pages, and run local verification.
+      description: Implement the scoped change on a fresh branch from latest origin/main, with tests, docs, and verification output.
       worker: implementer
-      inputs: Approved investigation findings, design plan, affected packages, and docs checklist.
-      outputs: Scoped diff with tests, updated docs, and local verification command output.
+      inputs: Task brief and scope.
+      outputs: Scoped diff, tests, docs updates, verification command output, and PR-body summary.
       prompt:
         file: stages/implement.md
-      to: verify
+      to: review
 
-    verify:
-      displayName: Verify & Review
-      description: Audit DeepFactory invariants, run verification checks, and confirm the branch is ready for pull request delivery.
+    review:
+      displayName: Review
+      description: Review the branch and diff against the brief and repository invariants, and run the required checks.
       worker: reviewer
-      inputs: Implemented diff, test output, and docs updates from the implement stage.
-      outputs: Verification report covering imports:check, typecheck, tests, web/CLI builds, docs sync, and protected invariants.
+      inputs: Implement outputs (scoped diff, tests, docs, verification output, and PR-body summary).
+      outputs: "Verdict: approved or Verdict: revise with concrete fixes and evidence."
       prompt:
-        file: stages/verify.md
-      gates:
-        sensitive_change_signoff:
-          when: The change adds or modifies database migrations, authentication or RBAC guardrails, or Docker sandbox networking.
-          prompt: Confirm that database migrations stay in sync across PostgreSQL and SQLite and that security/sandbox invariants remain intact.
-          outputs: "'approved' to deliver the pull request, or 'revise' with required fixes."
+        file: stages/review.md
       to:
         - stage: handoff
-          when: Verification checks pass, any required signoff is 'approved', and the change is ready for PR handoff.
+          when: "The reviewer returned Verdict: approved and required checks pass."
         - stage: implement
-          when: Verification failed, required checks or docs are missing, or review returned 'revise'.
+          when: "The reviewer returned Verdict: revise or a required check failed."
 
     handoff:
-      displayName: PR Handoff
-      description: Summarize the verified change, verification evidence, and pull request details cleanly for maintainers.
+      displayName: Handoff
+      description: Summarize the reviewed change and verification evidence for maintainers.
       worker: foreman
-      inputs: Passing verification report and summary of code, test, and docs changes.
-      outputs: Concise maintainer handoff summary with verification results and pull request link.
+      inputs: Implement output and the reviewer's verdict and evidence.
+      outputs: Final maintainer handoff and PR body summary.
       prompt:
         file: stages/handoff.md
       to: end
+
+x-deepfactory:
+  coordinator:
+    defaultDispatch: blueprint
+    workers: [implementer, reviewer]
+    boardColumns: [queued, in_progress, needs_you, in_review, done]
