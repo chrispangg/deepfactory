@@ -78,8 +78,6 @@ DECLARE
   owner_id TEXT;
   owner_name TEXT;
   has_legacy BOOLEAN;
-  usr RECORD;
-  personal_id TEXT;
   now_ts TIMESTAMPTZ := NOW();
 BEGIN
   SELECT id, name INTO owner_id, owner_name
@@ -92,7 +90,7 @@ BEGIN
 
   SELECT EXISTS (
     SELECT 1 FROM factories
-    WHERE organization_id IS NULL AND COALESCE(kind, 'shared') <> 'personal'
+    WHERE organization_id IS NULL AND COALESCE(kind, 'shared') = 'shared'
   ) INTO has_legacy;
 
   IF has_legacy THEN
@@ -131,7 +129,7 @@ BEGIN
       now_ts
     FROM factories f
     CROSS JOIN auth_users u
-    WHERE f.organization_id IS NULL AND COALESCE(f.kind, 'shared') <> 'personal'
+    WHERE f.organization_id IS NULL AND COALESCE(f.kind, 'shared') = 'shared'
     ON CONFLICT (factory_id, user_id) DO NOTHING;
 
     UPDATE factories
@@ -139,36 +137,19 @@ BEGIN
         team_id = 'team-default',
         owner_user_id = COALESCE(owner_user_id, owner_id),
         kind = 'shared'
-    WHERE organization_id IS NULL AND COALESCE(kind, 'shared') <> 'personal';
+    WHERE organization_id IS NULL AND COALESCE(kind, 'shared') = 'shared';
 
     INSERT INTO factory_members (factory_id, user_id, role, created_at)
     SELECT id, COALESCE(owner_user_id, owner_id), 'owner', now_ts
     FROM factories
-    WHERE COALESCE(kind, 'shared') <> 'personal'
+    WHERE COALESCE(kind, 'shared') = 'shared'
     ON CONFLICT (factory_id, user_id) DO NOTHING;
   END IF;
-
-  FOR usr IN SELECT id, name, email FROM auth_users ORDER BY created_at ASC, id ASC LOOP
-    SELECT id INTO personal_id FROM factories
-    WHERE kind = 'personal' AND owner_user_id = usr.id
-    LIMIT 1;
-    IF personal_id IS NULL THEN
-      personal_id := 'pf-' || substr(md5(usr.id), 1, 8);
-      INSERT INTO factories
-        (id, name, definition_mode, repos_json, status, version, wake_count_window, next_task_seq, organization_id, team_id, owner_user_id, kind, created_at, updated_at)
-      VALUES
-        (personal_id, COALESCE(NULLIF(usr.name, ''), NULLIF(usr.email, ''), 'Personal') || ' Personal Factory', 'auto', '[]', 'active', 0, 0, 1, NULL, NULL, usr.id, 'personal', now_ts, now_ts)
-      ON CONFLICT (id) DO NOTHING;
-    END IF;
-    INSERT INTO factory_members (factory_id, user_id, role, created_at)
-    VALUES (personal_id, usr.id, 'owner', now_ts)
-    ON CONFLICT (factory_id, user_id) DO NOTHING;
-  END LOOP;
 
   -- Existing shared factories with an explicit owner get an owner membership.
   INSERT INTO factory_members (factory_id, user_id, role, created_at)
   SELECT id, owner_user_id, 'owner', now_ts
   FROM factories
-  WHERE owner_user_id IS NOT NULL AND COALESCE(kind, 'shared') <> 'personal'
+  WHERE owner_user_id IS NOT NULL AND COALESCE(kind, 'shared') = 'shared'
   ON CONFLICT (factory_id, user_id) DO NOTHING;
 END $$;

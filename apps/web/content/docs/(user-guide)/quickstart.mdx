@@ -172,7 +172,7 @@ deepfactory runs follow <run-id>
 deepfactory library put MEMORY.md --factory docs --content "# Notes\nPrefer small PRs."
 ```
 
-Use `deepfactory gate list --factory docs --status open` and `deepfactory gate respond <gate-id> --factory docs --answer approved` to review human gates with a Factory owner/approver membership or scoped owner/approver key. A factory-scoped `manager` key can manage Tasks, Runs, and the Library but cannot answer gates or change Factory settings. Every user also gets a private Personal Factory, and shared Factories belong to organizations/teams with explicit membership ACLs — see [Organizations, Teams & Factory Membership](/docs/foundry-config/organizations-and-teams). See the [CLI Reference](/docs/reference/cli#factory-manager-cli-factory-task-runs-blueprint-library-gate-inbox) for every command and flag.
+Use `deepfactory gate list --factory docs --status open` and `deepfactory gate respond <gate-id> --factory docs --answer approved` to review human gates with a Factory owner/approver membership or scoped owner/approver key. A factory-scoped `manager` key can manage Tasks, Runs, and the Library but cannot answer gates or change Factory settings. New Factories are private to their creator by default; attaching an organization/team or adding members/invitations shares them, and users can start with zero Factories. See [Organizations, Teams & Factory Membership](/docs/foundry-config/organizations-and-teams). See the [CLI Reference](/docs/reference/cli#factory-manager-cli-factory-task-runs-blueprint-library-gate-inbox) for every command and flag.
 
 ## Use the CLI with a Coding Agent
 

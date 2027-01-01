@@ -80,6 +80,7 @@ export function RequestsHome({
   onStart,
   onStartBlueprint,
   onApprove,
+  emptyFactories,
 }: {
   requests: RequestItem[];
   factoryData: FactoryResponse;
@@ -100,6 +101,8 @@ export function RequestsHome({
   onStart: (payload: StartRunPayload) => Promise<void>;
   onStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
   onApprove: (gate: GateRecord) => void;
+  /** Shown above the prompt box when the caller has no Factories yet. */
+  emptyFactories?: ReactNode;
 }) {
   const nowMs = useLiveClock(true, 30_000);
   const isOpened = useOpenedRequests(requests, isSampleMode);
@@ -177,6 +180,7 @@ export function RequestsHome({
         )}
       >
         <h1 className="sr-only">Runs</h1>
+        {emptyFactories}
         {canWrite ? (
           <PromptBox
             factory={factory}

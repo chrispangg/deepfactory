@@ -179,6 +179,24 @@ export function HomePageClient() {
           <RequestsHome
             requests={requests}
             factoryData={factoryData}
+            emptyFactories={
+              showWorkspaces && workspaces.length === 0 && capabilities.canCreateFactory ? (
+                <section
+                  aria-label="No factories yet"
+                  className="space-y-2 rounded-md border border-border bg-card p-4"
+                >
+                  <h2 className="font-display text-[24px] text-foreground">No factories yet</h2>
+                  <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
+                    Create a Factory to organize runs, tasks, and the Factory Library. New Factories
+                    are private to you — only you can see one until you add members, invite people,
+                    or attach it to an organization or team.
+                  </p>
+                  <Button type="button" size="sm" onClick={() => setNewWorkspaceOpen(true)}>
+                    Create factory
+                  </Button>
+                </section>
+              ) : undefined
+            }
             renderGraph={(graph) => (
               <BlueprintGraph graph={graph} canSelect={() => false} onSelect={() => {}} />
             )}
@@ -202,11 +220,6 @@ export function HomePageClient() {
         factory={factoryData.factory}
         organizations={organizations}
         teams={teams}
-        defaultOrganizationId={
-          activeFactoryId
-            ? workspaces.find((item) => item.factory.id === activeFactoryId)?.factory.organizationId
-            : undefined
-        }
         onCreate={async (payload) => {
           const created = await handleCreateWorkspace(payload);
           if (!created) return false;

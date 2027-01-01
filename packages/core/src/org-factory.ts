@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
   FactoryDefinitionConfig,
-  FactoryKind,
   FactoryRecord,
   FactoryResolution,
   FactoryResolutionSource,
@@ -388,19 +387,10 @@ export async function resolveFactoryDefinitionChain(options: {
   instanceFactory: CompiledFactory;
   organizationId?: string;
   teamId?: string;
-  factoryKind?: FactoryKind;
   factoryId?: string;
 }): Promise<ServerFactoryResolution> {
-  const { stateStore, instanceFactory, organizationId, teamId, factoryKind, factoryId } = options;
+  const { stateStore, instanceFactory, organizationId, teamId, factoryId } = options;
   const instanceName = instanceFactory.name;
-
-  if (factoryKind === "personal") {
-    return instanceResolution(
-      instanceFactory,
-      `Personal Factory always uses the server default Factory definition '${instanceName}'.`,
-      { factoryId },
-    );
-  }
 
   if (!organizationId) {
     return instanceResolution(
@@ -492,7 +482,8 @@ export async function resolveFactoryDefinitionChain(options: {
  * Resolves the Factory definition a Factory should use for its next run/task:
  * repo definition mode -> explicit Factory definition (definitionMode/definitionName/Factory config)
  * -> team override (only when enabled) -> organization default -> server/instance default.
- * A Personal Factory always resolves to the server default.
+ * Standalone private Factories have no organization and resolve to the server default unless they
+ * set an explicit Factory definition.
  */
 export async function resolveFactoryEffectiveDefinition(options: {
   stateStore: StateStore;
@@ -502,13 +493,6 @@ export async function resolveFactoryEffectiveDefinition(options: {
   const { stateStore, instanceFactory, factory } = options;
   if (!factory) {
     return resolveFactoryDefinitionChain({ stateStore, instanceFactory });
-  }
-  if (factory.kind === "personal") {
-    return instanceResolution(
-      instanceFactory,
-      `Personal Factory always uses the server default Factory definition '${instanceFactory.name}'.`,
-      { factoryId: factory.id },
-    );
   }
   const base = {
     factoryId: factory.id,
@@ -549,7 +533,6 @@ export async function resolveFactoryEffectiveDefinition(options: {
     instanceFactory,
     ...(factory.organizationId ? { organizationId: factory.organizationId } : {}),
     ...(factory.teamId ? { teamId: factory.teamId } : {}),
-    factoryKind: factory.kind,
     factoryId: factory.id,
   });
   const prefix =

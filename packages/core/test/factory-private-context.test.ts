@@ -261,7 +261,7 @@ describe("private per-(user, Factory) Factory Manager context", () => {
     expect(buffered).not.toContain("Bob private strategy");
   });
 
-  test("admin non-member cannot read Factory detail or private context; personal Factory is owner-only", async () => {
+  test("admin non-member cannot read Factory detail or private context; private Factory is owner-only until shared and can be deleted by its owner", async () => {
     const ctx = buildServer();
     const adminRes = await signup(ctx, "admin@example.com", "Admin");
     const adminCookie = adminRes.cookie!;
@@ -271,9 +271,11 @@ describe("private per-(user, Factory) Factory Manager context", () => {
     const shared = await ctx.call("/api/v1/factories", {
       method: "POST",
       cookie: a.cookie,
-      body: { name: "Alice Shared Factory" },
+      body: { name: "Alice Private Factory" },
     });
     expect(shared.status, shared.text).toBe(201);
+    expect(shared.json.factory.kind).toBe("private");
+    expect(shared.json.factory.organizationId).toBeUndefined();
     const sharedId = shared.json.factory.id as string;
     expect((await ctx.call(`/api/v1/factories/${sharedId}`, { cookie: adminCookie })).status).toBe(403);
     expect(
@@ -291,27 +293,29 @@ describe("private per-(user, Factory) Factory Manager context", () => {
     expect((await ctx.call(`/api/v1/factories/${sharedId}`, { cookie: b.cookie })).status).toBe(403);
 
     const aMe = await ctx.call("/api/auth/me", { cookie: a.cookie });
-    const aPersonal = (
-      await ctx.call("/api/v1/me/factories", { cookie: a.cookie })
-    ).json.factories.find((f: any) => f.kind === "personal");
-    expect(aPersonal.ownerUserId).toBe(aMe.json.userId);
-    const personalCtx = await ctx.call(`/api/v1/factories/${aPersonal.id}/context`, {
+    const aFactories = (await ctx.call("/api/v1/me/factories", { cookie: a.cookie })).json
+      .factories as Array<{ id: string; ownerUserId?: string }>;
+    expect(aFactories.some((f) => f.id === sharedId && f.ownerUserId === aMe.json.userId)).toBe(true);
+    const privateCtx = await ctx.call(`/api/v1/factories/${sharedId}/context`, {
       method: "PATCH",
       cookie: a.cookie,
-      body: { preferences: { privateInstructions: "Personal secret" } },
+      body: { preferences: { privateInstructions: "Private secret" } },
     });
-    expect(personalCtx.status).toBe(200);
+    expect(privateCtx.status).toBe(200);
     expect(
-      (await ctx.call(`/api/v1/factories/${aPersonal.id}/context`, { cookie: b.cookie })).status,
+      (await ctx.call(`/api/v1/factories/${sharedId}/context`, { cookie: b.cookie })).status,
     ).toBe(403);
     expect(
-      (await ctx.call(`/api/v1/factories/${aPersonal.id}/context`, { cookie: adminCookie })).status,
+      (await ctx.call(`/api/v1/factories/${sharedId}/context`, { cookie: adminCookie })).status,
     ).toBe(403);
-    const deletePersonal = await ctx.call(`/api/v1/factories/${aPersonal.id}`, {
+    // No Personal Factory lock: the owner can delete their private Factory normally.
+    const deletePrivate = await ctx.call(`/api/v1/factories/${sharedId}`, {
       method: "DELETE",
       cookie: a.cookie,
     });
-    expect(deletePersonal.status).toBe(409);
+    expect(deletePrivate.status).toBe(200);
+    expect(await ctx.stateStore.getFactory(sharedId)).toBeNull();
+    expect((await ctx.call(`/api/v1/factories/${sharedId}`, { cookie: a.cookie })).status).toBe(403);
   });
 
   test("coordinator turns route user events to that user and background wakes to the Factory owner", async () => {

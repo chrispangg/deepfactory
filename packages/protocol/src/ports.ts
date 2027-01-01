@@ -711,7 +711,7 @@ export interface RunListFilter {
 
 export type FactoryStatus = "active" | "paused" | "archived";
 export type FactoryDefinitionMode = "auto" | "repo" | "server";
-export type FactoryKind = "personal" | "shared";
+export type FactoryKind = "private" | "shared";
 export type FactoryMemberRole = "owner" | "manager" | "approver" | "viewer";
 export type OrganizationRole = "owner" | "admin" | "member";
 export type TeamRole = "admin" | "member";
@@ -720,11 +720,11 @@ export type ScopedInvitationTargetType = "organization" | "team" | "factory";
 export interface FactoryRecord {
   id: string;
   name: string;
-  /** Owning organization. Absent for personal factories. */
+  /** Owning organization. Absent for private standalone factories. */
   organizationId?: string;
-  /** Owning team within the organization. Absent for personal factories. */
+  /** Owning team within the organization. Absent for private standalone factories. */
   teamId?: string;
-  /** User who owns this factory (always set for personal factories). */
+  /** User who owns this factory (the creator, with an explicit owner membership). */
   ownerUserId?: string;
   kind?: FactoryKind;
   goal?: string;
@@ -1559,13 +1559,7 @@ export interface PersonalApiKeyInput {
  * StateStores so authentication behaves the same on every deployment.
  */
 export interface TenancyStore {
-  /** Ensures a private personal Factory exists for the user and returns it. */
-  ensurePersonalFactory(input: {
-    userId: string;
-    userName?: string;
-    email?: string;
-  }): Promise<FactoryRecord>;
-  /** Ensures a default organization + team owned by `ownerUserId`. */
+  /** Ensures a default organization + team owned by `ownerUserId` for legacy shared Factory migration. */
   ensureDefaultOrganization(input: {
     ownerUserId: string;
     ownerName?: string;

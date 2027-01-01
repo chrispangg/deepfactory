@@ -30,7 +30,7 @@ import {
   type AuthMeResponse,
 } from "@/lib/api-client";
 import { ACCESS_ROUTE, ADMIN_ROUTES } from "@/lib/control-plane-routes";
-import type { FactoryResponse } from "@/types/api";
+import type { FactoryResponse, FactorySummaryItem } from "@/types/api";
 
 const ROLE_SUMMARIES: Record<string, string> = {
   admin: "Admin. You can run agents, approve gates, run benchmarks, manage users and invitations, providers, repo secrets and the server factory.",
@@ -74,6 +74,7 @@ export interface AccountViewProps {
   loggingOut: boolean;
   handleLogout: () => Promise<void>;
   factoryData: FactoryResponse | null;
+  workspaces?: FactorySummaryItem[];
   stateStoreName: string;
   sseConnected: boolean;
   onNotice: (message: string) => void;
@@ -85,6 +86,7 @@ export function AccountView({
   loggingOut,
   handleLogout,
   factoryData,
+  workspaces = [],
   stateStoreName,
   sseConnected,
   onNotice,
@@ -321,15 +323,39 @@ export function AccountView({
                   <p className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
                     Factories
                   </p>
+                  <p className="mt-1 font-mono text-sm text-foreground">
+                    {(workspaces.length > 0
+                      ? workspaces
+                      : Object.keys(authState?.factoryRoles ?? {}).map((id) => ({ factory: { id } }))
+                    ).length}
+                  </p>
                   <div className="mt-1 flex flex-wrap gap-1">
-                    <Badge variant="outline" className="font-mono text-[10px]">
-                      Personal · owner
-                    </Badge>
-                    {Object.entries(authState?.factoryRoles ?? {}).map(([id, role]) => (
-                      <Badge key={id} variant="outline" className="font-mono text-[10px]">
-                        {id} · {role}
-                      </Badge>
-                    ))}
+                    {workspaces.length > 0 ? (
+                      workspaces.map(({ factory }) => {
+                        const role =
+                          authState?.factoryRoles?.[factory.id] ??
+                          (factory.ownerUserId && factory.ownerUserId === authState?.userId
+                            ? "owner"
+                            : null);
+                        return (
+                          <Badge key={factory.id} variant="outline" className="font-mono text-[10px]">
+                            {factory.name}
+                            {factory.kind === "private" ? " · private" : ""}
+                            {role ? ` · ${role}` : ""}
+                          </Badge>
+                        );
+                      })
+                    ) : Object.entries(authState?.factoryRoles ?? {}).length > 0 ? (
+                      Object.entries(authState?.factoryRoles ?? {}).map(([id, role]) => (
+                        <Badge key={id} variant="outline" className="font-mono text-[10px]">
+                          {id} · {role}
+                        </Badge>
+                      ))
+                    ) : (
+                      <p className="font-mono text-[10px] text-muted-foreground">
+                        No Factories yet — create a private Factory under Factories &amp; access.
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>

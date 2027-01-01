@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
@@ -9,8 +9,10 @@ import { MockHarnessAdapter } from "@deepagentsdk/factory-adapter-harness-mock";
 import { LocalSandboxProvider } from "@deepagentsdk/factory-adapter-sandbox-docker";
 import { EnvSecretProvider } from "@deepagentsdk/factory-adapter-secrets-env";
 import {
+  BunPgQueryExecutor,
   connectPgStateStore,
   LocalFsArtifactStore,
+  splitSqlStatements,
   SqliteStateStore,
 } from "@deepagentsdk/factory-adapter-store-drizzle";
 import type { StateStore, FactoryRecord } from "@deepagentsdk/factory-protocol";
@@ -175,7 +177,7 @@ async function inviteMember(
 }
 
 describe("organization, team and Factory tenancy with membership ACLs", () => {
-  test("personal Factories are private, auto-created per user, and global admins get no content bypass", async () => {
+  test("users can have zero Factories, new Factories are private by default, and global admins get no content bypass", async () => {
     const ctx = buildServer();
     const adminCookie = await bootstrapAdmin(ctx);
     const memberCookie = await inviteMember(ctx, adminCookie, "member@example.com");
@@ -185,60 +187,91 @@ describe("organization, team and Factory tenancy with membership ACLs", () => {
     expect(adminMe.json.role).toBe("admin");
     expect(memberMe.json.role).toBe("member");
 
+    // No automatic Personal Factory: every account starts with zero Factories.
     const adminFactories = await ctx.call("/api/v1/me/factories", { cookie: adminCookie });
     expect(adminFactories.status).toBe(200);
-    const adminPersonal = (adminFactories.json.factories as FactoryRecord[]).find(
-      (f) => f.kind === "personal",
-    );
-    expect(adminPersonal).toBeTruthy();
-    expect(adminPersonal!.organizationId).toBeUndefined();
-    expect(adminPersonal!.teamId).toBeUndefined();
-    expect(adminPersonal!.ownerUserId).toBe(adminMe.json.userId);
-
+    expect(adminFactories.json.factories).toEqual([]);
     const memberFactories = await ctx.call("/api/v1/me/factories", { cookie: memberCookie });
-    const memberPersonal = (memberFactories.json.factories as FactoryRecord[]).find(
-      (f) => f.kind === "personal",
-    );
-    expect(memberPersonal).toBeTruthy();
-    expect(memberPersonal!.id).not.toBe(adminPersonal!.id);
-
-    // Member cannot read another user's personal Factory; even instance admin only sees their own.
-    expect((await ctx.call(`/api/v1/factories/${adminPersonal!.id}`, { cookie: memberCookie })).status).toBe(403);
-    expect((await ctx.call(`/api/v1/factories/${adminPersonal!.id}/tasks`, { cookie: memberCookie })).status).toBe(403);
-    expect((await ctx.call(`/api/v1/factories/${memberPersonal!.id}`, { cookie: adminCookie })).status).toBe(403);
-
-    // Personal Factory is owner-only: cannot add members or invite.
-    const memberUserId = memberMe.json.userId as string;
+    expect(memberFactories.status).toBe(200);
+    expect(memberFactories.json.factories).toEqual([]);
+    const adminList = await ctx.call("/api/v1/factories", { cookie: adminCookie });
+    expect(adminList.status).toBe(200);
+    expect(adminList.json.factories).toEqual([]);
+    // A zero-Factory member still signs in and gets empty run/Factory lists.
+    expect((await ctx.call("/api/auth/me", { cookie: memberCookie })).json).toMatchObject({
+      authenticated: true,
+      role: "member",
+    });
     expect(
-      (
-        await ctx.call(`/api/v1/factories/${adminPersonal!.id}/members`, {
-          method: "POST",
-          cookie: adminCookie,
-          body: { userId: memberUserId, role: "viewer" },
-        })
-      ).status,
-    ).toBe(409);
-    expect(
-      (
-        await ctx.call(`/api/v1/factories/${adminPersonal!.id}/invitations`, {
-          method: "POST",
-          cookie: adminCookie,
-          body: { email: "member@example.com", role: "viewer" },
-        })
-      ).status,
-    ).toBe(409);
+      (await ctx.call("/api/auth/me", { cookie: memberCookie })).json.factoryRoles,
+    ).toBeUndefined();
+    const memberRuns = await ctx.call("/api/v1/runs?kind=all", { cookie: memberCookie });
+    expect(memberRuns.status).toBe(200);
+    expect(memberRuns.json.runs).toEqual([]);
 
-    // Shared Factory created by admin is not readable by the member or by a non-member admin.
+    // Creating a Factory without an organization/team keeps it private and owner-scoped.
     const shared = await ctx.call("/api/v1/factories", {
       method: "POST",
       cookie: adminCookie,
-      body: { name: "Shared Admin Factory" },
+      body: { name: "Private Admin Factory" },
     });
     expect(shared.status).toBe(201);
     const sharedId = shared.json.factory.id as string;
-    expect(shared.json.factory.organizationId).toBeTruthy();
+    expect(shared.json.factory.kind).toBe("private");
+    expect(shared.json.factory.organizationId).toBeUndefined();
+    expect(shared.json.factory.teamId).toBeUndefined();
+    expect(shared.json.factory.ownerUserId).toBe(adminMe.json.userId);
+    // No default organization/team was auto-created or attached.
+    const adminOrgs = await ctx.call("/api/v1/organizations", { cookie: adminCookie });
+    expect(adminOrgs.status).toBe(200);
+    expect(adminOrgs.json.organizations).toEqual([]);
+    const ownerMembers = await ctx.call(`/api/v1/factories/${sharedId}/members`, {
+      cookie: adminCookie,
+    });
+    expect(ownerMembers.status).toBe(200);
+    expect(
+      (ownerMembers.json.members as Array<{ userId: string; role: string }>).map((m) => ({
+        userId: m.userId,
+        role: m.role,
+      })),
+    ).toEqual([{ userId: adminMe.json.userId, role: "owner" }]);
+
+    // The creator owns it; another member or a non-member admin cannot read it.
     expect((await ctx.call(`/api/v1/factories/${sharedId}`, { cookie: adminCookie })).status).toBe(200);
     expect((await ctx.call(`/api/v1/factories/${sharedId}`, { cookie: memberCookie })).status).toBe(403);
+    expect(
+      (
+        await ctx.call(`/api/v1/factories/${sharedId}/tasks`, {
+          cookie: memberCookie,
+        })
+      ).status,
+    ).toBe(403);
+
+    // Private Factories are normal shareable Factories: members and invitations work opt-in.
+    const memberUserId = memberMe.json.userId as string;
+    const addedViewer = await ctx.call(`/api/v1/factories/${sharedId}/members`, {
+      method: "POST",
+      cookie: adminCookie,
+      body: { userId: memberUserId, role: "viewer" },
+    });
+    expect(addedViewer.status, addedViewer.text).toBe(201);
+    expect((await ctx.call(`/api/v1/factories/${sharedId}`, { cookie: memberCookie })).status).toBe(200);
+    const privateInvite = await ctx.call(`/api/v1/factories/${sharedId}/invitations`, {
+      method: "POST",
+      cookie: adminCookie,
+      body: { email: "private-invite@example.com", role: "viewer" },
+    });
+    expect(privateInvite.status, privateInvite.text).toBe(201);
+    // Remove the viewer again for the capability checks below.
+    expect(
+      (
+        await ctx.call(`/api/v1/factories/${sharedId}/members/${memberUserId}`, {
+          method: "DELETE",
+          cookie: adminCookie,
+        })
+      ).status,
+    ).toBe(200);
+
     const memberList = await ctx.call("/api/v1/factories", { cookie: memberCookie });
     expect((memberList.json.factories as Array<{ factory: { id: string } }>).map((f) => f.factory.id)).not.toContain(sharedId);
 
@@ -623,7 +656,7 @@ describe("organization, team and Factory tenancy with membership ACLs", () => {
     ).toBe(409);
   });
 
-  test("legacy SQLite databases migrate Factories to the default org/team and create personal Factories", async () => {
+  test("legacy SQLite databases migrate shared Factories to the default org/team and do not create personal Factories", async () => {
     const dir = mkdtempSync(join(tmpdir(), "deepfactory-tenancy-migrate-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const dbPath = join(dir, "state.db");
@@ -687,7 +720,7 @@ describe("organization, team and Factory tenancy with membership ACLs", () => {
     const orgs = await store.tenancy!.listOrganizations();
     const orgMembers = await store.tenancy!.listOrganizationMembers("org-default");
     const teams = await store.tenancy!.listTeams("org-default");
-    const personals = await store.listFactories({ kind: "personal", limit: 10 });
+    const allFactories = await store.listFactories({ limit: 10 });
     expect(legacy).toMatchObject({
       id: "ws-legacy",
       name: "Legacy Factory",
@@ -710,13 +743,127 @@ describe("organization, team and Factory tenancy with membership ACLs", () => {
       orgMembers.some((m) => m.userId === "u-viewer" && m.role === "member"),
     ).toBe(true);
     expect(teams.some((t) => t.id === "team-default" && t.organizationId === "org-default")).toBe(true);
-    expect(personals.map((f) => f.ownerUserId).sort()).toEqual([
-      "u-admin",
-      "u-member",
-      "u-operator",
-      "u-viewer",
+    // Legacy migration stops creating Personal Factories: only the legacy shared Factory remains.
+    expect(allFactories.map((f) => f.id)).toEqual(["ws-legacy"]);
+    expect(allFactories.some((f) => f.kind === "private" || f.kind === "shared")).toBe(true);
+  });
+
+  test("legacy SQLite personal Factories: empty ones are deleted and non-empty ones become private owner-owned Factories", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-personal-migrate-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const dbPath = join(dir, "state.db");
+    const seed = new SqliteStateStore(dbPath);
+    seed.close();
+    const now = new Date().toISOString();
+    const raw = new Database(dbPath);
+    raw.exec("PRAGMA foreign_keys = OFF;");
+    const insertUser = raw.query(
+      `INSERT INTO auth_users (id, name, email, email_verified, image, role, disabled, created_at, updated_at)
+       VALUES (?, ?, ?, 1, NULL, 'member', 0, ?, ?)`,
+    );
+    insertUser.run("u-empty", "Empty", "empty@example.com", Date.now(), Date.now());
+    insertUser.run("u-nonempty", "Nonempty", "nonempty@example.com", Date.now(), Date.now());
+    const insertFactory = raw.query(
+      `INSERT INTO factories (id, name, definition_mode, repos_json, status, version, wake_count_window, next_task_seq, organization_id, team_id, owner_user_id, kind, created_at, updated_at)
+       VALUES (?, ?, 'auto', '[]', 'active', 0, 0, 1, NULL, NULL, ?, 'personal', ?, ?)`,
+    );
+    insertFactory.run("pf-empty", "Empty Personal Factory", "u-empty", now, now);
+    insertFactory.run("pf-nonempty", "Legacy Personal Factory", "u-nonempty", now, now);
+    const insertMember = raw.query(
+      `INSERT INTO factory_members (factory_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)`,
+    );
+    insertMember.run("pf-empty", "u-empty", now);
+    insertMember.run("pf-nonempty", "u-nonempty", now);
+    raw
+      .query(
+        `INSERT INTO factory_messages (id, factory_id, seq, role, content, created_at)
+         VALUES (?, ?, 1, 'user', ?, ?)`,
+      )
+      .run("msg-legacy", "pf-nonempty", "Keep this legacy message", now);
+    raw.close();
+
+    const store = new SqliteStateStore(dbPath);
+    cleanups.push(() => store.close());
+    expect(await store.getFactory("pf-empty")).toBeNull();
+    expect(await store.tenancy!.listFactoryMembers("pf-empty")).toEqual([]);
+    const converted = await store.getFactory("pf-nonempty");
+    expect(converted).toMatchObject({
+      id: "pf-nonempty",
+      name: "Legacy Personal Factory",
+      kind: "private",
+      ownerUserId: "u-nonempty",
+    });
+    expect(converted?.organizationId).toBeUndefined();
+    expect(converted?.teamId).toBeUndefined();
+    expect(await store.tenancy!.listFactoryMembers("pf-nonempty")).toEqual([
+      expect.objectContaining({ userId: "u-nonempty", role: "owner" }),
     ]);
-    expect(personals.every((f) => f.kind === "personal" && !f.organizationId && !f.teamId)).toBe(true);
+    const messages = await store.listFactoryMessages("pf-nonempty");
+    expect(messages.map((m) => m.content)).toEqual(["Keep this legacy message"]);
+    expect((await store.listFactories({ limit: 10 })).map((f) => f.id)).toEqual(["pf-nonempty"]);
+  });
+
+  test("PostgreSQL migration parity: empty personal Factories are deleted and non-empty ones become private", async () => {
+    if (!POSTGRES_URL) return;
+    const name = `personal_cleanup_${randomUUID().replaceAll("-", "")}`;
+    const admin = new SQL(POSTGRES_URL);
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    const url = new URL(POSTGRES_URL);
+    url.pathname = `/${name}`;
+    const store = await connectPgStateStore(url.toString());
+    const executor = new BunPgQueryExecutor({ url: url.toString() });
+    cleanups.push(async () => {
+      await executor.close();
+      await store.close();
+      await admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`);
+      await admin.close();
+    });
+    const now = new Date().toISOString();
+    for (const [id, name, owner] of [
+      ["pf-empty", "Empty Personal Factory", "u-empty"],
+      ["pf-nonempty", "Legacy Personal Factory", "u-nonempty"],
+    ] as const) {
+      await executor.query(
+        `INSERT INTO factories
+         (id, name, definition_mode, repos_json, status, version, wake_count_window, next_task_seq, organization_id, team_id, owner_user_id, kind, created_at, updated_at)
+         VALUES ($1, $2, 'auto', '[]', 'active', 0, 0, 1, NULL, NULL, $3, 'personal', $4::timestamptz, $4::timestamptz)`,
+        [id, name, owner, now],
+      );
+      await executor.query(
+        `INSERT INTO factory_members (factory_id, user_id, role, created_at)
+         VALUES ($1, $2, 'owner', $3::timestamptz)`,
+        [id, owner, now],
+      );
+    }
+    await executor.query(
+      `INSERT INTO factory_messages (id, factory_id, seq, role, content, created_at)
+       VALUES ($1, $2, 1, 'user', $3, $4::timestamptz)`,
+      ["msg-pg-legacy", "pf-nonempty", "Keep this legacy message", now],
+    );
+    const migration = readFileSync(
+      resolve(import.meta.dir, "../../adapter-store-drizzle/drizzle/0030_remove_personal_factory_pg.sql"),
+      "utf8",
+    );
+    for (const statement of splitSqlStatements(migration)) {
+      await executor.query(statement);
+    }
+    expect(await store.getFactory("pf-empty")).toBeNull();
+    expect(await store.tenancy!.listFactoryMembers("pf-empty")).toEqual([]);
+    const converted = await store.getFactory("pf-nonempty");
+    expect(converted).toMatchObject({
+      id: "pf-nonempty",
+      name: "Legacy Personal Factory",
+      kind: "private",
+      ownerUserId: "u-nonempty",
+    });
+    expect(converted?.organizationId).toBeUndefined();
+    expect(converted?.teamId).toBeUndefined();
+    expect(await store.tenancy!.listFactoryMembers("pf-nonempty")).toEqual([
+      expect.objectContaining({ userId: "u-nonempty", role: "owner" }),
+    ]);
+    expect((await store.listFactoryMessages("pf-nonempty")).map((m) => m.content)).toEqual([
+      "Keep this legacy message",
+    ]);
   });
 
   test("organization/team/factory tenancy store works with PostgreSQL", async () => {
@@ -773,9 +920,22 @@ describe("organization, team and Factory tenancy with membership ACLs", () => {
     expect(invite.email).toBe("u2@example.com");
     expect(await store.tenancy!.acceptScopedInvitation(invite.id, "u2", now)).toBe(true);
     expect(await store.tenancy!.acceptScopedInvitation(invite.id, "u2", now)).toBe(false);
-    const personal = await store.tenancy!.ensurePersonalFactory({ userId: "u1", userName: "PG" });
-    expect(personal.kind).toBe("personal");
-    expect(personal.organizationId).toBeUndefined();
+    const standalone = await store.createFactory({
+      id: "ws-pg-private",
+      name: "PG Private Factory",
+      definitionMode: "auto",
+      repos: [],
+      status: "active",
+      ownerUserId: "u1",
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(standalone.kind).toBe("private");
+    expect(standalone.organizationId).toBeUndefined();
+    expect(standalone.teamId).toBeUndefined();
+    expect((await store.tenancy!.listFactoryMembers(standalone.id)).map((m) => [m.userId, m.role])).toEqual([
+      ["u1", "owner"],
+    ]);
     expect((await store.listFactories({ organizationId: org.id })).map((f) => f.id)).toEqual([
       factory.id,
     ]);

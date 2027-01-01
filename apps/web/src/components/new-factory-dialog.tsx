@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronRight, FolderGit2, Plus, X } from "lucide-react";
+import { ChevronRight, FolderGit2, Lock, Plus, X } from "lucide-react";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -83,7 +83,6 @@ export function NewFactoryDialog({
   factory,
   organizations = [],
   teams = [],
-  defaultOrganizationId,
   onCreate,
 }: {
   open: boolean;
@@ -91,12 +90,11 @@ export function NewFactoryDialog({
   factory: FactoryInfo | undefined;
   organizations?: OrganizationRecord[];
   teams?: TeamRecord[];
-  defaultOrganizationId?: string;
   onCreate: (payload: CreateFactoryRequest) => Promise<boolean>;
 }) {
   const [name, setName] = useState("");
   const [goalAndInstructions, setGoalAndInstructions] = useState("");
-  const [organizationId, setOrganizationId] = useState(defaultOrganizationId ?? "");
+  const [organizationId, setOrganizationId] = useState("");
   const [teamId, setTeamId] = useState("");
   const [definitionMode, setDefinitionMode] = useState<FactoryDefinitionMode>("auto");
   const [definitionName, setDefinitionName] = useState("");
@@ -119,9 +117,9 @@ export function NewFactoryDialog({
 
   useEffect(() => {
     if (!open) return;
-    setOrganizationId(defaultOrganizationId ?? "");
+    setOrganizationId("");
     setTeamId("");
-  }, [open, defaultOrganizationId]);
+  }, [open]);
 
   const knownRepos = factory?.repositories ?? [];
   const attachedKeys = new Set(repos.map(repoKey));
@@ -135,7 +133,7 @@ export function NewFactoryDialog({
     setDefinitionMode("auto");
     setDefinitionName("");
     setRepos([]);
-    setOrganizationId(defaultOrganizationId ?? "");
+    setOrganizationId("");
     setTeamId("");
     setPickerValue(PICKER_NONE);
     setShowCustomInput(false);
@@ -280,11 +278,28 @@ export function NewFactoryDialog({
             />
           </div>
 
+          <div
+            data-testid="new-factory-privacy-cue"
+            className="flex items-start gap-2 rounded-md border border-border bg-muted/30 px-3 py-2"
+          >
+            <Lock className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <div className="space-y-0.5">
+              <p className="font-mono text-xs font-semibold text-foreground">
+                {organizationId || teamId ? "Shared with your organization/team" : "Private — only you"}
+              </p>
+              <p className="font-mono text-[10px] leading-snug text-muted-foreground">
+                {organizationId || teamId
+                  ? "You can still manage members and invitations after creating it."
+                  : "No organization or team is required. Add members, invitations, or an organization/team later to share it."}
+              </p>
+            </div>
+          </div>
+
           {(organizations.length > 0 || teams.length > 0) && (
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <label htmlFor={organizationIdField} className={FIELD_LABEL_CLASS}>
-                  Organization
+                  Organization (optional)
                 </label>
                 <select
                   id={organizationIdField}
@@ -296,7 +311,7 @@ export function NewFactoryDialog({
                   disabled={submitting}
                   className={SELECT_CLASS}
                 >
-                  <option value="">Workspace org</option>
+                  <option value="">No organization — private</option>
                   {organizations.map((org) => (
                     <option key={org.id} value={org.id}>
                       {org.name}

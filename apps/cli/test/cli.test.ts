@@ -746,6 +746,18 @@ describe("apps/cli", () => {
       `INSERT INTO personal_api_keys (id, user_id, name, key_hash, key_prefix, created_at, last_used_at, revoked_at, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
     ).run("pak_cli_ops", userId, "cli-test", keyHash, "sk-cli-remote", new Date().toISOString());
+    // No implicit Personal Factory: the user explicitly owns one private Factory.
+    await stateStore.createFactory({
+      id: "ws-cli-private",
+      name: "CLI Private Factory",
+      definitionMode: "auto",
+      repos: [],
+      status: "active",
+      kind: "private",
+      ownerUserId: userId,
+      createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    });
 
     const server = startControlPlaneServer({
       factory: compiled.factory,

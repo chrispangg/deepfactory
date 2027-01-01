@@ -106,7 +106,7 @@ interface ControlPlaneContextValue {
   /** Organizations and teams visible to the caller, for the Factory switcher/access page. */
   organizations: OrganizationRecord[];
   teams: TeamRecord[];
-  /** Persisted active Factory (defaults to the caller's Personal Factory when present). */
+  /** Persisted active Factory (else the first accessible Factory, else null). */
   activeFactoryId: string | null;
   setActiveFactory: (factoryId: string | null) => void;
   coordinatorEnabled: boolean;
@@ -187,11 +187,19 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
     const stored = getActiveFactoryContext().factoryId;
     const sampleActive =
       SAMPLE_WORKSPACES.find((item) => item.factory.id === stored) ??
-      SAMPLE_WORKSPACES.find((item) => item.factory.kind === "personal") ??
       SAMPLE_WORKSPACES[0];
     if (sampleActive) {
-      setActiveFactoryContext({ factoryId: sampleActive.factory.id });
+      setActiveFactoryContext({
+        factoryId: sampleActive.factory.id,
+        ...(sampleActive.factory.organizationId
+          ? { organizationId: sampleActive.factory.organizationId }
+          : {}),
+        ...(sampleActive.factory.teamId ? { teamId: sampleActive.factory.teamId } : {}),
+      });
       setActiveFactoryId(sampleActive.factory.id);
+    } else {
+      setActiveFactoryContext({});
+      setActiveFactoryId(null);
     }
     setCoordinatorEnabled(true);
     setRunsLoadedAt(undefined);
@@ -232,10 +240,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
       setCoordinatorEnabled(true);
       const stored = getActiveFactoryContext().factoryId;
       const visible = items.filter((item) => item.factory.status !== "archived");
-      const chosen =
-        visible.find((item) => item.factory.id === stored) ??
-        visible.find((item) => item.factory.kind === "personal") ??
-        visible[0];
+      const chosen = visible.find((item) => item.factory.id === stored) ?? visible[0];
       if (chosen) {
         setActiveFactoryContext({
           factoryId: chosen.factory.id,
@@ -244,6 +249,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         });
         setActiveFactoryId(chosen.factory.id);
       } else {
+        setActiveFactoryContext({});
         setActiveFactoryId(null);
       }
     } catch (err) {
@@ -323,9 +329,7 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
         (item) => item.factory.status !== "archived",
       );
       const chosenFactory =
-        visibleFactories.find((item) => item.factory.id === stored) ??
-        visibleFactories.find((item) => item.factory.kind === "personal") ??
-        visibleFactories[0];
+        visibleFactories.find((item) => item.factory.id === stored) ?? visibleFactories[0];
       if (chosenFactory) {
         setActiveFactoryContext({
           factoryId: chosenFactory.factory.id,
@@ -335,6 +339,9 @@ export function ControlPlaneProvider({ children }: { children: ReactNode }) {
           ...(chosenFactory.factory.teamId ? { teamId: chosenFactory.factory.teamId } : {}),
         });
         setActiveFactoryId(chosenFactory.factory.id);
+      } else {
+        setActiveFactoryContext({});
+        setActiveFactoryId(null);
       }
       setCoordinatorEnabled(wRes.enabled);
       setRunsLoadedAt(Date.now());

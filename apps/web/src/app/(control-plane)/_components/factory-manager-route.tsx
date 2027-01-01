@@ -508,10 +508,7 @@ function FactoryManagerWorkspaceLoader({
         : "owner");
   const organizationName = organizations.find((org) => org.id === detail.factory.organizationId)?.name;
   const teamName = teams.find((team) => team.id === detail.factory.teamId)?.name;
-  const accessHref =
-    detail.factory.kind === "personal"
-      ? undefined
-      : `${ACCESS_ROUTE}?${new URLSearchParams({ factory: detail.factory.id }).toString()}`;
+  const accessHref = `${ACCESS_ROUTE}?${new URLSearchParams({ factory: detail.factory.id }).toString()}`;
 
   return (
     <FactoryManagerView
@@ -703,7 +700,7 @@ export function FactoryManagerPageClient() {
     setActiveFactory(id);
   }, [coordinatorEnabled, id, setActiveFactory]);
 
-  // Visiting `/manager` with no `?id=` opens the persisted, personal or most recent Factory.
+  // Visiting `/manager` with no `?id=` opens the persisted or most recent accessible Factory.
   useEffect(() => {
     if (id) {
       createdNavigationRef.current = false;
@@ -712,7 +709,6 @@ export function FactoryManagerPageClient() {
     if (loading || !coordinatorEnabled || newFactoryOpen || createdNavigationRef.current) return;
     const preferred =
       activeWorkspaces.find((item) => item.factory.id === activeFactoryId) ??
-      activeWorkspaces.find((item) => item.factory.kind === "personal") ??
       activeWorkspaces[0];
     if (preferred) {
       router.replace(managerRoute(preferred.factory.id));
@@ -781,10 +777,14 @@ export function FactoryManagerPageClient() {
               Factory Manager
             </div>
             <h1 className="font-display text-[32px] text-foreground">
-              Coordinate parallel agents from one chat
+              {activeWorkspaces.length === 0
+                ? "No factories yet"
+                : "Coordinate parallel agents from one chat"}
             </h1>
             <p className="text-sm leading-relaxed text-muted-foreground">
-              Create a factory to give the Factory Manager standing instructions and 0..N repositories. Factory Manager spawns independent Agent Runs and Blueprint Runs while chat stays open.
+              {activeWorkspaces.length === 0
+                ? "Create a Factory to get started. It is private to you by default — only you can see it until you add members, invite people, or attach an organization or team."
+                : "Create a factory to give the Factory Manager standing instructions and 0..N repositories. Factory Manager spawns independent Agent Runs and Blueprint Runs while chat stays open."}
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
               {capabilities.canCreateFactory && (
@@ -807,11 +807,6 @@ export function FactoryManagerPageClient() {
         factory={factoryData?.factory}
         organizations={organizations}
         teams={teams}
-        defaultOrganizationId={
-          activeFactoryId
-            ? workspaces.find((item) => item.factory.id === activeFactoryId)?.factory.organizationId
-            : undefined
-        }
         onCreate={async (payload) => {
           createdNavigationRef.current = true;
           const created = await handleCreateWorkspace(payload);

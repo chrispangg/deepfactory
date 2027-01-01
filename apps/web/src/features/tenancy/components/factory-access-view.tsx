@@ -6,7 +6,6 @@ import {
   ExternalLink,
   FolderKanban,
   Loader2,
-  Lock,
   Plus,
   RefreshCw,
   Settings2,
@@ -428,14 +427,14 @@ export function FactoryAccessView({
         canManage: true,
       });
       const sampleFactoryMeta: OrganizationFactoryMetadata[] = factories
-        .filter((item) => item.factory.kind !== "personal" && item.factory.organizationId === org.id)
+        .filter((item) => item.factory.organizationId === org.id)
         .map((item) => ({
           id: item.factory.id,
           name: item.factory.name,
           organizationId: item.factory.organizationId,
           teamId: item.factory.teamId,
           ownerUserId: item.factory.ownerUserId,
-          kind: item.factory.kind ?? "shared",
+          kind: item.factory.kind ?? (item.factory.organizationId ? "shared" : "private"),
           status: item.factory.status,
           version: item.factory.version,
           memberCount: 3,
@@ -565,19 +564,19 @@ export function FactoryAccessView({
       const selected = factories.find((item) => item.factory.id === selectedFactoryId);
       setFactoryEffective(
         selected?.effectiveFactory ??
-          (selected?.factory.kind === "personal"
+          (selected?.factory.organizationId
             ? {
-                source: "instance",
-                reason:
-                  "Personal Factory always uses the server default Factory definition 'acme-engineering'.",
-                factoryName: "acme-engineering",
-              }
-            : {
                 source: "organization",
                 reason:
                   "Factory definition mode is 'auto'; using the organization default Factory definition 'acme-engineering'.",
                 factoryName: "acme-engineering",
                 factorySnapshotId: "snap-sample-org-default",
+              }
+            : {
+                source: "instance",
+                reason:
+                  "No organization is associated with this Factory; using the server default Factory definition 'acme-engineering'.",
+                factoryName: "acme-engineering",
               }),
       );
       return;
@@ -601,10 +600,7 @@ export function FactoryAccessView({
     const targets: Array<{ scope: "organization" | "team" | "factory"; id: string }> = [];
     if (selectedOrgId) targets.push({ scope: "organization", id: selectedOrgId });
     if (selectedTeamId) targets.push({ scope: "team", id: selectedTeamId });
-    const meta =
-      orgDetail?.factories?.find((item) => item.id === selectedFactoryId) ??
-      factories.find((item) => item.factory.id === selectedFactoryId)?.factory;
-    if (selectedFactoryId && meta?.kind !== "personal") {
+    if (selectedFactoryId) {
       targets.push({ scope: "factory", id: selectedFactoryId });
     }
     const results = await Promise.all(
@@ -658,14 +654,13 @@ export function FactoryAccessView({
   const providerSharedMetas = useMemo<OrganizationFactoryMetadata[]>(
     () =>
       factories
-        .filter((item) => item.factory.kind !== "personal")
         .map((item) => ({
           id: item.factory.id,
           name: item.factory.name,
           organizationId: item.factory.organizationId,
           teamId: item.factory.teamId,
           ownerUserId: item.factory.ownerUserId,
-          kind: item.factory.kind ?? "shared",
+          kind: item.factory.kind ?? (item.factory.organizationId ? "shared" : "private"),
           status: item.factory.status,
           version: item.factory.version,
           memberCount: undefined,
@@ -688,7 +683,6 @@ export function FactoryAccessView({
       null,
     [orgFactories, providerSharedMetas, selectedFactoryId],
   );
-  const personalFactory = factories.find((item) => item.factory.kind === "personal");
 
   const orgRole = orgDetail?.role ?? null;
   const canManageOrg = isInstanceAdmin || orgRole === "owner" || orgRole === "admin";
@@ -993,7 +987,7 @@ export function FactoryAccessView({
                         {selectedFactoryMeta.name}
                       </h2>
                       <p className="font-mono text-[11px] text-muted-foreground">
-                        {selectedFactoryMeta.kind === "personal" ? "Personal Factory" : "Shared Factory"}
+                        {selectedFactoryMeta.kind === "private" ? "Private Factory" : "Shared Factory"}
                         {selectedFactoryMeta.teamId
                           ? ` · ${effectiveTeams.find((team) => team.id === selectedFactoryMeta.teamId)?.name ?? selectedFactoryMeta.teamId}`
                           : ""}
@@ -1014,7 +1008,7 @@ export function FactoryAccessView({
                           Open factory
                         </Link>
                       </Button>
-                      {canManageFactory && selectedFactoryMeta.kind !== "personal" && (
+                      {canManageFactory && (
                         <Button
                           type="button"
                           size="sm"
@@ -1069,29 +1063,28 @@ export function FactoryAccessView({
                     </Link>
                   </div>
 
-                  {selectedFactoryMeta.kind === "personal" ? (
+                  {selectedFactoryMeta.kind === "private" && (
                     <p className="rounded-md border border-border bg-muted/30 px-3 py-2 font-mono text-[10px] text-muted-foreground">
-                      Owner-only · no members · no invitations
+                      Private — only you can access this Factory until you add members or share an invite link.
                     </p>
-                  ) : (
-                    <MembersInvitePanel
-                      scope="factory"
-                      targetId={selectedFactoryMeta.id}
-                      targetName={selectedFactoryMeta.name}
-                      members={wsMembers}
-                      invitations={invitesFor("factory", selectedFactoryMeta.id)}
-                      roleOptions={scopeRoleOptions("factory")}
-                      currentUserId={currentUserId}
-                      canManage={canManageFactory}
-                      canLeave={Boolean(factoryRole)}
-                      protectedUserId={selectedFactoryMeta.ownerUserId}
-                      inviteCandidates={factoryCandidates}
-                      isSampleMode={isSampleMode}
-                      onChanged={reloadAll}
-                      onNotice={onNotice}
-                      onError={setError}
-                    />
                   )}
+                  <MembersInvitePanel
+                    scope="factory"
+                    targetId={selectedFactoryMeta.id}
+                    targetName={selectedFactoryMeta.name}
+                    members={wsMembers}
+                    invitations={invitesFor("factory", selectedFactoryMeta.id)}
+                    roleOptions={scopeRoleOptions("factory")}
+                    currentUserId={currentUserId}
+                    canManage={canManageFactory}
+                    canLeave={Boolean(factoryRole)}
+                    protectedUserId={selectedFactoryMeta.ownerUserId}
+                    inviteCandidates={factoryCandidates}
+                    isSampleMode={isSampleMode}
+                    onChanged={reloadAll}
+                    onNotice={onNotice}
+                    onError={setError}
+                  />
                 </section>
     ) : null;
 
@@ -1151,41 +1144,16 @@ export function FactoryAccessView({
           </div>
         )}
 
-        {personalFactory && (
-          <section
-            aria-label="Personal Factory"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-signal/35 bg-signal-surface/20 p-3.5"
-          >
-            <div className="flex items-start gap-2.5">
-              <Lock className="mt-0.5 size-4 shrink-0 text-signal-text" aria-hidden />
-              <div>
-                <h2 className="font-mono text-xs font-semibold text-foreground">
-                  {personalFactory.factory.name}
-                  <Badge variant="outline" className="ml-2 align-middle text-[10px]">
-                    Personal Factory
-                  </Badge>
-                </h2>
-                <p className="mt-0.5 font-mono text-[10px] text-muted-foreground">
-                  Owner-only · not shareable · not invitable
-                </p>
-              </div>
-            </div>
-            <Button asChild size="sm" variant="outline" className="font-mono text-xs">
-              <Link href={managerRoute(personalFactory.factory.id)}>Open Personal Factory</Link>
-            </Button>
-          </section>
-        )}
-
         {effectiveOrgs.length === 0 ? (
           <div className="space-y-4">
-            {providerSharedMetas.length > 0 && (
+            {providerSharedMetas.length > 0 ? (
               <section className="space-y-3 rounded-md border border-border bg-card p-4">
                 <div>
                   <h2 className="font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
-                    Shared Factories you belong to
+                    Your Factories
                   </h2>
                   <p className="mt-1 font-mono text-[10px] text-muted-foreground">
-                    Direct Factory memberships
+                    Private standalone Factories and org/team Factories you belong to
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -1202,9 +1170,30 @@ export function FactoryAccessView({
                       )}
                     >
                       {factory.name}
+                      {factory.kind === "private" && <span className="ml-1.5 text-[10px]">· Private</span>}
                     </button>
                   ))}
                 </div>
+              </section>
+            ) : (
+              <section
+                aria-label="No factories yet"
+                className="space-y-2 rounded-md border border-border bg-card p-5"
+              >
+                <h2 className="font-display text-xl text-foreground">No factories yet</h2>
+                <p className="max-w-2xl font-mono text-[11px] leading-relaxed text-muted-foreground">
+                  Create a Factory to get started. New Factories are private to you — only you can
+                  see one until you add members, invite people, or attach it to an organization or team.
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isSampleMode}
+                  onClick={() => setFactoryDialogOpen(true)}
+                >
+                  <Plus className="mr-1.5 size-3.5" aria-hidden />
+                  Create factory
+                </Button>
               </section>
             )}
             {factoryPanel}
@@ -1341,11 +1330,40 @@ export function FactoryAccessView({
                 )}
               </section>
 
+              {providerSharedMetas.some((factory) => !factory.organizationId) && (
+                <section className="space-y-2 rounded-md border border-border bg-card p-3">
+                  <h2 className="flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-wider text-foreground uppercase">
+                    <FolderKanban className="size-3.5 text-muted-foreground" aria-hidden />
+                    Private Factories
+                  </h2>
+                  <div className="space-y-1">
+                    {providerSharedMetas
+                      .filter((factory) => !factory.organizationId)
+                      .map((factory) => (
+                        <button
+                          key={factory.id}
+                          type="button"
+                          onClick={() => setSelectedFactoryId(factory.id)}
+                          className={cn(
+                            "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-signal",
+                            selectedFactoryId === factory.id
+                              ? "bg-secondary text-foreground"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          <span className="truncate">{factory.name}</span>
+                          <span className="shrink-0 text-[10px]">Private</span>
+                        </button>
+                      ))}
+                  </div>
+                </section>
+              )}
+
               <section className="space-y-2 rounded-md border border-border bg-card p-3">
                 <div className="flex items-center justify-between">
                   <h2 className="flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-wider text-foreground uppercase">
                     <FolderKanban className="size-3.5 text-muted-foreground" aria-hidden />
-                    Shared Factories
+                    Organization Factories
                   </h2>
                   <span className="font-mono text-[10px] text-muted-foreground">{orgFactories.length}</span>
                 </div>
@@ -1571,7 +1589,6 @@ export function FactoryAccessView({
         factory={undefined}
         organizations={effectiveOrgs}
         teams={effectiveTeams}
-        defaultOrganizationId={selectedOrgId}
         onCreate={async (payload) => {
           if (isSampleMode) return false;
           try {

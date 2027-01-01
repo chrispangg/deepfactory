@@ -53,18 +53,19 @@ deepfactory factory message --factory storefront "Prioritize the retry bug and r
 
 The Factory Manager is enabled by default (`coordinator.enabled: true` in `runtime.yaml`).
 
-1. Open **Factories** in the sidebar on `/`, `/chat` or `/manager` (or the home sidebar drawer on phones) and choose **New factory**.
+1. Open **Factories** in the sidebar on `/`, `/chat` or `/manager` (or the home sidebar drawer on phones) and choose **New factory**. A user can have zero Factories; Home, `/manager`, and Factories & access show a clear **Create factory** empty state.
 2. Fill in the 3-field setup modal:
    - **Name** — short factory label (for example `storefront` or `q1-rfcs`).
    - **Repository(s)** — choose `None` (docs/research), pick a single repository, or attach multiple repositories (`0..N`).
    - **Goal / Standing instructions** — describe the factory focus and durable conventions for the Factory Manager and workers.
+   - An **Organization (optional)** and **Team (optional)** may be selected to create a shared org/team Factory. By default both are empty and the dialog shows **Private — only you**: no organization/team is attached or auto-created, and creation succeeds without them. Share later by adding members, invitations, or an organization/team.
 3. Optionally expand **Factory definition** (`auto`, `server`, or `repo`) and click **Create factory**. The selector labels are **Auto (repo definition if present)**, **Server definition**, and **Repository definition only**; you can also name a server factory definition.
 
 You can edit `name`, `status` (`active`, `paused`, `archived`), `repos`, `goal`, `instructions`, `definitionMode`, or `definitionName` anytime from **Settings** inside `/manager`. The **Factory definition** selector saves the canonical `definitionMode`/`definitionName` fields through `/api/v1/factories/{id}`.
 
 ## Effective Factory Definition
 
-`/manager?id=<factoryId>` shows the resolved **effective Factory definition** (name, `source`, reason) concisely in its header and **Settings** panel; run factory panels show the pinned `factoryResolution` for that Run. Resolution precedence is: repository Factory definition → Factory explicit definition (`definitionMode`/`definitionName`) → team override (only when the organization enables `allowTeamDefinitionOverride`) → organization default → server default. Personal Factories always use the server default. Organization owners/admins edit the organization default and override toggle in **Settings → Factories & access**; team admins edit a team override only while the toggle is on. Tasks, Blueprint Runs and Agent Runs pin `factoryResolution` (source, reason, snapshot id), and child/stage runs inherit it.
+`/manager?id=<factoryId>` shows the resolved **effective Factory definition** (name, `source`, reason) concisely in its header and **Settings** panel; run factory panels show the pinned `factoryResolution` for that Run. Resolution precedence is: repository Factory definition → Factory explicit definition (`definitionMode`/`definitionName`) → team override (only when the organization enables `allowTeamDefinitionOverride`) → organization default → server default. Standalone private Factories (no organization) use the server default unless they set an explicit definition. Organization owners/admins edit the organization default and override toggle in **Settings → Factories & access**; team admins edit a team override only while the toggle is on. Tasks, Blueprint Runs and Agent Runs pin `factoryResolution` (source, reason, snapshot id), and child/stage runs inherit it.
 
 ### Promoting a Factory to a `factory/` PR
 
@@ -110,7 +111,7 @@ blueprint:
 
 ## Factory Membership & Scoped Access: Manager, Owner & Approver
 
-Every Factory has explicit members with roles, and auth-enabled callers only see Factories where they hold a membership (or are in a scoped key's `factories` list). Each user also gets one private **Personal Factory** (owner-only, not in an organization/team). Static factory-scoped API keys (`DEEPFACTORY_FACTORY_KEYS` or runtime.yaml `auth.apiKeys[].factories`) are machine credentials mapped to the same capability matrix, limited to their listed Factory IDs:
+Every Factory has explicit members with roles, and auth-enabled callers only see Factories where they hold a membership (or are in a scoped key's `factories` list). Factories are private to their owner by default when created without an organization/team; there is no mandatory or auto-created Personal Factory, and users can start with zero Factories. Sharing (members, invitations, or optional organization/team association) is opt-in. Static factory-scoped API keys (`DEEPFACTORY_FACTORY_KEYS` or runtime.yaml `auth.apiKeys[].factories`) are machine credentials mapped to the same capability matrix, limited to their listed Factory IDs:
 
 - **`manager`** — the right scope for a coding agent or external CLI manager. It can message the hosted Factory Manager, create/update/delete Tasks, start/follow/cancel/retry Runs, and read/write the Factory Library inside its Factories. It cannot change Factory settings, archive, attach existing work, promote a `factory/` PR, manage members, create Factories, or answer human gates.
 - **`owner`** — a human/trusted credential with all Factory capabilities, including Factory settings, membership/invitations, attach/promote, and answering gates. Do not hand an `owner` key to a coding agent; use `manager` and still ask the user before approving gates.
