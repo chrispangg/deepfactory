@@ -354,11 +354,13 @@ function createOrchestrator(rt: Runtime, onEvent: (event: NormalizedEvent) => vo
       providerCredentials: rt.providerCredentials,
       budgets: rt.profile.budgets,
       modelPrices: rt.profile.modelPrices,
+      inlineSubagents: rt.inlineSubagents,
       onRunEvent: (_runId, event) => onEvent(event),
     }),
     maxSteps: rt.maxBlueprintSteps,
     blueprintForeman: rt.blueprintForeman,
     maxForemanTurns: rt.maxForemanTurns,
+    inlineSubagents: rt.inlineSubagents,
     evaluator: rt.evaluator,
     scorerEngine: rt.scorerEngine,
     notifiers: rt.notifiers,
@@ -1258,6 +1260,7 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       try {
         const engine = new CloudAgentRunEngine({
           limits: rt.profile.limits,
+          inlineSubagents: rt.inlineSubagents,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -1460,6 +1463,7 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       try {
         const engine = new CloudAgentRunEngine({
           limits: rt.profile.limits,
+          inlineSubagents: rt.inlineSubagents,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
@@ -1542,6 +1546,7 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       try {
         const engine = new CloudAgentRunEngine({
           limits: rt.profile.limits,
+          inlineSubagents: rt.inlineSubagents,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -1614,6 +1619,7 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       try {
         const engine = new CloudAgentRunEngine({
           limits: rt.profile.limits,
+          inlineSubagents: rt.inlineSubagents,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
@@ -1753,6 +1759,7 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       try {
         const engine = new CloudAgentRunEngine({
           limits: rt.profile.limits,
+          inlineSubagents: rt.inlineSubagents,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -1916,6 +1923,7 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       try {
         const runEngine = new CloudAgentRunEngine({
           limits: rt.profile.limits,
+          inlineSubagents: rt.inlineSubagents,
           factory: compiled.factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -2674,6 +2682,7 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
     const eventBus = new ControlPlaneEventBus();
     const runEngine = new CloudAgentRunEngine({
       limits: rt.profile.limits,
+      inlineSubagents: rt.inlineSubagents,
       factory: compiled.factory,
       stateStore: rt.stateStore,
       artifactStore: rt.artifactStore,
@@ -2723,6 +2732,7 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       codeForges: rt.codeForges,
       runEngine,
       forceHarnessType: rt.forceHarnessType,
+      inlineSubagents: rt.inlineSubagents,
       maxSteps: rt.maxBlueprintSteps,
       blueprintForeman: rt.blueprintForeman,
       maxForemanTurns: rt.maxForemanTurns,

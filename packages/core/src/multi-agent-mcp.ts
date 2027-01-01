@@ -354,7 +354,7 @@ export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
   {
     name: "spawn_subagent",
     description:
-      "Start an in-sandbox subagent inside your own sandbox, working tree and environment. Unlike spawn_child_run, it does NOT get a new sandbox or copy of your files: edits it makes are immediately in your workspace, with no apply_child_changes step. It gets a fresh harness session in an isolated runtime directory and shares your run's events, status, cancellation and budget. By default the call waits up to a bounded timeout for it to finish and returns its compressed summary; pass wait:false to run it in the background (then call wait_for_subagents or list_subagents). Concurrent subagents share the same files, so give parallel ones disjoint files.",
+      "Start an in-sandbox subagent inside your own sandbox, working tree and environment. Unlike spawn_child_run, it does NOT get a new sandbox or copy of your files: edits it makes are immediately in your workspace, with no apply_child_changes step. It gets a fresh harness session in an isolated runtime directory and shares your run's events, status, cancellation and budget. By default the call waits up to a bounded timeout for it to finish and returns its compressed summary; pass wait:false to run it in the background (then call wait_for_subagents or list_subagents). Up to 10 inline subagents may run concurrently by default, but they all share ONE working tree: give parallel subagents disjoint files, or make them read-only, so they don't overwrite each other's edits.",
     inputSchema: {
       type: "object",
       required: ["prompt"],
@@ -1489,7 +1489,7 @@ export function buildMultiAgentSystemPromptHint(
         ]
       : [
           "When a task benefits from parallel or specialized delegation, you can call:",
-          "- `spawn_subagent` to run an in-sandbox subagent in YOUR OWN sandbox and working tree. It defaults to waiting for its compressed result (`wait: false` runs in the background, then use `wait_for_subagents` / `list_subagents`). Its file edits are immediately in your workspace, so no `apply_child_changes` is needed; give concurrent subagents different files to change.",
+          "- `spawn_subagent` to run an in-sandbox subagent in YOUR OWN sandbox and working tree. It defaults to waiting for its compressed result (`wait: false` runs in the background, then use `wait_for_subagents` / `list_subagents`). Its file edits are immediately in your workspace, so no `apply_child_changes` is needed. Up to 10 may run concurrently by default, but they share ONE working tree: give parallel subagents disjoint files to edit or make them read-only.",
           "- `spawn_child_run` to launch a separate-sandbox child Cloud Agent Run on a copy of your files (set `wait: true` to block for its result, or `wait: false` to run in parallel)",
           "- `wait_for_children` / `list_child_runs` / `get_child_run` to track child progress and outcomes",
           "- `get_child_changes` to review what a finished child changed, then `apply_child_changes` to merge it into your workspace",

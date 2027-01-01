@@ -1,6 +1,6 @@
 ---
 title: runtime.yaml Reference
-description: Complete schema reference for runtime.yaml profiles covering state, artifacts, secrets, sandbox, harnesses, worker pool, LLM, repo factories, providers, notifiers, notifications, auth, budgets, limits, and server.
+description: Complete schema reference for runtime.yaml profiles covering state, artifacts, secrets, sandbox, harnesses, worker pool, inline subagents, LLM, repo factories, providers, notifiers, notifications, auth, budgets, limits, and server.
 ---
 
 A `runtime.yaml` file binds your portable Open Factory Spec directory to concrete infrastructure providers (`packages/core/src/runtime-config.ts`). Pass it via `--runtime <path>` or `DEEPFACTORY_RUNTIME`.
@@ -190,6 +190,21 @@ blueprint:
 `foreman` chooses who decides Blueprint transitions and approvals: the factory's Factory Foreman worker as an agent run (`agent`), or the evaluator (`rules`). Mock agents always use `rules`, and the evaluator takes over if the Factory Foreman makes too many invalid decisions. `maxForemanTurns` limits how many Factory Foreman turns a task takes. `DEEPFACTORY_BLUEPRINT_FOREMAN` overrides `foreman`.
 
 See [Stage Limit](/docs/foundry-config/blueprints#stage-limit) for what counts as a stage.
+
+### `inlineSubagents`
+
+Configure inline in-sandbox subagents started with the [`spawn_subagent`](/docs/cloud-runs/multi-agent-orchestration#in-sandbox-subagents-shared-workspace) MCP tool. Concurrent inline subagents share one working tree, so parallel ones must edit disjoint files or be read-only.
+
+```yaml title="runtime.yaml"
+inlineSubagents:
+  enabled: true # default; false refuses new inline subagents
+  maxConcurrentPerRun: 10 # default; max running at once per parent run (hard cap, not queued)
+  maxPerRun: 24 # default; max started over a parent run's lifetime
+  timeoutMs: 600000 # default; 10-minute wall-clock limit per subagent
+  maxSummaryChars: 4000 # default; summary returned to the parent
+```
+
+The block is strict: unknown keys throw at startup. Numbers are whole numbers of at least 1 (fractional or below-1 values are floored to the `positiveInt` floor), and `enabled` must be `true` or `false`. The matching [environment variables](/docs/reference/environment-variables) (`DEEPFACTORY_INLINE_SUBAGENTS_ENABLED`, `DEEPFACTORY_INLINE_SUBAGENT_MAX_CONCURRENT`, `DEEPFACTORY_INLINE_SUBAGENT_MAX_PER_RUN`, `DEEPFACTORY_INLINE_SUBAGENT_TIMEOUT_MS`, `DEEPFACTORY_INLINE_SUBAGENT_MAX_SUMMARY_CHARS`) win over this block.
 
 ### `coordinator`
 

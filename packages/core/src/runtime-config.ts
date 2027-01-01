@@ -8,6 +8,7 @@ import {
   type RunBudgetConfig,
 } from "./auth-guardrails.ts";
 import type { CustomHarnessConfig } from "./custom-harnesses.ts";
+import type { InlineSubagentsConfig } from "./in-sandbox-subagents.ts";
 import type { ModelPrices } from "./model-usage.ts";
 import { parseRepoBudget, type RepoBudget } from "./repo-budget.ts";
 import { parseRunLimits } from "./run-limits.ts";
@@ -94,6 +95,8 @@ export interface RuntimeWorkerConfig {
   pollIntervalMs?: number;
 }
 
+export type RuntimeInlineSubagentsConfig = InlineSubagentsConfig;
+
 export interface RuntimeBlueprintConfig {
   /** Stages a task may run without an approval before it fails (default 100). */
   maxSteps?: number;
@@ -176,6 +179,7 @@ export interface RuntimeProfileConfig {
   harnesses?: RuntimeHarnessesConfig;
   worker?: RuntimeWorkerConfig;
   blueprint?: RuntimeBlueprintConfig;
+  inlineSubagents?: RuntimeInlineSubagentsConfig;
   coordinator?: RuntimeCoordinatorConfig;
   llm?: RuntimeLlmConfig;
   notifiers?: RuntimeNotifierConfig[];
@@ -312,6 +316,10 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     if (ttl !== undefined) profile.worker.leaseTtlSec = ttl;
     const poll = coerceNumber((profile.worker as { pollIntervalMs?: unknown }).pollIntervalMs);
     if (poll !== undefined) profile.worker.pollIntervalMs = poll;
+  }
+
+  if (profile.inlineSubagents !== undefined) {
+    profile.inlineSubagents = parseInlineSubagentsConfig(profile.inlineSubagents);
   }
 
   if (profile.blueprint && typeof profile.blueprint === "object") {
@@ -500,6 +508,45 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
     profile.notifications = parseNotificationsConfig(profile.notifications);
   }
   return profile;
+}
+
+/** Strict, because a misspelt inline-subagent limit would silently leave the wrong fan-out cap. */
+function parseInlineSubagentsConfig(raw: unknown): RuntimeInlineSubagentsConfig {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("runtime.yaml 'inlineSubagents' must be a mapping.");
+  }
+  const parsed: RuntimeInlineSubagentsConfig = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (
+      key !== "enabled" &&
+      key !== "maxConcurrentPerRun" &&
+      key !== "maxPerRun" &&
+      key !== "timeoutMs" &&
+      key !== "maxSummaryChars"
+    ) {
+      throw new Error(`runtime.yaml has an unknown setting: 'inlineSubagents.${key}'.`);
+    }
+    if (value === undefined || value === null || value === "") continue;
+    if (key === "enabled") {
+      const enabled = coerceBoolean(value);
+      if (enabled === undefined) {
+        throw new Error(
+          `runtime.yaml 'inlineSubagents.enabled' must be true or false, not '${String(value)}'.`,
+        );
+      }
+      parsed.enabled = enabled;
+      continue;
+    }
+    const num = coerceNumber(value);
+    if (num === undefined) {
+      throw new Error(
+        `runtime.yaml 'inlineSubagents.${key}' must be a number, not '${String(value)}'.`,
+      );
+    }
+    // Mirrors positiveInt in in-sandbox-subagents.ts: whole numbers of at least 1.
+    parsed[key] = Math.max(1, Math.floor(num));
+  }
+  return parsed;
 }
 
 /** Strict, because a misspelt quota key would silently leave workspace Library storage uncapped. */

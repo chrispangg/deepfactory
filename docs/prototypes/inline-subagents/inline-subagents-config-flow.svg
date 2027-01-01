@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900">
+  <defs>
+    <style>
+      .title { font: 700 30px 'DejaVu Sans', Arial, sans-serif; fill: #111827; }
+      .sub { font: 400 16px 'DejaVu Sans', Arial, sans-serif; fill: #4b5563; }
+      .h { font: 700 18px 'DejaVu Sans', Arial, sans-serif; fill: #111827; }
+      .body { font: 400 15px 'DejaVu Sans', Arial, sans-serif; fill: #1f2937; }
+      .code { font: 400 14px 'DejaVu Sans Mono', monospace; fill: #1f2937; }
+      .small { font: 400 13px 'DejaVu Sans', Arial, sans-serif; fill: #6b7280; }
+      .badge { font: 700 15px 'DejaVu Sans', Arial, sans-serif; fill: #ffffff; }
+    </style>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#374151"/>
+    </marker>
+  </defs>
+  <rect width="1440" height="900" fill="#f8fafc"/>
+  <text x="50" y="66" class="title">Inline subagent concurrency — config to engine</text>
+  <text x="50" y="96" class="sub">Default 10 concurrent per parent run · strict runtime.yaml + DEEPFACTORY_INLINE_SUBAGENT_* env overrides (env wins) · every run engine wired</text>
+
+  <!-- Diff badge -->
+  <rect x="50" y="122" width="520" height="64" rx="12" fill="#0f172a"/>
+  <text x="72" y="150" class="badge">DEFAULT_INLINE_SUBAGENT_MAX_CONCURRENT</text>
+  <text x="72" y="174" class="code" style="fill:#fca5a5">1  →  10</text>
+  <text x="350" y="162" class="small" style="fill:#cbd5e1">siblings unchanged: maxPerRun 24 · timeout 600000ms · maxSummaryChars 4000</text>
+
+  <!-- Config column -->
+  <rect x="50" y="220" width="400" height="250" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <text x="70" y="252" class="h">runtime.yaml · inlineSubagents</text>
+  <text x="70" y="282" class="code">enabled: true</text>
+  <text x="70" y="306" class="code">maxConcurrentPerRun: 10</text>
+  <text x="70" y="330" class="code">maxPerRun: 24</text>
+  <text x="70" y="354" class="code">timeoutMs: 600000</text>
+  <text x="70" y="378" class="code">maxSummaryChars: 4000</text>
+  <text x="70" y="410" class="small">strict parser: unknown keys throw · positiveInt floors</text>
+  <text x="70" y="432" class="small">(whole numbers, at least 1) · enabled must be boolean</text>
+
+  <rect x="50" y="495" width="400" height="190" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <text x="70" y="527" class="h">Environment overrides (win)</text>
+  <text x="70" y="555" class="code">DEEPFACTORY_INLINE_SUBAGENTS_ENABLED</text>
+  <text x="70" y="578" class="code">DEEPFACTORY_INLINE_SUBAGENT_MAX_CONCURRENT</text>
+  <text x="70" y="601" class="code">DEEPFACTORY_INLINE_SUBAGENT_MAX_PER_RUN</text>
+  <text x="70" y="624" class="code">DEEPFACTORY_INLINE_SUBAGENT_TIMEOUT_MS</text>
+  <text x="70" y="647" class="code">DEEPFACTORY_INLINE_SUBAGENT_MAX_SUMMARY_CHARS</text>
+  <text x="70" y="670" class="small">invalid values throw a clear error at startup</text>
+
+  <!-- Wiring column -->
+  <rect x="520" y="220" width="360" height="250" rx="14" fill="#eff6ff" stroke="#93c5fd" stroke-width="2"/>
+  <text x="540" y="252" class="h">apps/cli/src/runtime.ts</text>
+  <text x="540" y="282" class="body">resolveEffectiveRuntimeProfile</text>
+  <text x="540" y="306" class="small">yaml → env overrides → profile.inlineSubagents</text>
+  <text x="540" y="342" class="body">bootstrapRuntime</text>
+  <text x="540" y="366" class="code">rt.inlineSubagents</text>
+  <text x="540" y="390" class="small">resolveInlineSubagentsConfig()</text>
+  <text x="540" y="430" class="small">wired at ALL CloudAgentRunEngine sites:</text>
+  <text x="540" y="452" class="small">serve · agent run/diff/followup/cancel/spawn · benchmark · orchestrator</text>
+
+  <rect x="520" y="495" width="360" height="190" rx="14" fill="#f0fdf4" stroke="#86efac" stroke-width="2"/>
+  <text x="540" y="527" class="h">BlueprintOrchestrator</text>
+  <text x="540" y="557" class="body">OrchestratorOptions.inlineSubagents</text>
+  <text x="540" y="582" class="small">forwarded when it builds its own engine</text>
+  <text x="540" y="616" class="small">CLI createOrchestrator + serve pass</text>
+  <text x="540" y="638" class="code">inlineSubagents: rt.inlineSubagents</text>
+  <text x="540" y="666" class="small">shared engine receives the same resolved config</text>
+
+  <!-- Engine column -->
+  <rect x="960" y="220" width="430" height="465" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <text x="982" y="252" class="h">CloudAgentRunEngine · spawn_subagent</text>
+
+  <rect x="982" y="278" width="386" height="96" rx="10" fill="#ecfdf5" stroke="#6ee7b7"/>
+  <text x="1000" y="306" class="body">Running &lt; maxConcurrentPerRun (10)</text>
+  <text x="1000" y="332" class="small">starts immediately, parallel in ONE shared working tree;</text>
+  <text x="1000" y="354" class="small">prompt + tool warn: disjoint files or read-only</text>
+
+  <rect x="982" y="392" width="386" height="96" rx="10" fill="#fef2f2" stroke="#fca5a5"/>
+  <text x="1000" y="420" class="body">Running = maxConcurrentPerRun (10)</text>
+  <text x="1000" y="446" class="small">hard throw (not queued):</text>
+  <text x="1000" y="468" class="code">already has 10 in-sandbox subagents</text>
+
+  <rect x="982" y="506" width="386" height="76" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="1000" y="534" class="body">Lifetime cap</text>
+  <text x="1000" y="558" class="code">records + starting ≥ maxPerRun (24)</text>
+
+  <rect x="982" y="600" width="386" height="64" rx="10" fill="#fffbeb" stroke="#fcd34d"/>
+  <text x="1000" y="626" class="body">Embedder override still honored</text>
+  <text x="1000" y="648" class="code">inlineSubagents: { maxConcurrentPerRun: 1 }</text>
+
+  <!-- arrows -->
+  <line x1="450" y1="345" x2="518" y2="345" stroke="#374151" stroke-width="3" marker-end="url(#arrow)"/>
+  <line x1="450" y1="590" x2="518" y2="590" stroke="#374151" stroke-width="3" marker-end="url(#arrow)"/>
+  <line x1="880" y1="345" x2="958" y2="345" stroke="#374151" stroke-width="3" marker-end="url(#arrow)"/>
+  <line x1="880" y1="590" x2="958" y2="410" stroke="#374151" stroke-width="3" marker-end="url(#arrow)"/>
+  <text x="50" y="738" class="small">Sources: packages/core/src/in-sandbox-subagents.ts · packages/core/src/runtime-config.ts · apps/cli/src/runtime.ts · apps/cli/src/cli.ts · packages/core/src/orchestrator.ts</text>
+  <text x="50" y="766" class="small">Evidence: packages/core/test/in-sandbox-subagents.test.ts · apps/cli/test/inline-subagents-config.test.ts</text>
+</svg>

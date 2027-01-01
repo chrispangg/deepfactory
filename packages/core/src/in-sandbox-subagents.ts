@@ -5,7 +5,7 @@ import type {
 } from "@deepagentsdk/factory-protocol";
 
 /** Defaults for in-sandbox (shared-workspace) subagents. */
-export const DEFAULT_INLINE_SUBAGENT_MAX_CONCURRENT = 1;
+export const DEFAULT_INLINE_SUBAGENT_MAX_CONCURRENT = 10;
 export const DEFAULT_INLINE_SUBAGENT_MAX_PER_RUN = 24;
 export const DEFAULT_INLINE_SUBAGENT_TIMEOUT_MS = 10 * 60_000;
 export const DEFAULT_INLINE_SUBAGENT_MAX_SUMMARY_CHARS = 4_000;
@@ -14,8 +14,9 @@ export interface InlineSubagentsConfig {
   /** Set to false to refuse new in-sandbox subagents (the MCP tool remains listed and returns an error). */
   enabled?: boolean;
   /**
-   * Maximum inline subagents working at the same time in one parent run. Defaults to 1, so two
-   * subagents don't edit the same working tree concurrently unless the operator opts in.
+   * Maximum inline subagents working at the same time in one parent run. Defaults to 10.
+   * Concurrent inline subagents share one working tree, so parallel ones must edit disjoint
+   * files or be read-only unless the operator lowers the limit.
    */
   maxConcurrentPerRun?: number;
   /** Maximum inline subagents a parent run may start over its lifetime. Defaults to 24. */
@@ -152,7 +153,7 @@ export function buildInlineSubagentSystemPrompt(params: {
     "",
     "Rules:",
     "- Work only on the task you were given. Do not reset, checkout, stash, clean, rebase or delete the parent's files or uncommitted changes.",
-    "- Other agents may be using this workspace. Avoid editing files outside your task, and if you must change a shared file keep edits minimal.",
+    "- Other subagents may be running concurrently in this same working tree (up to 10 by default). Edit only files that are disjoint from other agents' work, or stay read-only; never rewrite a shared file another agent may be editing.",
     "- Do not create branches, push, open pull requests, or commit unless your task explicitly asks; leave your edits in the working tree.",
     "- Run relevant checks if useful, then finish with a concise summary of what you changed and what you found.",
     "- You don't have the parent's `deepfactory-agents` MCP bridge, so you can't start further subagents or child runs.",
