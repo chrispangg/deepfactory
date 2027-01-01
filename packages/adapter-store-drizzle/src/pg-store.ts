@@ -2909,7 +2909,7 @@ export class PgStateStore implements StateStore {
     const params: unknown[] = [];
     const add = (expr: string, value: unknown) => {
       params.push(value);
-      sets.push(`${expr} = ${params.length}`);
+      sets.push(`${expr} = $${params.length}`);
     };
     if (patch.name !== undefined) add("name", patch.name);
     if (patch.description !== undefined) add("description", patch.description);
@@ -2919,18 +2919,18 @@ export class PgStateStore implements StateStore {
     if (patch.launch !== undefined) add("launch_json", JSON.stringify(patch.launch));
     if (patch.lastRunAt !== undefined) {
       params.push(patch.lastRunAt);
-      sets.push(`last_run_at = ${params.length}::timestamptz`);
+      sets.push(`last_run_at = $${params.length}::timestamptz`);
     }
     if (patch.lastRunId !== undefined) add("last_run_id", patch.lastRunId);
     if (patch.lastError !== undefined) add("last_error", patch.lastError);
     if (patch.updatedAt !== undefined) {
       params.push(patch.updatedAt);
-      sets.push(`updated_at = ${params.length}::timestamptz`);
+      sets.push(`updated_at = $${params.length}::timestamptz`);
     }
     if (sets.length === 0) return this.getFactorySchedule(id);
     params.push(id);
     const res = await this.pg.query(
-      `UPDATE factory_schedules SET ${sets.join(", ")} WHERE id = ${params.length} RETURNING *`,
+      `UPDATE factory_schedules SET ${sets.join(", ")} WHERE id = $${params.length} RETURNING *`,
       params,
     );
     return res.rows[0] ? mapFactoryScheduleRow(res.rows[0]) : null;
