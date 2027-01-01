@@ -3,7 +3,7 @@ title: Live Streaming, Diffs & Snapshot Files
 description: Follow a run in its chat, stream events over SSE, review changes file by file, and track token spend.
 ---
 
-Every Cloud Agent Run streams normalized events in real time and persists a `WorkspaceSnapshotBundle` v2 containing tracked git diffs and untracked files.
+Every Cloud Agent Run streams normalized events in real time and persists a `WorkspaceSnapshotBundle` v3 containing tracked git diffs, untracked files, and (when commits exist) a raw commit bundle plus worktree patch at `snapshots/<runId>/<messageId>.bundle`.
 
 ## The Chat Page
 
@@ -125,7 +125,7 @@ The `insertions` and `deletions` in `stats` don't include lines in `untrackedFil
 
 ## Snapshot Files
 
-`GET /api/v1/runs/:id/files` returns the files in the Run's latest `WorkspaceSnapshotBundle` v2 without starting a sandbox. For a Blueprint Run (`task-*`) it resolves the latest/final stage run (or the one named by `?runId=`/`?stageRunId=`) the same way as `/diff`. The chat uses it for the contents of new files.
+`GET /api/v1/runs/:id/files` returns the files in the Run's latest `WorkspaceSnapshotBundle` v3 without starting a sandbox. For a Blueprint Run (`task-*`) it resolves the latest/final stage run (or the one named by `?runId=`/`?stageRunId=`) the same way as `/diff`. The chat uses it for the contents of new files.
 
 ```bash
 curl http://localhost:4310/api/v1/runs/<run-id>/files

@@ -15,7 +15,7 @@ Every Blueprint Run persists:
 - `status` — `queued`, `running`, `waiting_on_gate`, `completed`, `failed`, or `cancelled`.
 - `scopeStack` — An array of `ScopeFrame` records tracking nested scopes, the active stage or the ones running at the same time, the current scope worker, and the session that owns each scope's conversation (`sessionId`).
 
-Because Blueprint stages run on top of `CloudAgentRunEngine`, every stage inherits git repo hydration, cross-stage diff snapshots, `/api/v1/runs/:id/diff` and `/files` inspection, budget guardrails, and cancellation. Externally a Blueprint Run is a **Run** (`kind: "blueprint"`, ID `task-*`) handled by the same `/api/v1/runs` routes as Agent Runs (`kind: "agent"`, ID `run-*`): `GET /api/v1/runs/:id` returns its stages/runs/gates/questions/events/scores/usage, and `/events`, `/stream`, `/diff`, `/files`, `/followups`, `/cancel`, `/retry`, `/scores`, and `/score` resolve either ID. A board Task links `0..N` top-level Runs through one `linkedRunIds` list; Blueprint stage runs are not separately linked.
+Because Blueprint stages run on top of `CloudAgentRunEngine`, every stage inherits git repo hydration, cross-stage diff snapshots, `/api/v1/runs/:id/diff` and `/files` inspection, budget guardrails, and cancellation. Stages share one working branch and its commit history: each stage's `WorkspaceSnapshotBundle` v3 carries the commits as a raw git bundle plus a worktree patch, so the next stage checks out the exact commits from the stage before. The reviewer sees the implementer's real `git log`, `git diff`, author and `Signed-off-by` (DCO) trailers instead of flattened uncommitted files, and the task's pull request preserves those authored commits. Externally a Blueprint Run is a **Run** (`kind: "blueprint"`, ID `task-*`) handled by the same `/api/v1/runs` routes as Agent Runs (`kind: "agent"`, ID `run-*`): `GET /api/v1/runs/:id` returns its stages/runs/gates/questions/events/scores/usage, and `/events`, `/stream`, `/diff`, `/files`, `/followups`, `/cancel`, `/retry`, `/scores`, and `/score` resolve either ID. A board Task links `0..N` top-level Runs through one `linkedRunIds` list; Blueprint stage runs are not separately linked.
 
 ## Waiting for a Place
 
@@ -248,7 +248,7 @@ When the pull request opens has changed too: see [Pull Requests in Earlier Versi
 
 If a task was started with `autoCreatePr`, DeepFactory opens one pull request, after the last stage has finished and every approval is given.
 
-It holds the work of all the stages. A task that fails or is stopped doesn't push anything, unless you [retry it](#retrying-a-task) and it finishes.
+It holds the work of all the stages, keeping the commits the agents authored (messages, authors and DCO trailers included). A task that fails or is stopped doesn't push anything, unless you [retry it](#retrying-a-task) and it finishes.
 
 This happens in a new sandbox, after the last agent has gone. While it lasts, the app says **Opening the pull request**. No stage can link to the pull request, because it doesn't exist until they are all done.
 

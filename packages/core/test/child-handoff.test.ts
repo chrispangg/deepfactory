@@ -428,3 +428,215 @@ describe("later messages", () => {
     expect(read({ path: "missing.txt" })).rejects.toThrow("didn't change");
   }, 60_000);
 });
+
+describe("child commits handed to the parent", () => {
+  test("applies child commits as real commits with DCO, then its uncommitted work on top", async () => {
+    const { said } = await (await setUp()).run(async () => {
+      const child = await spawn(
+        () => {
+          fs.writeFileSync("committed-child.txt", "from child commit\n");
+          git("add", "committed-child.txt");
+          git(
+            "-c",
+            "user.name=Child",
+            "-c",
+            "user.email=child@example.com",
+            "commit",
+            "-s",
+            "-m",
+            "feat: child commit",
+          );
+          fs.writeFileSync("committed-child.txt", "from child worktree\n");
+          fs.writeFileSync("untracked-child.txt", "from child worktree\n");
+        },
+        { wait: true },
+      );
+      const applied = await call("apply_child_changes", { runId: child.id });
+      say({
+        applied,
+        head: git("rev-parse", "HEAD").trim(),
+        count: git("rev-list", "--count", "HEAD").trim(),
+        log: git("log", "-1", "--format=%s%n%b"),
+        committed: git("show", "HEAD:committed-child.txt").trim(),
+        working: read("committed-child.txt"),
+        untracked: read("untracked-child.txt"),
+        status: git("status", "--porcelain"),
+      });
+    });
+    const [report] = said;
+    expect(report.applied).toMatchObject({
+      applied: true,
+      conflicts: [],
+      files: ["committed-child.txt", "untracked-child.txt"],
+    });
+    expect(report.count).toBe("2");
+    expect(report.log).toContain("feat: child commit");
+    expect(report.log).toContain("Signed-off-by: Child <child@example.com>");
+    expect(report.committed).toBe("from child commit");
+    expect(report.working).toBe("from child worktree\n");
+    expect(report.untracked).toBe("from child worktree\n");
+    expect(report.status).toContain("M committed-child.txt");
+    expect(report.status).toContain("?? untracked-child.txt");
+  }, 60_000);
+
+  test("cherry-picks a child's commits onto a parent that committed a disjoint change", async () => {
+    const { said } = await (await setUp()).run(async () => {
+      const child = await spawn(
+        () => {
+          fs.writeFileSync("child.txt", "child\n");
+          git("add", "child.txt");
+          git(
+            "-c",
+            "user.name=Child",
+            "-c",
+            "user.email=child@example.com",
+            "commit",
+            "-s",
+            "-m",
+            "feat: child change",
+          );
+        },
+        { wait: true },
+      );
+      fs.writeFileSync("parent.txt", "parent\n");
+      git("add", "parent.txt");
+      git(
+        "-c",
+        "user.name=Parent",
+        "-c",
+        "user.email=parent@example.com",
+        "commit",
+        "-s",
+        "-m",
+        "feat: parent change",
+      );
+      const parentHead = git("rev-parse", "HEAD").trim();
+      const applied = await call("apply_child_changes", { runId: child.id });
+      say({
+        applied,
+        parentHead,
+        head: git("rev-parse", "HEAD").trim(),
+        subjects: git("log", "--format=%s", "-2").trim().split("\n"),
+        body: git("log", "-1", "--format=%b"),
+        status: git("status", "--porcelain"),
+        parent: read("parent.txt"),
+        child: read("child.txt"),
+      });
+    });
+    const [report] = said;
+    expect(report.applied).toMatchObject({ applied: true, conflicts: [] });
+    expect(report.head).not.toBe(report.parentHead);
+    expect(report.subjects).toEqual(["feat: child change", "feat: parent change"]);
+    expect(report.body).toContain("Signed-off-by: Child <child@example.com>");
+    expect(report.status).toBe("");
+    expect([report.parent, report.child]).toEqual(["parent\n", "child\n"]);
+  }, 60_000);
+
+  test("a conflicting child commit is aborted cleanly and leaves the parent unchanged", async () => {
+    const { said } = await (await setUp()).run(async () => {
+      const child = await spawn(
+        () => {
+          fs.writeFileSync("README.md", "one\nCHILD\nthree\n");
+          git("add", "README.md");
+          git(
+            "-c",
+            "user.name=Child",
+            "-c",
+            "user.email=child@example.com",
+            "commit",
+            "-s",
+            "-m",
+            "feat: child conflict",
+          );
+          fs.writeFileSync("child-only.txt", "not applied on conflict\n");
+        },
+        { wait: true },
+      );
+      fs.writeFileSync("README.md", "one\nPARENT\nthree\n");
+      git("add", "README.md");
+      git(
+        "-c",
+        "user.name=Parent",
+        "-c",
+        "user.email=parent@example.com",
+        "commit",
+        "-s",
+        "-m",
+        "feat: parent conflict",
+      );
+      const before = { head: git("rev-parse", "HEAD").trim(), status: git("status", "--porcelain") };
+      const applied = await call("apply_child_changes", { runId: child.id });
+      let cherryPickHead = "";
+      try {
+        cherryPickHead = git("rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD").trim();
+      } catch {
+        cherryPickHead = "";
+      }
+      say({
+        applied,
+        before,
+        after: {
+          head: git("rev-parse", "HEAD").trim(),
+          status: git("status", "--porcelain"),
+          readme: read("README.md"),
+          childOnly: read("child-only.txt"),
+          subjects: git("log", "--format=%s", "-2").trim().split("\n"),
+        },
+        cherryPickHead,
+      });
+    });
+    const [report] = said;
+    expect(report.applied).toMatchObject({
+      applied: false,
+      conflicts: [{ path: "README.md", problem: expect.any(String) }],
+    });
+    expect(report.after.head).toBe(report.before.head);
+    expect(report.after.status).toBe(report.before.status);
+    expect(report.after.readme).toBe("one\nPARENT\nthree\n");
+    expect(report.after.childOnly).toBeNull();
+    expect(report.after.subjects).toEqual(["feat: parent conflict", "Initial commit"]);
+    expect(report.cherryPickHead).toBe("");
+  }, 60_000);
+
+  test("a committed secret file is not handed to a different parent, while same-task restore keeps it", async () => {
+    const { said } = await (await setUp()).run(async () => {
+      const child = await spawn(
+        () => {
+          const secret = ["npm-secret", "value-1234"].join("-");
+          fs.writeFileSync("secret.txt", `token ${secret}\n`);
+          fs.writeFileSync("public.txt", "public\n");
+          git("add", "secret.txt", "public.txt");
+          git(
+            "-c",
+            "user.name=Child",
+            "-c",
+            "user.email=child@example.com",
+            "commit",
+            "-s",
+            "-m",
+            "feat: child with secret",
+          );
+        },
+        { wait: true },
+      );
+      const applied = await call("apply_child_changes", { runId: child.id });
+      say({
+        applied,
+        log: git("log", "--format=%s").trim().split("\n"),
+        status: git("status", "--porcelain").trim(),
+        public: read("public.txt"),
+        secret: read("secret.txt"),
+      });
+    });
+    const [report] = said;
+    expect(report.applied).toMatchObject({
+      applied: true,
+      files: ["public.txt"],
+      leftOut: ["secret.txt"],
+    });
+    expect(report.log).toEqual(["Initial commit"]);
+    expect(report.status).toBe("?? public.txt");
+    expect(report.public).toBe("public\n");
+    expect(report.secret).toBeNull();
+  }, 60_000);
+});

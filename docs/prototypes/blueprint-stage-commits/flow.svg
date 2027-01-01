@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="980" viewBox="0 0 1400 980">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#b91c1c"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#15803d"/>
+    </marker>
+  </defs>
+  <rect width="1400" height="980" fill="#f8fafc"/>
+  <style>
+    .title { font: 700 30px 'DejaVu Sans', Arial, sans-serif; fill: #0f172a; }
+    .sub { font: 400 16px 'DejaVu Sans', Arial, sans-serif; fill: #475569; }
+    .h { font: 700 20px 'DejaVu Sans', Arial, sans-serif; fill: #0f172a; }
+    .b { font: 400 14px 'DejaVu Sans', Arial, sans-serif; fill: #1e293b; }
+    .mono { font: 400 13px 'DejaVu Sans Mono', monospace; fill: #0f172a; }
+    .small { font: 400 12px 'DejaVu Sans', Arial, sans-serif; fill: #475569; }
+    .bad { font: 700 15px 'DejaVu Sans', Arial, sans-serif; fill: #b91c1c; }
+    .good { font: 700 15px 'DejaVu Sans', Arial, sans-serif; fill: #15803d; }
+    .box { fill: #ffffff; stroke: #cbd5e1; stroke-width: 2; rx: 12; }
+    .box-bad { fill: #fef2f2; stroke: #fca5a5; stroke-width: 2; rx: 12; }
+    .box-good { fill: #f0fdf4; stroke: #86efac; stroke-width: 2; rx: 12; }
+    .box-dark { fill: #0f172a; stroke: #334155; stroke-width: 2; rx: 12; }
+  </style>
+
+  <text x="48" y="54" class="title">DF-27: Blueprint stage commit handoff (WorkspaceSnapshotBundle v3)</text>
+  <text x="48" y="80" class="sub">Commits travel in a raw git bundle; uncommitted work travels in a binary worktree patch relative to reconstructed HEAD.</text>
+
+  <!-- BEFORE -->
+  <rect x="36" y="112" width="1328" height="250" class="box-bad"/>
+  <text x="60" y="146" class="h">Before: v2 flattened commits into uncommitted files</text>
+  <text x="60" y="168" class="bad">Reviewer saw HEAD = main (43d05d6), git rev-list origin/main..HEAD = 0, missing commit 5ba4932, and ?? untracked</text>
+
+  <rect x="64" y="192" width="260" height="136" class="box"/>
+  <text x="84" y="220" class="b"><tspan font-weight="700">Implement sandbox</tspan></text>
+  <text x="84" y="244" class="mono">git commit -s → 5ba4932</text>
+  <text x="84" y="266" class="mono">message + Signed-off-by</text>
+  <text x="84" y="288" class="mono">clean worktree</text>
+  <text x="84" y="310" class="small">committed work authored</text>
+
+  <line x1="326" y1="260" x2="420" y2="260" stroke="#b91c1c" stroke-width="3" marker-end="url(#arrow-red)"/>
+  <text x="338" y="248" class="small" fill="#b91c1c">v2 capture</text>
+  <text x="334" y="278" class="small" fill="#b91c1c">restorePatch only</text>
+
+  <rect x="424" y="192" width="300" height="136" class="box"/>
+  <text x="444" y="220" class="b"><tspan font-weight="700">Snapshot v2 JSON</tspan></text>
+  <text x="444" y="244" class="mono">restorePatch: base→workspace</text>
+  <text x="444" y="266" class="mono">headSha: "5ba4932" (string only)</text>
+  <text x="444" y="288" class="mono">no commit objects, no refs</text>
+  <text x="444" y="310" class="small">commits lost on next stage</text>
+
+  <line x1="726" y1="260" x2="820" y2="260" stroke="#b91c1c" stroke-width="3" marker-end="url(#arrow-red)"/>
+  <text x="734" y="248" class="small" fill="#b91c1c">patch apply</text>
+  <text x="734" y="278" class="small" fill="#b91c1c">no bundle</text>
+
+  <rect x="824" y="192" width="512" height="136" class="box"/>
+  <text x="844" y="220" class="b"><tspan font-weight="700">Review sandbox (fresh clone)</tspan></text>
+  <text x="844" y="244" class="mono">HEAD = origin/main (43d05d6)</text>
+  <text x="844" y="266" class="mono">git status: " M files / ?? untracked"</text>
+  <text x="844" y="288" class="mono">git cat-file -t 5ba4932 → fatal: Not a valid object</text>
+  <text x="844" y="310" class="bad">3 identical "Verdict: revise" rounds; PR would auto-commit "DeepFactory Agent"</text>
+
+  <!-- AFTER -->
+  <rect x="36" y="390" width="1328" height="488" class="box-good"/>
+  <text x="60" y="424" class="h">After: v3 carries commits separately from worktree changes</text>
+  <text x="60" y="446" class="good">Reviewer sees authentic commit history and DCO; final PR preserves implementer commits with no synthetic commit.</text>
+
+  <rect x="64" y="472" width="250" height="150" class="box-dark"/>
+  <text x="84" y="500" class="h" fill="#f8fafc">Implement stage</text>
+  <text x="84" y="526" class="mono" fill="#e2e8f0">git commit -s -m "feat: A"</text>
+  <text x="84" y="548" class="mono" fill="#e2e8f0">git commit -s -m "feat: B"</text>
+  <text x="84" y="570" class="mono" fill="#e2e8f0">HEAD = C2, base = main</text>
+  <text x="84" y="592" class="small" fill="#94a3b8">optional dirty worktree</text>
+
+  <line x1="314" y1="547" x2="404" y2="547" stroke="#15803d" stroke-width="3" marker-end="url(#arrow-green)"/>
+  <text x="322" y="532" class="small" fill="#15803d">capture v3</text>
+
+  <rect x="408" y="472" width="356" height="150" class="box"/>
+  <text x="428" y="500" class="b"><tspan font-weight="700">ArtifactStore (configured)</tspan></text>
+  <text x="428" y="526" class="mono">snapshots/&lt;run&gt;/&lt;msg&gt;.json</text>
+  <text x="428" y="548" class="mono">  version: 3</text>
+  <text x="428" y="570" class="mono">  commitBundleKey + worktreePatch</text>
+  <text x="428" y="592" class="mono">snapshots/&lt;run&gt;/&lt;msg&gt;.bundle</text>
+  <text x="428" y="612" class="small">raw bytes · application/x-git-bundle · stat cap 25 MiB</text>
+
+  <line x1="764" y1="547" x2="854" y2="547" stroke="#15803d" stroke-width="3" marker-end="url(#arrow-green)"/>
+  <text x="768" y="532" class="small" fill="#15803d">restore v3</text>
+
+  <rect x="858" y="472" width="478" height="150" class="box-good"/>
+  <text x="878" y="500" class="b"><tspan font-weight="700">Review / handoff sandbox (fresh clone)</tspan></text>
+  <text x="878" y="526" class="mono">1. git bundle unbundle &lt;bundle bytes&gt;</text>
+  <text x="878" y="548" class="mono">2. checkout -B &lt;workingBranch&gt; &lt;headSha&gt;</text>
+  <text x="878" y="570" class="mono">3. git apply --binary worktreePatch (only dirty work)</text>
+  <text x="878" y="592" class="mono">HEAD = C2 · git status clean for committed work</text>
+  <text x="878" y="612" class="small">git log: A + B with authors and Signed-off-by trailers</text>
+
+  <!-- flow rows -->
+  <rect x="72" y="660" width="330" height="182" class="box"/>
+  <text x="92" y="690" class="b"><tspan font-weight="700">Review revise loop</tspan></text>
+  <text x="92" y="716" class="mono">review #1: sees A + DCO</text>
+  <text x="92" y="738" class="mono">→ "Verdict: revise"</text>
+  <text x="92" y="760" class="mono">implement #2 starts at A</text>
+  <text x="92" y="782" class="mono">→ adds B (still DCO)</text>
+  <text x="92" y="804" class="mono">review #2: rev-list == 2</text>
+  <text x="92" y="826" class="mono">→ "Verdict: approved"</text>
+
+  <line x1="402" y1="750" x2="462" y2="750" stroke="#475569" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <rect x="466" y="660" width="380" height="182" class="box"/>
+  <text x="486" y="690" class="b"><tspan font-weight="700">Final Blueprint PR</tspan></text>
+  <text x="486" y="716" class="mono">openPullRequest restores final v3</text>
+  <text x="486" y="738" class="mono">status clean → no auto-commit</text>
+  <text x="486" y="760" class="mono">exportCommits pushes A and B</text>
+  <text x="486" y="782" class="mono">messages + authors + DCO intact</text>
+  <text x="486" y="804" class="mono">branch: deepfactory/&lt;taskId&gt;</text>
+  <text x="486" y="826" class="mono">only dirty work gets DeepFactory Agent</text>
+
+  <line x1="846" y1="750" x2="906" y2="750" stroke="#475569" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <rect x="910" y="660" width="426" height="182" class="box"/>
+  <text x="930" y="690" class="b"><tspan font-weight="700">Safety rails &amp; fallbacks</tspan></text>
+  <text x="930" y="716" class="mono">missing prerequisite base → warning + patch fallback</text>
+  <text x="930" y="738" class="mono">legacy v2 JSON → existing patch restore unchanged</text>
+  <text x="930" y="760" class="mono">bundle &gt; 25 MiB → COMMIT_BUNDLE_TOO_LARGE pre-getFiles</text>
+  <text x="930" y="782" class="mono">child handoff: ff / ordered cherry-pick + DCO</text>
+  <text x="930" y="804" class="mono">conflict → abort cherry-pick, no partial state</text>
+  <text x="930" y="826" class="mono">committed secretFiles withheld from other runs</text>
+
+  <text x="48" y="920" class="small">DF-27 fix · packages/core/src/workspace-snapshot.ts · packages/core/src/child-handoff.ts · packages/core/src/server-push.ts</text>
+  <text x="48" y="944" class="small">Tests: packages/core/test/blueprint-stage-commits.test.ts · packages/core/test/child-handoff.test.ts</text>
+</svg>

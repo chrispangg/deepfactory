@@ -251,14 +251,18 @@ export {
   captureWorkspaceSnapshot,
   execInSandbox,
   hydrateWorkspaceRepo,
+  MAX_COMMIT_BUNDLE_BYTES,
+  MAX_SNAPSHOT_BYTES,
   pushBranchAndOpenPr,
   restoreWorkspaceSnapshot,
   WorkspaceNotEmptyError,
   type HydrateRepoResult,
   type RepoCacheAdapter,
+  type RestoreWorkspaceResult,
   type SandboxCmdResult,
   type WorkspaceSnapshotBundle,
 } from "./workspace-snapshot.ts";
+export { CommitBundleTooLargeError } from "./server-push.ts";
 export {
   CronScheduler,
   formatUtcMinuteKey,
