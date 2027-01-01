@@ -18,6 +18,10 @@ description: Inspect the server's factory and health, manage provider keys and p
 
 The first-run setup wizard is at `/onboarding`. It opens instead of the dashboard for an `admin` when sign-in is on and no provider key is stored or set in the environment.
 
+## Audit (`/settings/audit`)
+
+**Settings → Audit** displays the durable read-only security audit log for the active Factory (`?factory=<id>`), the active organization, or instance admin scope. Each compact row shows timestamp, actor, action badge, target, Factory/organization/team context, and expandable redacted metadata (never secrets or tokens). Filter by action prefix, actor, or target type, paginate with cursor **Load more**, and switch scope based on your role: Factory scope is visible to Factory `owner`/`approver` (manager/viewer see an access notice), Organization scope to organization `owner`/`admin` (or instance admin), and Instance scope to global admin accounts. In sample-data mode the page renders sample events without calling the API. See [Security & Networking](/docs/self-hosting/security-and-networking#security-audit-log) for the recorded events, redaction rules and endpoint boundaries.
+
 ## Notifications (`/settings/notifications`)
 
 **Settings → Notifications** manages signed outbound webhook subscriptions for the active Factory. It is factory-scoped and role-aware: Factory `owner` and `manager` can add, edit, test, rotate a signing secret, delete subscriptions, and replay failed/dead deliveries, while `approver` and `viewer` see a read-only view of subscriptions and the delivery log. When the active Factory has no subscriptions, the page shows an empty state with a button to add the first destination.

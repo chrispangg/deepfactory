@@ -95,6 +95,7 @@ Look for a name in `features` instead of comparing versions. A server from befor
 | `cursor-pagination` | `cursor`/`nextCursor` on list endpoints ([Cursor Pagination](#cursor-pagination)) |
 | `idempotency-keys` | `Idempotency-Key` replay/conflict handling ([Idempotency Keys](#idempotency-keys)) |
 | `notifications` | [Outbound Webhook Notifications](#outbound-webhook-notifications) (`/api/v1/factories/:id/notifications`); disabled with `notifications.enabled: false` in `runtime.yaml` |
+| `audit-log` | [Security Audit Log](#security-audit-log) (`/api/v1/factories/:id/audit`, `/api/v1/organizations/:id/audit`, `/api/v1/admin/audit`) |
 
 ### Idempotency Keys
 
@@ -127,6 +128,7 @@ These list endpoints accept `?limit=<n>&cursor=<token>` and include `nextCursor`
 | `GET /api/v1/runs` (`kind=agent\|blueprint\|all`) | `updated_at DESC, id DESC` | `limit` default 50, max 500; `kind=all` merges both with the same total order |
 | `GET /api/gates` | `created_at DESC, id DESC` | `limit` default 50, max 200; filters by status/factory/task/run |
 | `GET /api/tasks` (legacy Blueprint Run list alias) | `updated_at DESC, id DESC` | returns `nextCursor` alongside `tasks` and `blueprints` |
+| `GET /api/v1/factories/:id/audit`, `GET /api/v1/organizations/:id/audit`, `GET /api/v1/admin/audit` | `created_at DESC, id DESC` | `limit` default 50, max 200; supports `action`, `actor`, `actorUserId`, `targetType`, `targetId`, `since`, `until`, `factoryId` (Factory scope only), `organizationId`, `teamId` |
 
 Cursors are opaque base64url keyset tokens encoding the last row's sort columns; clients must pass back the exact `nextCursor`. A malformed cursor returns `400`. Responses keep their existing envelope keys and add `nextCursor` only when more rows exist, so a last page has no `nextCursor`.
 
@@ -348,6 +350,18 @@ Server-managed, versioned document store backed by content-addressed `ArtifactSt
 | `DELETE` | `/api/v1/factories/:id/documents` | Deletes a document by `?path=...` or `?id=...` (or JSON body), with optional `expectedVersion` / `If-Match` check (`409` on mismatch) |
 | `GET` | `/api/v1/factories/:id/documents/:docId/revisions` | Lists revision history (`?limit=50`, max `200`) newest-first |
 | `POST` | `/api/v1/factories/:id/documents/:docId/rollback` | Rolls back a document to `{ targetVersion, summary?, authorKind?, expectedVersion?, expectedEtag? }` by appending a new monotonic revision pointing to the target revision's blob (preserving full history) |
+
+## Security Audit Log (`/api/v1/.../audit`)
+
+Durable, append-only audit events stored in `audit_events` (SQLite + PostgreSQL migration `0029_audit_log_pg.sql`). Events carry `id`, `timestamp`, actor (`actorUserId`, `actorName`, `actorEmail`, `actorRole`), `action`, `targetType`/`targetId`, optional `factoryId`/`organizationId`/`teamId`, redacted `metadata` (never passwords, tokens, API keys, invitation tokens or webhook signing secrets), and optional `userAgent`. Filter keys named like secrets are replaced with `[REDACTED]` and token-shaped values are redacted before storage and on read.
+
+| Method | Path | Access | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/factories/:factoryId/audit` | Factory `owner` or `approver` (instance admin only when explicitly a Factory member with that role) | Lists that Factory's audit events newest first. `manager`/`viewer` get `403 FORBIDDEN_ROLE`; non-members/cross-Factory requests get `403 FORBIDDEN_SCOPE`. A `factoryId` query must match the path. |
+| `GET` | `/api/v1/organizations/:orgId/audit` | Organization `owner`/`admin` (or instance admin) | Lists organization/team metadata events for the organization; events tied to a specific Factory (`factoryId` set) are excluded so no Factory content leaks. |
+| `GET` | `/api/v1/admin/audit` (alias `/api/v1/audit`) | Instance `admin` only | Lists instance-level events with no `factoryId` (users, invitations, API keys, organization/team metadata, providers). A `factoryId` query is rejected (`403 FORBIDDEN_SCOPE`). |
+
+All three accept `limit` (default 50, max 200), `cursor` (opaque base64url JSON cursor from `nextCursor`) and filters `action` (exact match, or a trailing-dot prefix such as `notification.`), `actor` (matches actor id/name/email/role), `actorUserId`, `targetType`, `targetId`, `since`, `until` (ISO-8601), plus `organizationId`/`teamId` where scoped. Responses are `{ events, nextCursor? }`. Invalid cursors or timestamps return `400`. Recorded actions include auth/signup/sign-in failures, invitations, user role/disable/enable/delete, personal API key create/revoke, organization/team/Factory/membership changes, Factory definitions, notifications, provider credential metadata (never values), and gate answers.
 
 ## Outbound Webhook Notifications
 
