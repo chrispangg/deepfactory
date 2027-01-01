@@ -62,12 +62,9 @@ test.describe("sample data", () => {
   test("stages with different agents each name theirs", async ({ page, isMobile }) => {
     await page.goto(MIXED_TASK);
     await expect(chat(page)).toContainText("Agent: Claude Code and Codex");
-    for (const other of ["Terminal", "Chat"]) {
-      await expect(chat(page).getByText("Codex, gpt-5-codex")).toBeVisible();
-      await expect(chat(page).getByText("Claude Code, claude-sonnet-4-6").last()).toBeVisible();
-      await expectNoSidewaysScroll(page);
-      await page.getByRole("button", { name: other, exact: true }).click();
-    }
+    await expect(chat(page).getByText("Codex, gpt-5-codex")).toBeVisible();
+    await expect(chat(page).getByText("Claude Code, claude-sonnet-4-6").last()).toBeVisible();
+    await expectNoSidewaysScroll(page);
 
     await openStages(page);
     const stages = page.getByRole("list", { name: "All stages" }).getByRole("listitem");

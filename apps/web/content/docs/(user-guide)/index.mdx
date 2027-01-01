@@ -26,7 +26,7 @@ The bundled Web Control Plane serves on port `4310` alongside the REST API, SSE 
 | `/` | Start a run, see what needs you, settle done or finished requests (with the **Show settled** toggle tucked at the bottom of the sidebar), and approve Blueprint gates |
 | `/onboarding` | First-run setup wizard: add a provider key, test it, and choose the default agent and model. Skippable; shown only to an admin when sign-in is on |
 | `/manager?id=<id>` | Coordinate incoming work and factory health in a persistent Factory Manager chat for a factory, with async Agent Runs, Blueprint Runs, docked multi-gate approvals, and an inline worker inspector |
-| `/chat?id=<id>` | Follow one Agent Run or Blueprint Run as a chat or as terminal output, review its changes, reply, approve, move it to a factory, or stop it |
+| `/chat?id=<id>` | Follow one Agent Run or Blueprint Run as a chat, review its changes, reply, approve, move it to a factory, or stop it |
 | `/settings` | Account profile, active sessions, password change, personal API keys, role/factory scope, and server details |
 | `/settings/notifications` | Factory-scoped signed outbound webhook subscriptions: add/edit/test/rotate destinations, view delivery logs, replay failed or dead deliveries (owner/manager write; approver/viewer read-only; empty state when none) |
 | `/settings/audit` | Read-only durable security audit log scoped to the active Factory, organization, or instance (Factory owner/approver, org owner/admin, global admin); filters, cursor pagination and expandable redacted metadata |

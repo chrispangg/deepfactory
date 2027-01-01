@@ -340,32 +340,6 @@
   border-radius: var(--radius-md);
 }
 
-/* Keep ANSI terminal output crisp in light mode without changing the class names returned by parseTerminalOutput. */
-:root:not(.dark) .df-terminal .text-emerald-400 {
-  color: #15803d;
-}
-:root:not(.dark) .df-terminal .text-rose-400 {
-  color: #be123c;
-}
-:root:not(.dark) .df-terminal .text-amber-300 {
-  color: #a16207;
-}
-:root:not(.dark) .df-terminal .text-sky-400 {
-  color: #0369a1;
-}
-:root:not(.dark) .df-terminal .text-fuchsia-400 {
-  color: #a21caf;
-}
-:root:not(.dark) .df-terminal .text-cyan-300 {
-  color: #0e7490;
-}
-:root:not(.dark) .df-terminal .text-zinc-200 {
-  color: #171717;
-}
-:root:not(.dark) .df-terminal .text-zinc-500 {
-  color: #525252;
-}
-
 /* Thinking / working text shimmer, like the cloud-agent live line. */
 @keyframes df-shimmer {
   0% {
