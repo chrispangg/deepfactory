@@ -1,6 +1,6 @@
 ---
 title: runtime.yaml Reference
-description: Complete schema reference for runtime.yaml profiles covering state, artifacts, secrets, sandbox, harnesses, worker pool, LLM, repo factories, providers, notifiers, auth, budgets, limits, and server.
+description: Complete schema reference for runtime.yaml profiles covering state, artifacts, secrets, sandbox, harnesses, worker pool, LLM, repo factories, providers, notifiers, notifications, auth, budgets, limits, and server.
 ---
 
 A `runtime.yaml` file binds your portable Open Factory Spec directory to concrete infrastructure providers (`packages/core/src/runtime-config.ts`). Pass it via `--runtime <path>` or `DEEPFACTORY_RUNTIME`.
@@ -296,7 +296,26 @@ notifiers:
     controlPlaneUrl: ${CONTROL_PLANE_URL:-http://localhost:4310}
 ```
 
-Entries with an empty `webhookUrl` are automatically skipped.
+Entries with an empty `webhookUrl` are automatically skipped. This Teams gate-alert `notifiers` config keeps working unchanged; the newer [Settings → Notifications](#notifications) subscriptions are configured per Factory in the UI/API.
+
+### `notifications`
+
+Global controls for outbound webhook notifications created in **Settings → Notifications** (`/settings/notifications`). Everything here is optional:
+
+```yaml title="runtime.yaml"
+notifications:
+  enabled: true # default; false hides the API/UI and stops capture and delivery
+  allowPrivateTargets: false # default; true allows http:// and private/loopback destinations
+  secretsDir: .factory/notification-secrets # default; holds notification-subscriptions.key
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Feature flag. `false` removes `notifications` from `/api/version` `features`, makes notification routes return `404` with `code: "NOTIFICATIONS_DISABLED"`, and stops event capture and the delivery worker |
+| `allowPrivateTargets` | `false` | Opt in to `http://` and loopback/RFC1918/link-local/ULA destinations for local bridges. Leave off for public destinations only |
+| `secretsDir` | `.factory/notification-secrets` | Directory for the AES-256-GCM key file (`notification-subscriptions.key`, mode `0600`). Overridden by [`DEEPFACTORY_NOTIFICATION_SECRETS_KEY`](/docs/reference/environment-variables#state-artifacts-secrets). Paths are resolved relative to the factory directory |
+
+An unknown key stops the server at startup. Keep `secretsDir` on a disk that survives restarts and out of any repo. See [Signed Outbound Webhooks](/docs/self-hosting/security-and-networking#signed-outbound-webhooks).
 
 ### `auth`
 

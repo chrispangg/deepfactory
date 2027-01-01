@@ -94,6 +94,7 @@ Look for a name in `features` instead of comparing versions. A server from befor
 | `provider-credentials` | [Provider Credentials & Onboarding](#provider-credentials-onboarding-apiv1providers-apiv1onboarding) and the `providers` block in `/api/health` |
 | `cursor-pagination` | `cursor`/`nextCursor` on list endpoints ([Cursor Pagination](#cursor-pagination)) |
 | `idempotency-keys` | `Idempotency-Key` replay/conflict handling ([Idempotency Keys](#idempotency-keys)) |
+| `notifications` | [Outbound Webhook Notifications](#outbound-webhook-notifications) (`/api/v1/factories/:id/notifications`); disabled with `notifications.enabled: false` in `runtime.yaml` |
 
 ### Idempotency Keys
 
@@ -347,6 +348,83 @@ Server-managed, versioned document store backed by content-addressed `ArtifactSt
 | `DELETE` | `/api/v1/factories/:id/documents` | Deletes a document by `?path=...` or `?id=...` (or JSON body), with optional `expectedVersion` / `If-Match` check (`409` on mismatch) |
 | `GET` | `/api/v1/factories/:id/documents/:docId/revisions` | Lists revision history (`?limit=50`, max `200`) newest-first |
 | `POST` | `/api/v1/factories/:id/documents/:docId/rollback` | Rolls back a document to `{ targetVersion, summary?, authorKind?, expectedVersion?, expectedEtag? }` by appending a new monotonic revision pointing to the target revision's blob (preserving full history) |
+
+## Outbound Webhook Notifications
+
+Factory-scoped, signed outbound notifications created from **Settings → Notifications** (`/settings/notifications`) or the API. Enabled by default; `notifications.enabled: false` in [`runtime.yaml`](/docs/self-hosting/runtime-yaml#notifications) removes `notifications` from `/api/version` `features`, hides these routes and stops capture/delivery — every notification request returns `404` with `code: "NOTIFICATIONS_DISABLED"`.
+
+With sign-in on, the `manageNotifications` capability is held by Factory `owner` and `manager` (members or scoped keys); `approver` and `viewer` are read-only and may list subscriptions and delivery logs. A role without the capability gets `403` with `code: "FORBIDDEN_ROLE"`; access to another Factory gets `403` with `code: "FORBIDDEN_SCOPE"`. Legacy `/api/v1/workspaces/*` aliases stay mounted with `Deprecation: true`.
+
+| Method | Path | Capability | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/factories/:id/notifications` | `read` | Lists subscriptions as `{ subscriptions, notifications }` (the same array), each with `id`, `kind`, `name`, `url`, `format`, `events`, `enabled`, `hasSecret`, `secretLast4`, `deliverySummary` (`total`, `pending`, `delivered`, `failed`, `dead`) and `lastDelivery`. Never returns the signing secret or its ciphertext; Teams URLs are redacted (`https://host/path?[REDACTED]`) |
+| `POST` | `/api/v1/factories/:id/notifications` | `manageNotifications` | Creates a subscription (`201 { subscription, secret? }`). Body: `{ kind?: "t3code" \| "teams" \| "generic" (default "t3code"), format?, name, url, events?, enabled?, secret? }`. `format` defaults from `kind` (`teams` for Teams, otherwise `kind`). `events` defaults to the T3 preset (`run_updated`, `gate_opened`, `question_opened`, `task_updated`) for `t3code` and every event for `teams`/`generic`; `["*"]` subscribes to all. For non-Teams destinations, omit `secret` and the server generates and returns a `whsec_...` secret **once** |
+| `PATCH` | `/api/v1/factories/:id/notifications/:sid` | `manageNotifications` | Updates `{ name?, url?, events?, enabled? }`, or rotates the signing secret with `{ rotateSecret: true }` (or a custom `{ secret }`). Returns `200 { subscription, secret? }`; the new secret is returned once |
+| `DELETE` | `/api/v1/factories/:id/notifications/:sid` | `manageNotifications` | Deletes the subscription and cascades its deliveries (`200 { ok: true, deleted: true, id }`) |
+| `POST` | `/api/v1/factories/:id/notifications/:sid/test` | `manageNotifications` | Enqueues a synthetic `notification.test` event (bypassing event filters) and delivers it immediately through the same outbox/retry machinery. Returns `200 { delivery, id, status }` |
+| `GET` | `/api/v1/factories/:id/notifications/:sid/deliveries` | `read` | Lists recent deliveries for the subscription (`?limit=20`, max `100`) as `{ subscriptionId, deliveries }`; each has `id`, `eventId`, `eventType`, `payloadJson`, `status`, `attempt`, `httpStatus`, `error`, `responseMs`, `nextAttemptAt`, `createdAt`, `deliveredAt` |
+| `POST` | `/api/v1/notifications/deliveries/:did/replay` | `manageNotifications` on the delivery's Factory | Resets a `failed` or `dead` delivery to `pending` with `attempt: 0` so a worker retries it. Returns `200 { delivery, id, status }`; `404` when missing; `409` with `code: "DELIVERY_NOT_REPLAYABLE"` for any other status |
+
+### Notification Error Codes
+
+| `code` | Status | Meaning |
+| --- | --- | --- |
+| `UNSAFE_WEBHOOK_URL` | `400` | URL fails policy: invalid or over 2048 characters, `http://` without opt-in, credentials in userinfo, a non-HTTP(S) scheme, resolves to a loopback/private/link-local/ULA address, or could not be resolved |
+| `INVALID_NOTIFICATION_KIND` | `400` | `kind` is not `t3code`, `teams`, or `generic` |
+| `INVALID_NOTIFICATION_FORMAT` | `400` | `format` is not `t3code`, `teams`, or `generic` |
+| `INVALID_NOTIFICATION_NAME` | `400` | `name` is missing or empty |
+| `INVALID_NOTIFICATION_URL` | `400` | `url` is missing or empty |
+| `INVALID_NOTIFICATION_EVENTS` | `400` | `events` is not an array, is empty, or names an unknown event |
+| `INVALID_NOTIFICATION_SECRET` | `400` | Secret is shorter than 8 or longer than 4096 characters, or contains control characters |
+| `INVALID_BODY` | `400` | Request body is not a JSON object |
+| `NOTIFICATIONS_DISABLED` | `404` | Outbound notifications are disabled on the server (`notifications.enabled: false`) |
+| `DELIVERY_NOT_REPLAYABLE` | `409` | Replay was requested for a delivery that is not `failed` or `dead` |
+
+### Envelope, Headers & Signature
+
+`t3code` and `generic` destinations receive the canonical JSON envelope; `teams` receives a Microsoft Teams Adaptive Card message (`application/vnd.microsoft.card.adaptive`) with a `FactSet` and an `Open in DeepFactory` action when a `url` is present.
+
+```json
+{
+  "id": "evt_...",
+  "type": "run_updated",
+  "occurredAt": "2026-12-31T21:55:26.000Z",
+  "factoryId": "ws-...",
+  "sequence": 421,
+  "data": { "runId": "run-...", "kind": "agent", "status": "succeeded", "title": "Fix build" }
+}
+```
+
+`sequence` is a monotonic per-Factory event number. `data` is a compact, redacted summary — never prompts, full outputs, raw token text, or stack traces.
+
+| Header | Value |
+| --- | --- |
+| `Content-Type` | `application/json` |
+| `User-Agent` | `DeepFactory-Webhook/1` |
+| `X-DeepFactory-Event` | Event type, e.g. `run_updated` or `notification.test` |
+| `X-DeepFactory-Delivery` | Delivery id (`ndlv_...`), unchanged across retries |
+| `X-DeepFactory-Timestamp` | Unix timestamp in seconds when the request was sent |
+| `X-DeepFactory-Signature` | `sha256=<hex>` — HMAC-SHA256 of the exact raw request body with the subscription signing secret. Omitted for Teams destinations |
+
+Verify the signature over the raw bytes before parsing JSON, comparing in constant time:
+
+```ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+export function verifyDeepFactoryWebhook(
+  rawBody: string,
+  signatureHeader: string | null,
+  secret: string,
+): boolean {
+  if (!signatureHeader) return false;
+  const expected = `sha256=${createHmac("sha256", secret).update(rawBody, "utf8").digest("hex")}`;
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(signatureHeader.trim(), "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+```
+
+Deliveries are **at-least-once**: capture enqueues one delivery per matching `(subscription, eventId)` (deduped by a unique constraint), and a worker claims due rows atomically, posts with a 10-second timeout and `redirect: "error"`, and marks HTTP `2xx` as `delivered`. Non-2xx responses, timeouts, and transport errors record `failed` and retry after `10s, 30s, 2m, 10m, 1h` (max 6 attempts) before becoming `dead`; non-retryable failures (subscription disabled/deleted, destination now fails the URL policy) go straight to `dead`. Duplicate deliveries keep the same `X-DeepFactory-Delivery` id and body — idempotency keys should use that id or the envelope `id`. `POST .../test` and replay reuse the same outbox, retry, and delivery-log machinery; signed secrets are stored encrypted at rest and only ever shown once.
 
 ## Benchmarks, Analytics, Server Factory, Repo Secrets & Webhook Inspector
 

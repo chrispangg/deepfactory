@@ -18,6 +18,12 @@ description: Inspect the server's factory and health, manage provider keys and p
 
 The first-run setup wizard is at `/onboarding`. It opens instead of the dashboard for an `admin` when sign-in is on and no provider key is stored or set in the environment.
 
+## Notifications (`/settings/notifications`)
+
+**Settings → Notifications** manages signed outbound webhook subscriptions for the active Factory. It is factory-scoped and role-aware: Factory `owner` and `manager` can add, edit, test, rotate a signing secret, delete subscriptions, and replay failed/dead deliveries, while `approver` and `viewer` see a read-only view of subscriptions and the delivery log. When the active Factory has no subscriptions, the page shows an empty state with a button to add the first destination.
+
+Each subscription card shows its kind (**T3 Code**, **Teams**, or **Generic**), destination URL (Teams URLs redacted to host/path with `?[REDACTED]`), enabled toggle, selected events, secret last-4 (`hasSecret`), delivery summary, and its recent delivery log (status, HTTP status, attempt/response time, sanitized error). Creating or rotating a subscription shows the `whsec_...` signing secret once with a copy action; it cannot be retrieved again. **Add subscription** picks a kind (T3 Code prefills `run_updated`, `gate_opened`, `question_opened`, `task_updated`), URL, name, and event filters; **Edit** changes name/events/URL/enabled state; **Test** sends a `notification.test` event immediately; and replay retries a `failed` or `dead` delivery. The server gates the API behind `manageNotifications`, so read-only roles can't mutate even if they call the endpoints directly. See [Outbound Webhook Notifications](/docs/foundry-config/automations-and-webhooks#outbound-webhook-notifications) for setup walkthroughs and [Security & Networking](/docs/self-hosting/security-and-networking#signed-outbound-webhooks) for the SSRF and encryption policy.
+
 Old addresses continue to work:
 
 - `/blueprints`, `/settings/admin/blueprint`, and `/?tab=blueprint` redirect to `/settings/admin/factory?view=blueprint` (keeping query params such as `?stage=...`), or to `/chat?id=<taskId>` when `?task=` or `?taskId=` is present.

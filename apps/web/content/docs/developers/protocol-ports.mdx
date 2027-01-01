@@ -13,8 +13,8 @@ Every infrastructure boundary in DeepFactory is defined as a TypeScript interfac
 | 2 | `HarnessAdapter` | `ClaudeCodeHarnessAdapter`, `CodexHarnessAdapter`, `OpenCodeHarnessAdapter`, `GeminiCliHarnessAdapter`, `PiHarnessAdapter`, `MockHarnessAdapter`, `CustomCliHarnessAdapter` | Deterministically stage system prompts, skills, MCP config, and hooks; build fresh/resume CLI commands; parse stdout into `NormalizedEvent` |
 | 3 | `ArtifactStore` | `LocalFsArtifactStore`, `AzureBlobArtifactStore` | Binary object storage (`put`, `get`, `exists`, `delete`) for `WorkspaceSnapshotBundle` v2 snapshots and gate checkpoints |
 | 4 | `SecretProvider` | `EnvSecretProvider`, `AzureKeyVaultSecretProvider` | Scoped secret resolution (`resolve(names, { factoryName, workerName?, purpose })`) |
-| 5 | `StateStore` | `SqliteStateStore`, `PgStateStore` | Durable storage for factory snapshots (compiled IR and pinned `FactorySourceFile[]`), Blueprint Runs (`BlueprintRunRecord`), Blueprint Run worker sessions (`BlueprintRunSessionRecord`), Cloud Agent Runs (including `sessionId`, `blueprintRunId`, `factoryId`, `definitionSource`, `definitionName`), run messages, Factories (`FactoryRecord` with `organizationId`/`teamId`/`ownerUserId`/`kind`), factory messages, coordinator wake events, board Tasks (`TaskRecord` with `DF-N` keys), Factory Library documents/revisions (`LibraryDocumentRecord`), gates (including ad-hoc `kind: "question"` gates), normalized events, scores, inter-agent mailbox, benchmark runs/trials, and webhook delivery idempotency. Optional `auth` (`AuthStore`: Better Auth users/sessions/accounts/invitations/personal API keys) and `tenancy` (`TenancyStore`: organizations, teams, organization/team/Factory memberships and scoped invitations) ports are implemented by both bundled SQL stores |
-| 6 | `GateNotifier` & `TriggerIngress` | `TeamsGateNotifier`, GitHub/Slack/Teams/Custom ingress | Outbound human gate alerts (`notifyGateOpened`, `notifyGateResolved?`) and inbound webhook verification/normalization |
+| 5 | `StateStore` | `SqliteStateStore`, `PgStateStore` | Durable storage for factory snapshots (compiled IR and pinned `FactorySourceFile[]`), Blueprint Runs (`BlueprintRunRecord`), Blueprint Run worker sessions (`BlueprintRunSessionRecord`), Cloud Agent Runs (including `sessionId`, `blueprintRunId`, `factoryId`, `definitionSource`, `definitionName`), run messages, Factories (`FactoryRecord` with `organizationId`/`teamId`/`ownerUserId`/`kind`), factory messages, coordinator wake events, board Tasks (`TaskRecord` with `DF-N` keys), Factory Library documents/revisions (`LibraryDocumentRecord`), gates (including ad-hoc `kind: "question"` gates), normalized events, scores, inter-agent mailbox, benchmark runs/trials, webhook delivery idempotency, and outbound notification subscriptions/deliveries. Optional `auth` (`AuthStore`: Better Auth users/sessions/accounts/invitations/personal API keys) and `tenancy` (`TenancyStore`: organizations, teams, organization/team/Factory memberships and scoped invitations) ports are implemented by both bundled SQL stores |
+| 6 | `GateNotifier`, `TriggerIngress` & `EventWebhookDispatcher` | `TeamsGateNotifier`, GitHub/Slack/Teams/Custom ingress, `WebhookEventDispatcher` | Outbound human gate alerts (`notifyGateOpened`, `notifyGateResolved?`), inbound webhook verification/normalization, and outbound signed notification capture/delivery |
 | 7 | `CodeForgeAdapter` | `GitHubCodeForgeAdapter`, `GitLabCodeForgeAdapter`, `AzureDevOpsCodeForgeAdapter` | Clone URLs, a renamed repo's current name, ephemeral Git HTTP auth headers, idempotent PR/MR creation/updates, optional PR comments |
 
 Domain vocabulary: a **Factory** is the grouping object (`FactoryRecord`; IDs stay `ws-*`); a **Task** is a board work item (`TaskRecord`, keys `DF-N`, IDs `ptask-*`); a **Blueprint Run** is one execution of a Blueprint (`BlueprintRunRecord`, IDs `task-*`). `TaskBudget` field names and benchmark-task types are unchanged for compatibility, and sandbox `workspaceDir`/`workspaceSnapshotKey`/`WorkspaceSnapshotBundle` keep the "workspace" name for a run's git working tree. Legacy `/api/tasks` and SSE `schema=1` responses map `blueprintRunId` back to `taskId` and `factoryId` back to `workspaceId`.
@@ -88,6 +88,46 @@ Key invariants:
 - `buildSessionExport` and `buildSessionImport` are for CLIs that don't keep each conversation in its own files. See [Resumable Sessions](/docs/developers/plugins/harness-adapter#resumable-sessions).
 - `isResumeFailure` recognizes the CLI's message for a session it can't resume, so the turn can start a new one and say so.
 - `findModelRoutes` says which providers the CLI will call, so that the server can call them instead and keep their keys. See [Model Requests Through the Server](/docs/developers/plugins/harness-adapter#model-requests-through-the-server).
+
+## `EventWebhookDispatcher` Contract
+
+`EventWebhookDispatcher` (`packages/protocol/src/ports.ts`) is the outbound notification boundary used by the Control Plane:
+
+```ts title="packages/protocol/src/ports.ts"
+export interface EventWebhookDispatcher {
+  readonly id: string;
+  enqueue(events: CanonicalOutboundEvent[]): Promise<void>;
+  deliverDue(now?: Date, limit?: number): Promise<number>;
+}
+```
+
+- **Implementation** — `WebhookEventDispatcher` in `packages/core/src/webhook-dispatcher.ts` (`id = "outbound-webhook-dispatcher"`) is the first-party implementation. `createControlPlaneHandler` (`packages/core/src/server.ts`) constructs it from `deps.notifications`, `StateStore`, and `NotificationSecretStore`, subscribes to the event bus for `enqueue`, and runs a delivery loop (`deliverDue`, default batch `20`, interval 5 s) when `notifications.enabled` is not `false`. Tests/embedders can inject a dispatcher via `eventWebhookDispatcher`, `notificationFetch`, or `notificationResolveHost`.
+- **`enqueue(events)`** — Captures canonical outbound events (`CanonicalOutboundEvent`: `id`, `type`, `occurredAt`, `factoryId`, `sequence`, `data`). For each subscribable event it lists enabled subscriptions for that Factory, filters by event list/`["*"]`, renders the destination-specific body (`t3code`/`generic` envelope or Teams Adaptive Card), and writes one outbox row per match. `notification.test` events bypass matching and are enqueued explicitly by the test-send path.
+- **`deliverDue(now?, limit?)`** — Atomically claims due delivery rows, re-validates the destination URL (SSRF policy), signs the exact body with HMAC-SHA256, POSTs with a timeout and no redirects, then marks each row delivered or schedules retries (`10s, 30s, 2m, 10m, 1h`, max 6 attempts, then dead). Returns the number of rows claimed.
+
+### Notification Records & `StateStore` Methods
+
+The same `StateStore` port carries the outbound notification schema (SQLite schema and PostgreSQL migration `0028_outbound_webhooks_pg.sql`): `notification_subscriptions` (with cascade delete) and `notification_deliveries` (unique on `(subscription_id, event_id)`).
+
+```ts title="packages/protocol/src/ports.ts"
+interface StateStore {
+  createNotificationSubscription(input: NotificationSubscriptionInput): Promise<NotificationSubscriptionRecord>;
+  listNotificationSubscriptions(factoryId: string): Promise<NotificationSubscriptionRecord[]>;
+  getNotificationSubscription(id: string): Promise<NotificationSubscriptionRecord | null>;
+  updateNotificationSubscription(id: string, patch: NotificationSubscriptionPatch): Promise<NotificationSubscriptionRecord | null>;
+  deleteNotificationSubscription(id: string): Promise<boolean>;
+  enqueueNotificationDelivery(input: NotificationDeliveryInput): Promise<NotificationDeliveryRecord>;
+  claimDueNotificationDeliveries(now: string, limit?: number): Promise<NotificationDeliveryRecord[]>;
+  completeNotificationDelivery(id: string, completion: NotificationDeliveryCompletion): Promise<NotificationDeliveryRecord | null>;
+  failNotificationDelivery(id: string, failure: NotificationDeliveryFailure): Promise<NotificationDeliveryRecord | null>;
+  listNotificationDeliveries(subscriptionId: string, limit?: number): Promise<NotificationDeliveryRecord[]>;
+  getNotificationDelivery(id: string): Promise<NotificationDeliveryRecord | null>;
+  replayNotificationDelivery(id: string, now: string): Promise<NotificationDeliveryRecord | null>;
+  nextNotificationSequence?(factoryId: string): Promise<number>;
+}
+```
+
+Key record types: `NotificationSubscriptionRecord` (`kind`/`format` `t3code|teams|generic`, `events`, `enabled`, optional encrypted `secretCiphertext`, display-only `secretLast4`), `NotificationDeliveryRecord` (`status` `pending|delivering|delivered|failed|dead`, `attempt`, `httpStatus`, `error`, `responseMs`, `nextAttemptAt`, redacted `payloadJson`, `createdAt`, `deliveredAt`), and `CanonicalOutboundEvent` (shared with the SSE `schema=2` event vocabulary). `replayNotificationDelivery` only resets rows in `failed` or `dead` back to `pending` (`attempt: 0`), and `nextNotificationSequence` atomically increments the per-Factory outbound sequence.
 
 ## `NormalizedEvent` Union
 

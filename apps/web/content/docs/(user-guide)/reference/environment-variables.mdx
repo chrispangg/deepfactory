@@ -54,6 +54,7 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 | `DEEPFACTORY_ARTIFACTS_DIR` | `<factory>/.factory/artifacts` | Local filesystem `ArtifactStore` root (`/data/artifacts` in Docker) |
 | `DEEPFACTORY_SECRETS_FILE` | `<factory>/.env.secrets` | Dotenv secrets file read by `EnvSecretProvider` (`/data/.env.secrets` in Docker) |
 | `DEEPFACTORY_CREDENTIALS_KEY` | Generated in `provider-credentials.key` | Optional encryption keyring for keys stored in **Settings → Providers**: a comma-separated `<kid>:<base64 of 32 bytes>` list, first entry active, the rest for decryption only. When set, the key file next to the [credential store](/docs/self-hosting/runtime-yaml#providers) is neither read nor written. A bad value stops the server at startup. Changing it needs a restart. See [Rotating the Credential Key](/docs/foundry-config/providers#rotating-the-credential-key) |
+| `DEEPFACTORY_NOTIFICATION_SECRETS_KEY` | Generated in `notification-subscriptions.key` | Optional 32-byte encryption key for [outbound notification signing secrets](/docs/self-hosting/security-and-networking#signed-outbound-webhooks), encoded as base64 or 64 hex characters. When set, the key file under `notifications.secretsDir` is neither read nor written. Changing it needs a restart and makes existing ciphertexts undecryptable unless re-keyed |
 
 ## Worker Pool, Harnesses & LLM Evaluators
 

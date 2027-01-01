@@ -158,6 +158,16 @@ export interface RuntimeProvidersConfig {
   credentialsFile?: string;
 }
 
+/** Global controls for outbound webhook notifications (Settings → Notifications). */
+export interface RuntimeNotificationsConfig {
+  /** Feature flag; false hides the API/feature and stops delivery (default true). */
+  enabled?: boolean;
+  /** Allow http:// and private/loopback destinations for local bridges (default false). */
+  allowPrivateTargets?: boolean;
+  /** Where the AEAD key file lives (default `.factory/notification-secrets`). */
+  secretsDir?: string;
+}
+
 export interface RuntimeProfileConfig {
   state: RuntimeStateConfig;
   artifacts: RuntimeArtifactConfig;
@@ -181,6 +191,7 @@ export interface RuntimeProfileConfig {
   modelPrices?: ModelPrices;
   repoFactories?: RuntimeRepoFactoriesConfig;
   providers?: RuntimeProvidersConfig;
+  notifications?: RuntimeNotificationsConfig;
   server?: {
     host?: string;
     port?: number;
@@ -485,6 +496,9 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
 
   if (profile.repoFactories) profile.repoFactories = parseRepoFactories(profile.repoFactories);
   if (profile.providers !== undefined) profile.providers = parseProviders(profile.providers);
+  if (profile.notifications !== undefined) {
+    profile.notifications = parseNotificationsConfig(profile.notifications);
+  }
   return profile;
 }
 
@@ -558,6 +572,32 @@ function parseProviders(raw: unknown): RuntimeProvidersConfig {
       throw new Error("runtime.yaml 'providers.credentialsFile' must be a file path.");
     }
     parsed.credentialsFile = value.trim();
+  }
+  return parsed;
+}
+
+function parseNotificationsConfig(raw: unknown): RuntimeNotificationsConfig {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("runtime.yaml 'notifications' must be a mapping.");
+  }
+  const parsed: RuntimeNotificationsConfig = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (key !== "enabled" && key !== "allowPrivateTargets" && key !== "secretsDir") {
+      throw new Error(`runtime.yaml has an unknown setting: 'notifications.${key}'.`);
+    }
+    if (value === undefined || value === null || value === "") continue;
+    if (key === "enabled" || key === "allowPrivateTargets") {
+      const bool = coerceBoolean(value);
+      if (bool === undefined) {
+        throw new Error(`runtime.yaml 'notifications.${key}' must be true or false.`);
+      }
+      parsed[key] = bool;
+    } else {
+      if (typeof value !== "string" || !value.trim()) {
+        throw new Error("runtime.yaml 'notifications.secretsDir' must be a file path.");
+      }
+      parsed.secretsDir = value.trim();
+    }
   }
   return parsed;
 }

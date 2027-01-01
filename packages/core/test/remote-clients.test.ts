@@ -162,6 +162,7 @@ describe("the server's version", () => {
           "idempotency-keys",
           "manager",
           "foreman",
+          "notifications",
         ],
       },
     });

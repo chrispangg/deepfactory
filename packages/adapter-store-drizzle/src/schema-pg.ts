@@ -738,6 +738,55 @@ export const pgScopedInvitations = pgTable(
   ],
 );
 
+export const pgNotificationSubscriptions = pgTable(
+  "notification_subscriptions",
+  {
+    id: text("id").primaryKey(),
+    factoryId: text("factory_id")
+      .notNull()
+      .references(() => pgFactories.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    name: text("name").notNull(),
+    url: text("url").notNull(),
+    secretCiphertext: text("secret_ciphertext"),
+    secretLast4: text("secret_last4"),
+    eventsJson: text("events_json").notNull(),
+    format: text("format").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_notification_subscriptions_factory").on(t.factoryId, t.createdAt)],
+);
+
+export const pgNotificationDeliveries = pgTable(
+  "notification_deliveries",
+  {
+    id: text("id").primaryKey(),
+    subscriptionId: text("subscription_id")
+      .notNull()
+      .references(() => pgNotificationSubscriptions.id, { onDelete: "cascade" }),
+    factoryId: text("factory_id").notNull(),
+    eventId: text("event_id").notNull(),
+    eventType: text("event_type").notNull(),
+    payloadJson: text("payload_json").notNull(),
+    status: text("status").notNull().default("pending"),
+    attempt: integer("attempt").notNull().default(0),
+    httpStatus: integer("http_status"),
+    error: text("error"),
+    responseMs: integer("response_ms"),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("idx_notification_deliveries_sub_event").on(t.subscriptionId, t.eventId),
+    index("idx_notification_deliveries_sub_created").on(t.subscriptionId, t.createdAt),
+    index("idx_notification_deliveries_status_next").on(t.status, t.nextAttemptAt),
+  ],
+);
+
 export const betterAuthSchemaPg = {
   user: pgAuthUsers,
   session: pgAuthSessions,

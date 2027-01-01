@@ -1,6 +1,6 @@
 ---
 title: Automations & Webhooks
-description: Trigger Blueprint tasks and Cloud Agent Runs from GitHub, Slack, Teams, custom signed webhooks, and 5-field UTC cron schedules.
+description: Trigger Blueprint tasks and Cloud Agent Runs from GitHub, Slack, Teams, custom signed webhooks, and 5-field UTC cron schedules, and send outbound signed webhook notifications.
 ---
 
 Automations connect external events and recurring schedules to Blueprint stages or standalone workers.
@@ -105,3 +105,53 @@ deepfactory trigger issue-intake examples/sample-factory \
 ```
 
 Inspect configured webhook endpoints and recent recorded deliveries on the **Analytics** page under **Settings → Admin** (`/settings/admin/analytics`) or via `GET /api/v1/webhooks/deliveries?limit=50`.
+
+## Outbound Webhook Notifications
+
+Notifications push **signed outbound webhooks** from DeepFactory to external tools when work changes. They are the reverse of the inbound webhooks above: configure a destination per Factory in **Settings → Notifications** (`/settings/notifications`) or via `/api/v1/factories/:id/notifications` (see the [REST API reference](/docs/reference/rest-api#outbound-webhook-notifications)). Only Factory `owner` and `manager` accounts can create, edit, test, rotate, or delete subscriptions and replay deliveries; `approver` and `viewer` can read the subscription list and delivery log.
+
+### Events & Presets
+
+Subscriptions choose one or more event types, or `["*"]` for every event. All event data is a compact, redacted summary (never prompts, raw outputs, or token text). `run_updated` is **transition-only**: it fires when a Run's status changes (or a non-`queued` Run is first seen), not on progress or cost ticks.
+
+| Event | Fires when | T3 Code default |
+| --- | --- | --- |
+| `run_updated` | An Agent or Blueprint Run changes status | yes |
+| `task_updated` | A board Task is created, updated, or deleted | yes |
+| `gate_opened` | A human approval gate opens | yes |
+| `gate_answered` | A gate is answered | — |
+| `question_opened` | An agent asks a question | yes |
+| `question_answered` | A question is answered | — |
+| `blueprint_run_created` | A Blueprint Run is created | — |
+| `blueprint_run_updated` | A Blueprint Run changes | — |
+| `library_document_updated` | A Factory Library document changes | — |
+| `factory_updated` | A Factory's settings change | — |
+| `scores_updated` | Scorer results are recorded | — |
+
+Three destination kinds exist: **T3 Code** (`t3code`), **Teams** (`teams`), and **Generic** (`generic`). The default event preset for T3 Code is `run_updated`, `gate_opened`, `question_opened`, and `task_updated`; Teams and Generic default to every event. Test sends use the internal `notification.test` event and bypass event matching.
+
+### T3 Code Setup
+
+1. In T3 Code, create a **webhook scheduled task** bound to your coordinator thread and copy the webhook URL it provides.
+2. In DeepFactory **Settings → Notifications**, add a **T3 Code** subscription for your Factory and paste that URL. DeepFactory generates a `whsec_...` signing secret and shows it **once** at creation (rotating it later shows the new secret once).
+3. In the T3 Code webhook task, configure signature verification with header **`X-DeepFactory-Signature`**, prefix **`sha256=`**, and the DeepFactory signing secret; T3 Code verifies HMAC-SHA256 hex over the raw body.
+4. Add a body filter on `type` (for example `run_updated` or `gate_opened`) if you only want certain events, and dedupe on `{{body.id}}` so retries or replays never trigger the same event twice.
+5. Click **Test** in Settings → Notifications to send a `notification.test` delivery immediately and confirm the task receives it.
+
+T3 Code and Generic destinations receive the JSON envelope `{ id, type, occurredAt, factoryId, sequence, data }` with `X-DeepFactory-Event`, `X-DeepFactory-Delivery`, `X-DeepFactory-Timestamp`, and `X-DeepFactory-Signature` headers. See [Signature verification](/docs/reference/rest-api#envelope-headers-signature) for a Node/Bun HMAC-SHA256 snippet.
+
+### Teams Adaptive Card Setup
+
+Add a **Teams** subscription with the channel's incoming webhook URL. Teams receives an Adaptive Card `message` (`application/vnd.microsoft.card.adaptive`, version `1.4`) with a headline, a `FactSet` of event/factory/run/task/status/PR/cost details, and an **Open in DeepFactory** button when a URL is available. Teams webhook URLs are bearer secrets: they are stored for delivery but always redacted in API responses and the UI (showing only host/path with `?[REDACTED]`), and Teams deliveries omit the signature header and have no signing secret.
+
+### Generic Signed JSON Setup
+
+Use **Generic** for your own endpoint. Configure a custom `secret` or accept the generated one, verify `X-DeepFactory-Signature` (`sha256=<hex>` HMAC-SHA256 over the raw body) with constant-time comparison, and dedupe on `X-DeepFactory-Delivery` or the envelope `id`. Return any `2xx` to acknowledge.
+
+### Retries, At-Least-Once Delivery & Replay
+
+- **Outbox & retries** — Each matching event enqueues one delivery per subscription (unique per `(subscription, eventId)`). A worker claims due rows atomically and POSTs with a 10-second timeout, never following redirects. Failures retry after **`10s, 30s, 2m, 10m, 1h`** — at most **6 attempts**, after which the delivery is marked **dead**. Non-retryable failures (disabled/deleted subscription or a destination that now fails the URL policy) go straight to dead.
+- **At-least-once** — A receiver can see the same delivery more than once (for example after a timeout where the endpoint actually processed it). Retried requests reuse the same `X-DeepFactory-Delivery` id and payload; treat that id as your idempotency key.
+- **Delivery log & replay** — Every subscription shows its recent deliveries (status, HTTP status, attempt, response time, and a sanitized error). **Replay** resets a `failed` or `dead` delivery to `pending` with `attempt: 0` so it is retried; other states are not replayable. Deleted subscriptions cascade-delete their deliveries.
+- **SSRF & private targets** — Destinations must use `https://` by default, be at most 2048 characters, and contain no credentials in the URL. Loopback, RFC1918, link-local, and IPv6 ULA addresses are blocked both at creation and again at delivery. Set [`notifications.allowPrivateTargets: true`](/docs/self-hosting/runtime-yaml#notifications) to opt in to `http://` and private targets for local bridges.
+- **Secret storage** — Signing secrets are sealed with AES-256-GCM before storage and only their last 4 characters are kept in the clear. See [Signed Outbound Webhooks](/docs/self-hosting/security-and-networking#signed-outbound-webhooks) for encryption keys and redaction guarantees.

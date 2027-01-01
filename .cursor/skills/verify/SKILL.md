@@ -87,6 +87,7 @@ What each feature's tests cover, and what `verify` doesn't check, is in one file
 | [harnesses.md](harnesses.md) | Claude Code, Codex, OpenCode, Gemini CLI, Pi, custom and mock agents |
 | [home.md](home.md) | `/`, the prompt box and request rows |
 | [model-keys.md](model-keys.md) | How agents reach their models, token counts, prices |
+| [notifications.md](notifications.md) | Signed outbound webhook notifications, Settings → Notifications, retries/replay, notification secret store |
 | [org-factories.md](org-factories.md) | Organization default Factory definitions, team override toggle, effective resolution and Task/Run pinning |
 | [remote-clients.md](remote-clients.md) | What the server offers the CLI from another machine: its version, names on answers, the starting commit, `?repo=` |
 | [repo-factories.md](repo-factories.md) | Reading a repo's `factory/` folder, its limits and secrets, choosing it for a run, `validate --repo` |

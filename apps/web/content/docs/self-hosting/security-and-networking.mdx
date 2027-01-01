@@ -129,6 +129,7 @@ auth:
 | Start/list/show/follow/events/diff/followup/cancel/retry Runs | where member/owner+ | where member | no | yes | yes | read only | read only |
 | Library list/read/write/delete/revisions/rollback | where member/owner+ | where member | no | yes | yes | read only | read only |
 | Message hosted manager (`POST /factories/:id/messages`) | where member/owner+ | where member | no | yes | yes | no | no |
+| Notifications (Settings → Notifications, signed outbound webhooks) | where member/owner/manager | where member/owner/manager | read only where member | yes | yes | read only | read only |
 | Answer gates (`POST /api/gates/:id/respond`) | only where member with owner/approver role | only where member with owner/approver role | no | yes | **no** | yes | no |
 | Organization/Team metadata & membership | yes (instance admin) | where org/team admin | no | org/team admin | no | no | no |
 | Organization default Factory definition & team override settings | yes (instance admin) | org members read; org owner/admin edits org default | no | org owner/admin edits org default; team admin edits team override while toggle on | no | no | no |
@@ -177,6 +178,40 @@ Keys added in **Settings → Providers** (`/settings/admin/providers`) are encry
 - **Rotation** — [Rotating the Credential Key](/docs/foundry-config/providers#rotating-the-credential-key).
 - **What is not encrypted** — per-repo secrets at `/settings/admin/secrets`: they stay `0600` plaintext files scoped to a repo's own factory, and nothing here changes their storage, API or UI. GitLab and Azure DevOps tokens, `GH_TOKEN` and webhook secrets stay environment-only.
 - **Exposure** — a stored key is sent only to its own provider's host during a test or a model call. It never appears in an API response, an error message or a log line; the API returns at most `••••` and the last 4 characters, and redaction treats a stored key like the same variable set in the environment.
+
+## Signed Outbound Webhooks
+
+Outbound webhook notifications (Settings → Notifications) send signed event summaries from the Control Plane to external destinations. The API, delivery, retry, and replay rules are documented in [Outbound Webhook Notifications](/docs/reference/rest-api#outbound-webhook-notifications); this section covers the security boundary. Factory `owner`/`manager` (or scoped `owner`/`manager` keys) and unscoped members with that Factory role can manage subscriptions; `approver`/`viewer` are read-only.
+
+### Secret Encryption
+
+- **Envelope** — Each subscription's signing secret is sealed with **AES-256-GCM** (12-byte random IV, 16-byte tag, `v1.<iv>.<tag>.<ciphertext>`) before it is written to the state database (`notification_subscriptions.secret_ciphertext`). The subscription id is additional authenticated data, so ciphertext can't be moved to another subscription. Only the last 4 characters (`secretLast4`) are stored in the clear, and the full secret is returned **once** on creation or rotation.
+- **Key file** — A 32-byte key is generated in `notification-subscriptions.key` under [`notifications.secretsDir`](/docs/self-hosting/runtime-yaml#notifications) (default `.factory/notification-secrets`). The directory is created `0700`, the key file `0600`, and writes are a temporary file plus atomic rename. Keep the directory on persistent storage and out of any repo; replication needs the same key (file volume or env key) everywhere.
+- **Environment override** — Set [`DEEPFACTORY_NOTIFICATION_SECRETS_KEY`](/docs/reference/environment-variables#state-artifacts-secrets) to a 32-byte key encoded as base64 or 64 hex characters. When set, the key file is neither read nor written. A malformed value fails notification secret operations (creating or rotating a subscription returns `INVALID_NOTIFICATION_SECRET`), and losing the key makes existing ciphertexts undecryptable so deliveries can no longer be signed.
+
+### SSRF Policy & Destination Validation
+
+Destinations are validated when a subscription is created or edited **and again at delivery time** after a fresh DNS lookup, so a hostname that later resolves to a private address (or a URL edited in the database) is refused.
+
+| Rule | Default behavior |
+| --- | --- |
+| Scheme | `https://` only |
+| `http://` | Refused unless [`notifications.allowPrivateTargets: true`](/docs/self-hosting/runtime-yaml#notifications) (intended for local bridges) |
+| Hosts | Loopback (`127.0.0.0/8`, `::1`, `localhost`, `*.localhost`), RFC1918 (`10/8`, `172.16/12`, `192.168/16`), link-local (`169.254/16`, `fe80::/10`), carrier-grade NAT (`100.64/10`), IPv6 ULA (`fc00::/7`), site-local, multicast/reserved, and IPv4-mapped private addresses are blocked. Set `notifications.allowPrivateTargets: true` to opt in |
+| URL shape | At most 2048 characters; no `user:pass@` userinfo; absolute `http`/`https` only |
+| Redirects | Never followed (`redirect: "error"`) |
+| Request timeout | 10 seconds per attempt |
+
+`allowPrivateTargets: true` also unlocks private/loopback destinations and `http://`. Use it only for trusted local bridges (for example on a private Docker network), because the Control Plane will then POST to those addresses. DNS is resolved by the Control Plane, so run the destination through your own egress allowlist if outbound traffic is filtered.
+
+### Redaction Guarantees
+
+- **Compact summaries only** — Outbound `data` is built from canonical events through `SecretRedactor`: titles, names, paths, prompts/questions (truncated excerpts), and error summaries are bounded and redacted. Full prompts, full outputs/transcripts, raw token text, stack traces, and workspace file contents are never included.
+- **`run_updated` only on transitions** — Unchanged status ticks are filtered before enqueue, so progress and cost updates don't spam destinations.
+- **Errors & logs** — Delivery errors are sanitized before storage: embedded signing secrets become `[REDACTED]`, URL query strings become `?[REDACTED]`, any remaining `http(s)` URLs are redacted to host/path, and text is truncated to 500 characters. Subscription audit log lines include only `factoryId`, subscription id/kind, actor, and the redacted destination.
+- **Teams URLs** — Teams incoming-webhook URLs are bearer secrets. Their query string and userinfo are never returned by the API or rendered in the UI; responses show `protocol//host/path?[REDACTED]` and deliveries omit the signature header.
+- **Secret exposure** — List and detail responses expose only `hasSecret` and `secretLast4`; the plaintext secret and `secret_ciphertext` are never returned. The secret is shown only in the response to the create or rotate request.
+- **Egress** — Delivery requests originate from the Control Plane process, not from agent sandboxes, so sandbox `networkPolicy` does not apply. The worker only POSTs to destinations that passed URL validation (subject to DNS resolution at delivery time), and never follows redirects.
 
 ## Limits on a Repo's Own Factory
 

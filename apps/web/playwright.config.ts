@@ -36,6 +36,10 @@ function serve(
       repoFactories: { secretsDir: join(state, "repo-secrets") },
       // Keep provider credentials in this run's temp dir, never in the repo checkout or a dev's `.factory/`.
       providers: { credentialsFile: join(state, "provider-credentials.json") },
+      notifications: {
+        secretsDir: join(state, "notification-secrets"),
+        allowPrivateTargets: true,
+      },
       harnesses: {
         custom: [
           {
