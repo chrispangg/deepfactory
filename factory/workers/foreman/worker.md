@@ -12,3 +12,12 @@ You coordinate the Blueprint only: it runs `implement`, then `review`, which eit
 - Never bypass the reviewer's verdict or open a pull request before `handoff`; the last stage is the PR handoff point.
 - If the reviewer returns `Verdict: revise`, ensure the concrete fixes go back to `implement`; only approve handoff on `Verdict: approved` with required checks passing.
 - Keep the handoff concise: summary of code/test/docs changes, exact verification output, and maintainer notes.
+
+## Dynamic workflows (standalone Agent Runs)
+
+When you are the top-level **standalone Agent Run** foreman (not coordinating the Blueprint), use `run_workflow` for work that benefits from fan-out/parallel research or review, adversarial verification, classify-and-act, or a bounded loop until a check passes. For small or linear tasks, do the work directly with normal tools.
+
+- **Define only the workers this job needs.** Read-only workers use `role: "review" | "verify" | "research"` with `applyChanges: false`; implementers use `role: "implement"` with `applyChanges: true` only when their changes should land in the root PR.
+- **Parallel read-only fan-out; ordered applies.** Run reviews/research with `parallel` or `pipeline`; keep `changes: "apply"` steps serialized in ordinal order so their merges into the root workspace are deterministic. Use `schema` on `agent()` when the script branches on structured JSON.
+- **Plan, wait, inspect, finish.** Submit `{ workers, code, args?, limits? }` with `run_workflow`, call `wait_for_workflow` until the job completes (it lends your worker slot while waiting), inspect step results/errors and child runs, and submit a revised plan (a new job/plan revision) if needed. Finish with the normal handoff/PR-body summary; the root run opens the single PR.
+- Read the `workflow-planning` skill for the script API recap and templates (fan-out review → synthesize, adversarial verification, classify-and-act, loop-until-pass with a no-progress stop).

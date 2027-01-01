@@ -39,6 +39,7 @@ import type {
   TeamRecord,
   NotificationDelivery,
   NotificationSubscription,
+  WorkflowJobRecord,
 } from "@/types/api";
 
 export const SAMPLE_MODE_WRITE_NOTICE =
@@ -725,6 +726,162 @@ export const SAMPLE_CLOUD_RUNS: RunRecord[] = [
     finishedAt: "2026-12-21T22:47:30.000Z",
     updatedAt: "2026-12-21T22:47:30.000Z",
   },
+  {
+    id: "run_01j9wf_child_001",
+    parentRunId: "run_01j9cloud_000",
+    scopePath: [],
+    title: "Review auth guardrails and report structured findings",
+    triggerSource: "workflow:wfj_01j9wf",
+    externalRef: "wfj_01j9wf:0:wfhash0",
+    definitionName: "acme-engineering",
+    workerName: "reviewer",
+    harnessType: "pi",
+    harnessSessionId: "sess_pi_wf001",
+    model: "deepseek/deepseek-flash",
+    reasoningLevel: "medium",
+    runnerName: "linux-standard",
+    repoSpec: {
+      codeForge: "github",
+      owner: "acme-eng",
+      name: "storefront",
+      baseBranch: "sf/node-22-base-image",
+      autoCreatePr: false,
+    },
+    status: "succeeded",
+    inputs: {
+      prompt:
+        "Review packages/core/src/auth-guardrails.ts for auth bypass or redaction gaps. Return structured findings.",
+      dynamicWorker: {
+        jobId: "wfj_01j9wf",
+        workerName: "reviewer",
+        role: "review",
+        systemPrompt: "Review the diff carefully and report only concrete, reproducible findings.",
+        skills: ["deepfactory-conventions"],
+        applyChanges: false,
+      },
+      responseSchema: {
+        type: "object",
+        required: ["verdict", "findings"],
+        properties: {
+          verdict: { type: "string" },
+          findings: { type: "array" },
+        },
+      },
+    },
+    outputs: {
+      summary: "Reviewed auth guardrails and found one medium-severity issue in bearer token parsing.",
+      structuredOutput: {
+        verdict: "approve_with_findings",
+        findings: [
+          {
+            id: "F-1",
+            severity: "medium",
+            summary: "Rate-limit bypass on malformed bearer token",
+            file: "packages/core/src/auth-guardrails.ts",
+          },
+        ],
+      },
+    },
+    usage: {
+      inputTokens: 1240,
+      outputTokens: 180,
+      costUsd: 0.004,
+    },
+    createdAt: "2026-12-21T22:42:02.000Z",
+    startedAt: "2026-12-21T22:42:02.000Z",
+    finishedAt: "2026-12-21T22:43:40.000Z",
+    updatedAt: "2026-12-21T22:43:40.000Z",
+  },
+  {
+    id: "run_01j9wf_child_002",
+    parentRunId: "run_01j9cloud_000",
+    scopePath: [],
+    title: "Independently verify finding F-1",
+    triggerSource: "workflow:wfj_01j9wf",
+    externalRef: "wfj_01j9wf:1:wfhash1",
+    definitionName: "acme-engineering",
+    workerName: "verifier",
+    harnessType: "pi",
+    harnessSessionId: "sess_pi_wf002",
+    model: "deepseek/deepseek-flash",
+    runnerName: "linux-standard",
+    repoSpec: {
+      codeForge: "github",
+      owner: "acme-eng",
+      name: "storefront",
+      baseBranch: "sf/node-22-base-image",
+      autoCreatePr: false,
+    },
+    status: "succeeded",
+    inputs: {
+      prompt:
+        "Independently verify finding F-1 from the auth guardrail review. Reproduce it with a failing test if possible.",
+      dynamicWorker: {
+        jobId: "wfj_01j9wf",
+        workerName: "verifier",
+        role: "verify",
+        systemPrompt: "Confirm or refute each finding with evidence from the code and tests.",
+        skills: ["sandbox-tooling"],
+        applyChanges: false,
+      },
+    },
+    outputs: { summary: "Confirmed F-1: a malformed bearer token skips the rate-limit check." },
+    usage: {
+      inputTokens: 1560,
+      outputTokens: 240,
+      costUsd: 0.005,
+    },
+    createdAt: "2026-12-21T22:42:02.000Z",
+    startedAt: "2026-12-21T22:42:02.000Z",
+    finishedAt: "2026-12-21T22:44:05.000Z",
+    updatedAt: "2026-12-21T22:44:05.000Z",
+  },
+  {
+    id: "run_01j9wf_child_003",
+    parentRunId: "run_01j9cloud_000",
+    scopePath: [],
+    title: "Apply the confirmed auth guardrail fix",
+    triggerSource: "workflow:wfj_01j9wf",
+    externalRef: "wfj_01j9wf:2:wfhash2",
+    definitionName: "acme-engineering",
+    workerName: "implementer",
+    harnessType: "pi",
+    harnessSessionId: "sess_pi_wf003",
+    model: "deepseek/deepseek-flash",
+    reasoningLevel: "high",
+    runnerName: "linux-standard",
+    repoSpec: {
+      codeForge: "github",
+      owner: "acme-eng",
+      name: "storefront",
+      baseBranch: "sf/node-22-base-image",
+      autoCreatePr: false,
+    },
+    status: "succeeded",
+    inputs: {
+      prompt: "Apply the minimal fix for confirmed finding F-1 in packages/core/src/auth-guardrails.ts and add a regression test.",
+      dynamicWorker: {
+        jobId: "wfj_01j9wf",
+        workerName: "implementer",
+        role: "implement",
+        systemPrompt: "Apply only the scoped fix and tests to the root workspace.",
+        skills: ["deepfactory-conventions"],
+        applyChanges: true,
+      },
+    },
+    outputs: {
+      summary: "Updated bearer-token parsing and added a regression test for F-1.",
+    },
+    usage: {
+      inputTokens: 1800,
+      outputTokens: 300,
+      costUsd: 0.003,
+    },
+    createdAt: "2026-12-21T22:44:12.000Z",
+    startedAt: "2026-12-21T22:44:12.000Z",
+    finishedAt: "2026-12-21T22:45:02.000Z",
+    updatedAt: "2026-12-21T22:45:02.000Z",
+  },
 ];
 
 const RUN_MESSAGES_BY_ID: Record<string, RunMessageRecord[]> = {
@@ -845,6 +1002,51 @@ const RUN_MESSAGES_BY_ID: Record<string, RunMessageRecord[]> = {
       finishedAt: "2026-12-22T16:38:40.000Z",
     },
   ],
+  run_01j9wf_child_001: [
+    {
+      id: "msg_01j9wf1_1",
+      runId: "run_01j9wf_child_001",
+      seq: 1,
+      role: "user",
+      author: "run_01j9cloud_000",
+      content:
+        "Review packages/core/src/auth-guardrails.ts for auth bypass or redaction gaps. Return structured findings.",
+      status: "completed",
+      createdAt: "2026-12-21T22:42:02.000Z",
+      startedAt: "2026-12-21T22:42:02.000Z",
+      finishedAt: "2026-12-21T22:43:40.000Z",
+    },
+  ],
+  run_01j9wf_child_002: [
+    {
+      id: "msg_01j9wf2_1",
+      runId: "run_01j9wf_child_002",
+      seq: 1,
+      role: "user",
+      author: "run_01j9cloud_000",
+      content:
+        "Independently verify finding F-1 from the auth guardrail review. Reproduce it with a failing test if possible.",
+      status: "completed",
+      createdAt: "2026-12-21T22:42:02.000Z",
+      startedAt: "2026-12-21T22:42:02.000Z",
+      finishedAt: "2026-12-21T22:44:05.000Z",
+    },
+  ],
+  run_01j9wf_child_003: [
+    {
+      id: "msg_01j9wf3_1",
+      runId: "run_01j9wf_child_003",
+      seq: 1,
+      role: "user",
+      author: "run_01j9cloud_000",
+      content:
+        "Apply the minimal fix for confirmed finding F-1 in packages/core/src/auth-guardrails.ts and add a regression test.",
+      status: "completed",
+      createdAt: "2026-12-21T22:44:12.000Z",
+      startedAt: "2026-12-21T22:44:12.000Z",
+      finishedAt: "2026-12-21T22:45:02.000Z",
+    },
+  ],
 };
 
 const MAILBOX_BY_RUN_ID: Record<string, RunMailboxMessage[]> = {
@@ -935,6 +1137,106 @@ const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
     [
       "2026-12-21T22:41:05.000Z",
       ...sampleTool("c0_3", "Bash", { command: "docker build ." }, "Built in 5m 48s."),
+    ],
+    [
+      "2026-12-21T22:42:00.000Z",
+      {
+        kind: "workflow_job_started",
+        jobId: "wfj_01j9wf",
+        planRevision: 1,
+        workers: ["reviewer", "verifier", "implementer"],
+      },
+      { kind: "workflow_phase", jobId: "wfj_01j9wf", title: "Fan-out review", atOrdinal: 0 },
+      {
+        kind: "workflow_log",
+        jobId: "wfj_01j9wf",
+        message: "Dispatching 2 read-only reviewers in parallel.",
+      },
+      {
+        kind: "workflow_step_started",
+        jobId: "wfj_01j9wf",
+        stepId: "wfs_01j9wf_0",
+        ordinal: 0,
+        worker: "reviewer",
+        title: "Review auth guardrails",
+        childRunId: "run_01j9wf_child_001",
+      },
+      {
+        kind: "workflow_step_started",
+        jobId: "wfj_01j9wf",
+        stepId: "wfs_01j9wf_1",
+        ordinal: 1,
+        worker: "verifier",
+        title: "Verify finding F-1",
+        childRunId: "run_01j9wf_child_002",
+      },
+    ],
+    [
+      "2026-12-21T22:43:40.000Z",
+      {
+        kind: "workflow_step_completed",
+        jobId: "wfj_01j9wf",
+        stepId: "wfs_01j9wf_0",
+        ordinal: 0,
+        worker: "reviewer",
+        status: "succeeded",
+        childRunId: "run_01j9wf_child_001",
+        usage: { inputTokens: 1240, outputTokens: 180, costUsd: 0.004 },
+      },
+    ],
+    [
+      "2026-12-21T22:44:05.000Z",
+      {
+        kind: "workflow_step_completed",
+        jobId: "wfj_01j9wf",
+        stepId: "wfs_01j9wf_1",
+        ordinal: 1,
+        worker: "verifier",
+        status: "succeeded",
+        childRunId: "run_01j9wf_child_002",
+        usage: { inputTokens: 1560, outputTokens: 240, costUsd: 0.005 },
+      },
+    ],
+    [
+      "2026-12-21T22:44:10.000Z",
+      { kind: "workflow_phase", jobId: "wfj_01j9wf", title: "Apply confirmed fix", atOrdinal: 2 },
+      {
+        kind: "workflow_log",
+        jobId: "wfj_01j9wf",
+        message: "Applying the confirmed guardrail fix to the root workspace.",
+      },
+      {
+        kind: "workflow_step_started",
+        jobId: "wfj_01j9wf",
+        stepId: "wfs_01j9wf_2",
+        ordinal: 2,
+        worker: "implementer",
+        title: "Apply guardrail fix",
+        childRunId: "run_01j9wf_child_003",
+      },
+    ],
+    [
+      "2026-12-21T22:45:02.000Z",
+      {
+        kind: "workflow_step_completed",
+        jobId: "wfj_01j9wf",
+        stepId: "wfs_01j9wf_2",
+        ordinal: 2,
+        worker: "implementer",
+        status: "failed",
+        childRunId: "run_01j9wf_child_003",
+        error: "Apply conflict: packages/core/src/auth-guardrails.ts (1 conflict).",
+        usage: { inputTokens: 1800, outputTokens: 300, costUsd: 0.003 },
+      },
+    ],
+    [
+      "2026-12-21T22:45:04.000Z",
+      {
+        kind: "workflow_log",
+        jobId: "wfj_01j9wf",
+        message: "Caught apply conflict; reporting it in the job result.",
+      },
+      { kind: "workflow_job_completed", jobId: "wfj_01j9wf", status: "completed" },
     ],
     [
       "2026-12-21T22:47:25.000Z",
@@ -1328,6 +1630,27 @@ const RUN_EVENTS_BY_ID: Record<string, EventRecord[]> = {
     [
       "2026-12-22T21:52:00.000Z",
       { kind: "run_status", status: "queued", reason: "Waiting for linux-arm64 runner slot" },
+    ],
+  ]),
+  run_01j9wf_child_001: sampleEvents({ runId: "run_01j9wf_child_001" }, [
+    ["2026-12-21T22:42:03.000Z", say("Reviewed auth guardrails and found one medium-severity issue.")],
+    [
+      "2026-12-21T22:43:40.000Z",
+      { kind: "run_completed", status: "succeeded", summary: "Reviewed auth guardrails and found one medium-severity issue." },
+    ],
+  ]),
+  run_01j9wf_child_002: sampleEvents({ runId: "run_01j9wf_child_002" }, [
+    ["2026-12-21T22:42:30.000Z", say("Confirmed F-1 with a failing test.")],
+    [
+      "2026-12-21T22:44:05.000Z",
+      { kind: "run_completed", status: "succeeded", summary: "Confirmed F-1 with a failing test." },
+    ],
+  ]),
+  run_01j9wf_child_003: sampleEvents({ runId: "run_01j9wf_child_003" }, [
+    ["2026-12-21T22:44:40.000Z", say("Updated bearer-token parsing and added a regression test for F-1.")],
+    [
+      "2026-12-21T22:45:02.000Z",
+      { kind: "run_completed", status: "succeeded", summary: "Updated bearer-token parsing and added a regression test for F-1." },
     ],
   ]),
   run_01j9cloud_004: sampleEvents({ runId: "run_01j9cloud_004" }, [
@@ -2669,6 +2992,7 @@ export function getSampleRunDetail(runId: string): RunDetailResponse | null {
     children,
     subagents,
     mailbox,
+    workflowJobs: WORKFLOW_JOBS_BY_RUN_ID[runId] ?? [],
   };
 }
 
@@ -3346,6 +3670,136 @@ export function getSampleWorkspaceDetail(factoryId: string): FactoryDetailRespon
     gates: [],
   };
 }
+
+const WORKFLOW_JOBS_BY_RUN_ID: Record<string, WorkflowJobRecord[]> = {
+  run_01j9cloud_000: [
+    {
+      id: "wfj_01j9wf",
+      planRevision: 1,
+      status: "completed",
+      script:
+        "phase(\"Fan-out review\");\nconst reviews = await parallel([agent({ worker: \"reviewer\", title: \"Review auth guardrails\", prompt: \"Review packages/core/src/auth-guardrails.ts\" }), agent({ worker: \"verifier\", title: \"Verify finding F-1\", prompt: \"Independently verify finding F-1\" })]);\nreturn { reviews };",
+      args: { target: "packages/core/src/auth-guardrails.ts" },
+      limits: { maxAgents: 3, maxParallel: 2 },
+      workers: [
+        {
+          name: "reviewer",
+          description: "Reviews the diff and reports structured findings.",
+          systemPrompt:
+            "Review the diff carefully and report only concrete, reproducible findings. Return JSON matching the provided schema.",
+          role: "review",
+          harness: "pi",
+          model: "deepseek/deepseek-flash",
+          reasoningLevel: "medium",
+          skills: ["deepfactory-conventions"],
+          applyChanges: false,
+        },
+        {
+          name: "verifier",
+          description: "Independently verifies each candidate finding.",
+          systemPrompt:
+            "Confirm or refute each finding with evidence from the code and tests. Return a short verdict.",
+          role: "verify",
+          harness: "pi",
+          model: "deepseek/deepseek-flash",
+          skills: ["sandbox-tooling"],
+          applyChanges: false,
+        },
+        {
+          name: "implementer",
+          description: "Applies the confirmed fix to the root workspace.",
+          systemPrompt:
+            "Apply only the scoped fix and tests to the root workspace, leaving unrelated files untouched.",
+          role: "implement",
+          harness: "pi",
+          model: "deepseek/deepseek-flash",
+          reasoningLevel: "high",
+          skills: ["deepfactory-conventions"],
+          applyChanges: true,
+        },
+      ],
+      steps: [
+        {
+          id: "wfs_01j9wf_0",
+          ordinal: 0,
+          callHash: "wfhash0",
+          workerName: "reviewer",
+          title: "Review auth guardrails",
+          prompt:
+            "Review packages/core/src/auth-guardrails.ts for auth bypass or redaction gaps. Return structured findings.",
+          schema: {
+            type: "object",
+            required: ["verdict", "findings"],
+            properties: { verdict: { type: "string" }, findings: { type: "array" } },
+          },
+          changes: "none",
+          childRunId: "run_01j9wf_child_001",
+          status: "succeeded",
+          result: {
+            verdict: "approve_with_findings",
+            findings: [
+              {
+                id: "F-1",
+                severity: "medium",
+                summary: "Rate-limit bypass on malformed bearer token",
+                file: "packages/core/src/auth-guardrails.ts",
+              },
+            ],
+          },
+          usage: { inputTokens: 1240, outputTokens: 180, costUsd: 0.004 },
+          createdAt: "2026-12-21T22:42:02.000Z",
+          startedAt: "2026-12-21T22:42:02.000Z",
+          finishedAt: "2026-12-21T22:43:40.000Z",
+        },
+        {
+          id: "wfs_01j9wf_1",
+          ordinal: 1,
+          callHash: "wfhash1",
+          workerName: "verifier",
+          title: "Verify finding F-1",
+          prompt:
+            "Independently verify finding F-1 from the auth guardrail review. Reproduce it with a failing test if possible.",
+          changes: "none",
+          childRunId: "run_01j9wf_child_002",
+          status: "succeeded",
+          result: "Confirmed F-1: a malformed bearer token skips the rate-limit check.",
+          usage: { inputTokens: 1560, outputTokens: 240, costUsd: 0.005 },
+          createdAt: "2026-12-21T22:42:02.000Z",
+          startedAt: "2026-12-21T22:42:02.000Z",
+          finishedAt: "2026-12-21T22:44:05.000Z",
+        },
+        {
+          id: "wfs_01j9wf_2",
+          ordinal: 2,
+          callHash: "wfhash2",
+          workerName: "implementer",
+          title: "Apply guardrail fix",
+          prompt:
+            "Apply the minimal fix for confirmed finding F-1 in packages/core/src/auth-guardrails.ts and add a regression test.",
+          changes: "apply",
+          childRunId: "run_01j9wf_child_003",
+          status: "failed",
+          error: "Apply conflict: packages/core/src/auth-guardrails.ts (1 conflict).",
+          usage: { inputTokens: 1800, outputTokens: 300, costUsd: 0.003 },
+          createdAt: "2026-12-21T22:44:12.000Z",
+          startedAt: "2026-12-21T22:44:12.000Z",
+          finishedAt: "2026-12-21T22:45:02.000Z",
+        },
+      ],
+      result: {
+        verdict: "approve_with_findings",
+        confirmed: ["F-1"],
+        applied: false,
+        note: "Implementer apply conflicted; left for foreman review.",
+      },
+      createdAt: "2026-12-21T22:42:00.000Z",
+      startedAt: "2026-12-21T22:42:00.000Z",
+      finishedAt: "2026-12-21T22:45:04.000Z",
+      updatedAt: "2026-12-21T22:45:04.000Z",
+      usage: { inputTokens: 4600, outputTokens: 720, costUsd: 0.012 },
+    },
+  ],
+};
 
 const SAMPLE_PROJECT_TASKS: Record<string, TaskRecord[]> = {
   "ws-sample-storefront": [

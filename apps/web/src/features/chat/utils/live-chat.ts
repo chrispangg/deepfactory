@@ -14,6 +14,13 @@ const RELOAD_KINDS = new Set([
   "stage_transition",
   "gate_opened",
   "gate_answered",
+  // Dynamic workflow jobs live on run detail (`workflowJobs`); reloading reconciles them.
+  "workflow_job_started",
+  "workflow_phase",
+  "workflow_log",
+  "workflow_step_started",
+  "workflow_step_completed",
+  "workflow_job_completed",
 ]);
 
 export const STREAM_TYPES = [

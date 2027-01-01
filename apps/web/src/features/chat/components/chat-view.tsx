@@ -56,6 +56,7 @@ import {
 import { StageStrip } from "./stage-strip";
 import { SessionStrip } from "./session-strip";
 import { LiveLine, stageHeadingId, TurnList, UserBubble } from "./turn-list";
+import { WorkflowJobsPanel } from "./workflow-jobs";
 
 const STATE_LABELS: Record<RequestState, string> = {
   approval: "Waiting for your approval",
@@ -777,6 +778,13 @@ export function ChatView({
                     Open it
                   </Link>
                 </p>
+              )}
+              {source.kind === "run" && (source.detail.workflowJobs?.length ?? 0) > 0 && (
+                <WorkflowJobsPanel
+                  jobs={source.detail.workflowJobs ?? []}
+                  events={source.events}
+                  isSampleMode={isSampleMode}
+                />
               )}
               <TurnList
                 turns={chat.turns}

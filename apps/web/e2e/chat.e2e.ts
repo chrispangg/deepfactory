@@ -203,6 +203,65 @@ test.describe("sample data", () => {
     await expect(page.getByText("Inline subagents (shared sandbox)")).toHaveCount(0);
   });
 
+  test("a root run shows its dynamic workflow workers, phases, steps and child links", async ({
+    page,
+  }) => {
+    await page.goto("/chat?id=run_01j9cloud_000");
+    const workflow = page.getByRole("region", { name: "Dynamic workflow" });
+    await expect(workflow).toBeVisible();
+    await expect(workflow.getByText("Plan revision 1")).toBeVisible();
+    await expect(workflow.getByText("Completed", { exact: true })).toBeVisible();
+    await expect(workflow.getByText("4,600 in, 720 out")).toBeVisible();
+    await expect(workflow.getByText("$0.01", { exact: true })).toBeVisible();
+
+    const workers = workflow.getByRole("region", { name: "Workers" });
+    await expect(workers.getByRole("listitem")).toHaveCount(3);
+    for (const label of ["Reviewer", "Verifier", "Implementer"]) {
+      await expect(workers.getByText(label, { exact: true })).toBeVisible();
+    }
+    await expect(workers.getByText("Applies changes to root PR")).toBeVisible();
+    await expect(workers.getByText("Read-only").first()).toBeVisible();
+    await workers.getByText("System prompt").first().click();
+    await expect(
+      workers.getByText(
+        "Review the diff carefully and report only concrete, reproducible findings. Return JSON matching the provided schema.",
+      ),
+    ).toBeVisible();
+
+    const phases = workflow.getByRole("region", { name: "Phases and logs" });
+    await expect(phases.getByText("Fan-out review")).toBeVisible();
+    await expect(phases.getByText("Dispatching 2 read-only reviewers in parallel.")).toBeVisible();
+    await expect(phases.getByText("Apply confirmed fix")).toBeVisible();
+
+    const steps = workflow.getByRole("list", { name: "Workflow steps" }).getByRole("listitem");
+    await expect(steps).toHaveCount(3);
+    await expect(steps.nth(0)).toHaveAttribute("data-ordinal", "0");
+    await expect(steps.nth(1)).toHaveAttribute("data-ordinal", "1");
+    await expect(steps.nth(2)).toHaveAttribute("data-ordinal", "2");
+    await expect(steps.nth(0)).toContainText("Review auth guardrails");
+    await expect(steps.nth(0)).toContainText("Structured result (JSON)");
+    await expect(steps.nth(0)).toContainText('"verdict": "approve_with_findings"');
+    await expect(steps.nth(1)).toContainText("Confirmed F-1: a malformed bearer token skips the rate-limit check.");
+    await expect(steps.nth(2)).toContainText("Apply conflict: packages/core/src/auth-guardrails.ts");
+    await expect(steps.nth(2)).toContainText("Applies changes to the root workspace");
+
+    const childLink = steps.nth(0).getByRole("link", { name: "run_01j9wf_child_001" });
+    await expect(childLink).toHaveAttribute("href", "/chat?id=run_01j9wf_child_001");
+    await childLink.click();
+    await page.waitForURL("**/chat?id=run_01j9wf_child_001");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText(
+      "Review auth guardrails and report structured findings",
+    );
+    await page.goBack();
+    await expect(workflow).toBeVisible();
+    await expectNoSidewaysScroll(page);
+  });
+
+  test("ordinary runs don't show a workflow panel", async ({ page }) => {
+    await page.goto("/chat?id=run_01j9cloud_004");
+    await expect(page.getByRole("region", { name: "Dynamic workflow" })).toHaveCount(0);
+  });
+
   test("nothing pretends to work, and typed text stays", async ({ page }) => {
     await page.goto("/chat?id=task_01j9spec_checkout");
     await messageBox(page).fill("Keep the old table");
@@ -410,6 +469,77 @@ test.describe("live", () => {
     await messageBox(page).press("Control+Enter");
     await expect(messages(page).getByText(/Finished: [\s\S]*Say goodbye/)).toBeVisible();
     await expect(messages(page).getByText("Say goodbye", { exact: true })).toHaveCount(1);
+  });
+
+  test("a workflow panel reconciles updated job status from run detail on refresh", async ({
+    page,
+    request,
+  }) => {
+    const id = await startRun(request, "Say hello");
+    const childId = await startRun(request, "Child run for workflow link");
+    let status: "running" | "completed" = "running";
+    await page.route(`**/api/v1/runs/${id}`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const body = (await response.json()) as Record<string, unknown>;
+      const base = Date.parse("2026-12-22T10:00:00.000Z");
+      const workflowJobs = [
+        {
+          id: "wfj_e2e_refresh",
+          planRevision: 1,
+          status,
+          workers: [
+            {
+              name: "reviewer",
+              systemPrompt: "Review the diff carefully.",
+              role: "review",
+              harness: "scripted",
+              model: "scripted-1",
+              skills: [],
+              applyChanges: false,
+            },
+          ],
+          steps: [
+            {
+              id: "wfs_e2e_refresh_0",
+              ordinal: 0,
+              callHash: "hash-0",
+              workerName: "reviewer",
+              title: "Review auth.ts",
+              prompt: "Review auth.ts",
+              changes: "none",
+              childRunId: childId,
+              status: status === "completed" ? "succeeded" : "running",
+              ...(status === "completed" ? { result: { verdict: "approve" } } : {}),
+              createdAt: new Date(base).toISOString(),
+              startedAt: new Date(base).toISOString(),
+              ...(status === "completed" ? { finishedAt: new Date(base + 5000).toISOString() } : {}),
+            },
+          ],
+          createdAt: new Date(base).toISOString(),
+          startedAt: new Date(base).toISOString(),
+          ...(status === "completed" ? { finishedAt: new Date(base + 6000).toISOString() } : {}),
+          updatedAt: new Date(base + (status === "completed" ? 6000 : 1000)).toISOString(),
+        },
+      ];
+      await route.fulfill({ response, json: { ...body, workflowJobs } });
+    });
+
+    await page.goto(`/chat?id=${id}`);
+    const workflow = page.getByRole("region", { name: "Dynamic workflow" });
+    await expect(workflow).toBeVisible();
+    await expect(workflow.getByRole("region", { name: "Workers" })).toContainText("reviewer");
+    await expect(workflow.getByText("Running", { exact: true }).first()).toBeVisible();
+    const childLink = workflow.getByRole("link", { name: childId });
+    await expect(childLink).toHaveAttribute("href", `/chat?id=${childId}`);
+    await expect(workflow.getByRole("list", { name: "Workflow steps" }).getByRole("listitem")).toHaveCount(1);
+
+    status = "completed";
+    await page.reload();
+    await expect(workflow.getByText("Completed", { exact: true })).toBeVisible();
+    await expect(workflow.getByText("Succeeded", { exact: true }).first()).toBeVisible();
+    await expect(workflow.getByText("Structured result (JSON)")).toBeVisible();
+    await expectNoSidewaysScroll(page);
   });
 
   test("a dropped stream catches up when it reconnects", async ({ page, request }) => {

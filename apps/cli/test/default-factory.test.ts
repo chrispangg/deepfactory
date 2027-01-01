@@ -101,6 +101,17 @@ describe("self-hosting root factory/", () => {
     expect(result.factory.workers.foreman?.role).toBe("foreman");
     expect(result.factory.workers.implementer?.role).toBe("implement");
     expect(result.factory.workers.reviewer?.role).toBe("verify");
+    expect(result.factory.skills.map((skill) => skill.name)).toEqual([
+      "deepfactory-conventions",
+      "sandbox-tooling",
+      "workflow-planning",
+    ]);
+    expect(result.factory.workers.foreman?.skills.map((skill) => skill.name)).toContain(
+      "workflow-planning",
+    );
+    expect(result.factory.workers.foreman?.prompt).toContain("Dynamic workflows (standalone Agent Runs)");
+    expect(result.factory.workers.foreman?.prompt).toContain("run_workflow");
+    expect(result.factory.workers.foreman?.prompt).toContain("wait_for_workflow");
 
     for (const worker of Object.values(result.factory.workers)) {
       expect(worker.execution).toMatchObject({
