@@ -10,7 +10,6 @@ import { BlueprintGraph } from "@/features/blueprints/components/blueprint-graph
 import { RequestSidebar } from "@/features/requests/components/request-sidebar";
 import { RequestsHome } from "@/features/requests/components/requests-home";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
-import { AppFactorySwitcher } from "./factory-switcher";
 import { authCapabilities } from "@/lib/auth-roles";
 import { browserStorage } from "@/lib/browser-storage";
 import { buildRequests } from "@/lib/requests";
@@ -40,6 +39,7 @@ export function HomePageClient() {
     organizations,
     teams,
     activeFactoryId,
+    setActiveFactory,
     coordinatorEnabled,
     loadSnapshot,
     handleCreateCloudRun,
@@ -128,13 +128,13 @@ export function HomePageClient() {
           requests={requests}
           currentId={null}
           workspaces={workspaces}
+          currentWorkspaceId={activeFactoryId}
           showWorkspaces={showWorkspaces}
           canCreateWorkspace={capabilities.canCreateFactory && showWorkspaces}
           onNewWorkspace={() => setNewWorkspaceOpen(true)}
           isSampleMode={isSampleMode}
           user={authState?.authenticated ? authState.user : null}
           onCollapse={() => toggleSidebar(false)}
-          topSlot={showWorkspaces ? <AppFactorySwitcher variant="sidebar" /> : undefined}
         />
       )}
       {mobileSidebarOpen && (
@@ -150,13 +150,13 @@ export function HomePageClient() {
             requests={requests}
             currentId={null}
             workspaces={workspaces}
+            currentWorkspaceId={activeFactoryId}
             showWorkspaces={showWorkspaces}
             canCreateWorkspace={capabilities.canCreateFactory && showWorkspaces}
             onNewWorkspace={() => setNewWorkspaceOpen(true)}
             isSampleMode={isSampleMode}
             user={authState?.authenticated ? authState.user : null}
             onCollapse={() => setMobileSidebarOpen(false)}
-            topSlot={showWorkspaces ? <AppFactorySwitcher variant="sidebar" /> : undefined}
           />
         </div>
       )}
@@ -200,9 +200,17 @@ export function HomePageClient() {
         open={newWorkspaceOpen}
         onOpenChange={setNewWorkspaceOpen}
         factory={factoryData.factory}
+        organizations={organizations}
+        teams={teams}
+        defaultOrganizationId={
+          activeFactoryId
+            ? workspaces.find((item) => item.factory.id === activeFactoryId)?.factory.organizationId
+            : undefined
+        }
         onCreate={async (payload) => {
           const created = await handleCreateWorkspace(payload);
           if (!created) return false;
+          setActiveFactory(created.id);
           router.push(managerRoute(created.id));
           return true;
         }}

@@ -26,7 +26,6 @@ import { useChatActions } from "@/features/chat/hooks/use-chat-actions";
 import { FactoryManagerView, type WorkerInspectorTab } from "@/features/factory-manager/components/factory-manager-view";
 import { useFactoryManagerWorkspace } from "@/features/factory-manager/hooks/use-factory-manager-workspace";
 import { RequestSidebar } from "@/features/requests/components/request-sidebar";
-import { AppFactorySwitcher } from "./factory-switcher";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { authCapabilities } from "@/lib/auth-roles";
 import { browserStorage } from "@/lib/browser-storage";
@@ -538,7 +537,6 @@ function FactoryManagerWorkspaceLoader({
       answering={answering}
       answeringQuestions={answeringQuestions}
       headerStart={headerStart}
-      mobileHeaderStart={<AppFactorySwitcher variant="topbar" />}
       error={actionError}
       isStale={loadError !== null}
       onDismissError={() => setActionError(null)}
@@ -749,7 +747,6 @@ export function FactoryManagerPageClient() {
           currentId={null}
           workspaces={workspaces}
           currentWorkspaceId={id}
-          topSlot={<AppFactorySwitcher variant="sidebar" />}
           showWorkspaces={coordinatorEnabled}
           canCreateWorkspace={capabilities.canCreateFactory && coordinatorEnabled}
           onNewWorkspace={() => setNewFactoryOpen(true)}

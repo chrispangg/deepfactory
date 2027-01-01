@@ -34,46 +34,58 @@ async function signInAs(page: Page, email: string) {
   await expect(page.getByLabel("Email")).toBeHidden({ timeout: 10_000 });
 }
 
-async function openSwitcher(page: Page, isMobile: boolean) {
+async function openSidebar(page: Page, isMobile: boolean) {
   if (isMobile) {
     await page.getByRole("button", { name: "Show runs sidebar" }).click();
   }
-  const switcher = page.getByRole("button", { name: "Factory switcher" });
-  await expect(switcher).toBeVisible();
-  await switcher.click();
-  return page.getByRole("menu", { name: "Switch Factory" });
+  const sidebar = page.getByRole("navigation", { name: "Runs" });
+  await expect(sidebar).toBeVisible();
+  return sidebar;
 }
 
-test("Factory switcher groups Personal and Shared Factories, persists selection, and links to access", async ({
+test("Factories sidebar switches Factories without a duplicate dropdown, persists selection, and links to access", async ({
   page,
   isMobile,
 }) => {
   await signInAs(page, "omar@example.com");
-  const menu = await openSwitcher(page, isMobile);
-  await expect(menu.getByText("Personal Factory", { exact: true })).toBeVisible();
-  await expect(menu.getByText("Shared Factories", { exact: true })).toBeVisible();
-  await menu.getByRole("menuitem", { name: /E2E Shared Factory/ }).click();
+  const sidebar = await openSidebar(page, isMobile);
+  await expect(page.getByTestId("factory-switcher-sidebar")).toHaveCount(0);
+  await expect(page.getByTestId("factory-switcher-topbar")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Factory switcher" })).toHaveCount(0);
+  await expect(page.getByRole("menu", { name: "Switch Factory" })).toHaveCount(0);
+  await expect(sidebar.getByText(/^Factories/).first()).toBeVisible();
+  await expect(sidebar.getByRole("link", { name: /E2E Shared Factory/ })).toBeVisible();
+  await sidebar.getByRole("link", { name: /E2E Shared Factory/ }).click();
   await expect(page).toHaveURL(new RegExp(`/manager\\?id=${SHARED_FACTORY_ID}`));
   await expect(page.getByText("Private to you")).toBeVisible();
-  await expect(page.getByText("Shared:", { exact: false }).first()).toBeVisible();
   await expectNoSidewaysScroll(page);
 
   await page.reload();
   await expect(page.getByText("Private to you")).toBeVisible();
-  if (!isMobile) {
-    await expect(
-      page.getByRole("button", { name: "Factory switcher" }).first(),
-    ).toContainText("E2E Shared Factory");
-  }
-  await page.getByRole("button", { name: "Factory switcher" }).first().click();
-  const reopen = page.getByRole("menu", { name: "Switch Factory" });
-  await expect(reopen.getByRole("menuitem", { name: /E2E Shared Factory/ })).toHaveAttribute(
-    "aria-current",
-    "true",
-  );
-  await reopen.getByRole("menuitem", { name: /Factories & access/ }).click();
-  await expect(page).toHaveURL(/\/settings\/factories/);
-  await expect(page.getByRole("heading", { name: "Factories & access" })).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem("deepfactory:active-context")))
+    .toContain(SHARED_FACTORY_ID);
+
+  // The Factories section remains the switcher and New factory entry point on desktop + phone.
+  await page.goto("/");
+  const homeSidebar = await openSidebar(page, isMobile);
+  const sharedLink = homeSidebar.getByRole("link", { name: /E2E Shared Factory/ });
+  await expect(sharedLink).toBeVisible();
+  await expect(sharedLink).toHaveAttribute("aria-current", "page");
+  await expect(homeSidebar.getByRole("button", { name: "New factory" })).toBeVisible();
+  await homeSidebar.getByRole("button", { name: "New factory" }).click();
+  await expect(page.getByRole("dialog", { name: "New factory" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "New factory" })).toBeHidden();
+
+  // Settings remains reachable from the sidebar bottom; Settings is all-Factory scoped.
+  if (isMobile) await openSidebar(page, true);
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  const settingsNav = page.getByRole("navigation", { name: "Settings" });
+  await expect(settingsNav).toBeVisible();
+  await expect(settingsNav.getByRole("link", { name: "Factories & access" })).toBeVisible();
+  await expect(page.getByTestId("control-plane-top-bar")).toHaveCount(0);
   await expectNoSidewaysScroll(page);
 });
 

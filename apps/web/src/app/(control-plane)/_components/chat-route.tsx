@@ -262,6 +262,10 @@ export function ChatPageClient() {
     taskBlueprints,
     gates,
     workspaces,
+    organizations,
+    teams,
+    activeFactoryId,
+    setActiveFactory,
     coordinatorEnabled,
     handleCreateWorkspace,
   } = useControlPlane();
@@ -304,6 +308,7 @@ export function ChatPageClient() {
           requests={requests}
           currentId={id}
           workspaces={workspaces}
+          currentWorkspaceId={activeFactoryId}
           showWorkspaces={showWorkspaces}
           canCreateWorkspace={capabilities.canCreateFactory && showWorkspaces}
           onNewWorkspace={() => setNewWorkspaceOpen(true)}
@@ -336,9 +341,17 @@ export function ChatPageClient() {
         open={newWorkspaceOpen}
         onOpenChange={setNewWorkspaceOpen}
         factory={factoryData?.factory}
+        organizations={organizations}
+        teams={teams}
+        defaultOrganizationId={
+          activeFactoryId
+            ? workspaces.find((item) => item.factory.id === activeFactoryId)?.factory.organizationId
+            : undefined
+        }
         onCreate={async (payload) => {
           const created = await handleCreateWorkspace(payload);
           if (!created) return false;
+          setActiveFactory(created.id);
           router.push(managerRoute(created.id));
           return true;
         }}
