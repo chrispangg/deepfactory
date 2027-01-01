@@ -11,6 +11,8 @@ import {
 export const SWIPE_THRESHOLD = 64;
 const AXIS_LOCK_PX = 8;
 
+export type SwipeDirection = "left" | "right";
+
 interface SwipeState {
   pointerId: number;
   startX: number;
@@ -22,16 +24,24 @@ interface SwipeState {
 
 /**
  * Horizontal pointer swipe that leaves vertical scrolling and normal clicks alone. Once the
- * gesture clearly moves sideways it captures the pointer, translates the row, and calls
- * `onAction` if released past the threshold. Any click that follows a drag is suppressed.
+ * gesture clearly moves sideways it captures the pointer, translates the row, and calls the
+ * matching direction handler (or `onAction` for either direction) if released past the threshold.
+ * Any click that follows a drag is suppressed.
  */
 export function useSwipeAction({
   disabled = false,
   onAction,
+  onSwipeLeft,
+  onSwipeRight,
   threshold = SWIPE_THRESHOLD,
 }: {
   disabled?: boolean;
-  onAction: () => void;
+  /** Called for either direction, for rows where both directions do the same thing. */
+  onAction?: () => void;
+  /** Swipe toward the left edge (negative offset). */
+  onSwipeLeft?: () => void;
+  /** Swipe toward the right edge (positive offset). */
+  onSwipeRight?: () => void;
   threshold?: number;
 }) {
   const [offset, setOffset] = useState(0);
@@ -39,6 +49,12 @@ export function useSwipeAction({
   const dragRef = useRef<SwipeState | null>(null);
   const suppressClickRef = useRef(false);
   const clearSuppressRef = useRef<number | null>(null);
+
+  const hasAction = useCallback(
+    (direction: SwipeDirection) =>
+      direction === "left" ? Boolean(onSwipeLeft ?? onAction) : Boolean(onSwipeRight ?? onAction),
+    [onAction, onSwipeLeft, onSwipeRight],
+  );
 
   useEffect(
     () => () => {
@@ -72,32 +88,39 @@ export function useSwipeAction({
     [disabled],
   );
 
-  const onPointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const dx = event.clientX - drag.startX;
-    const dy = event.clientY - drag.startY;
-    if (drag.axis === null) {
-      if (Math.abs(dx) < AXIS_LOCK_PX && Math.abs(dy) < AXIS_LOCK_PX) return;
-      if (Math.abs(dy) > Math.abs(dx)) {
-        drag.axis = "y";
-        return;
+  const onPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (drag.axis === null) {
+        if (Math.abs(dx) < AXIS_LOCK_PX && Math.abs(dy) < AXIS_LOCK_PX) return;
+        if (Math.abs(dy) > Math.abs(dx)) {
+          drag.axis = "y";
+          return;
+        }
+        if (!hasAction(dx < 0 ? "left" : "right")) {
+          drag.axis = "y";
+          return;
+        }
+        drag.axis = "x";
+        drag.moved = true;
+        try {
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+        } catch {
+          // Synthetic pointers and older browsers may not support capture; the drag still works.
+        }
+        setDragging(true);
       }
-      drag.axis = "x";
-      drag.moved = true;
-      try {
-        event.currentTarget.setPointerCapture?.(event.pointerId);
-      } catch {
-        // Synthetic pointers and older browsers may not support capture; the drag still works.
-      }
-      setDragging(true);
-    }
-    if (drag.axis !== "x") return;
-    event.preventDefault();
-    drag.offset = dx;
-    drag.moved = drag.moved || Math.abs(dx) > AXIS_LOCK_PX;
-    setOffset(dx);
-  }, []);
+      if (drag.axis !== "x") return;
+      event.preventDefault();
+      drag.offset = dx;
+      drag.moved = drag.moved || Math.abs(dx) > AXIS_LOCK_PX;
+      setOffset(dx);
+    },
+    [hasAction],
+  );
 
   const finish = useCallback(
     (event: ReactPointerEvent<HTMLElement>, cancelled: boolean) => {
@@ -112,6 +135,7 @@ export function useSwipeAction({
       }
       const swiped = drag.axis === "x" && Math.abs(drag.offset) >= threshold;
       const moved = drag.axis === "x" && drag.moved;
+      const direction: SwipeDirection = drag.offset < 0 ? "left" : "right";
       dragRef.current = null;
       setOffset(0);
       setDragging(false);
@@ -122,9 +146,12 @@ export function useSwipeAction({
           clearSuppressRef.current = null;
         }, 350);
       }
-      if (!cancelled && swiped) onAction();
+      if (!cancelled && swiped) {
+        if (direction === "left") (onSwipeLeft ?? onAction)?.();
+        else (onSwipeRight ?? onAction)?.();
+      }
     },
-    [onAction, threshold],
+    [onAction, onSwipeLeft, onSwipeRight, threshold],
   );
 
   const onPointerUp = useCallback(
@@ -154,6 +181,7 @@ export function useSwipeAction({
     offset,
     dragging,
     ready: Math.abs(offset) >= threshold,
+    direction: offset < 0 ? ("left" as const) : offset > 0 ? ("right" as const) : null,
     handlers: {
       onPointerDown,
       onPointerMove,
