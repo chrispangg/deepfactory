@@ -34,6 +34,7 @@ import type {
   ResolvedWorker,
 } from "@deepagentsdk/factory-spec";
 import { CloudAgentRunEngine, type FinishedWork } from "./cloud-agent-runner.ts";
+import type { InlineSubagentsConfig } from "./in-sandbox-subagents.ts";
 import { DEFAULT_COORDINATOR_DEBOUNCE_MS } from "./coordinator-loop.ts";
 import {
   DeterministicBlueprintEvaluator,
@@ -99,6 +100,8 @@ export interface OrchestratorOptions {
   codeForges?: Record<string, CodeForgeAdapter>;
   /** Optional shared CloudAgentRunEngine to execute Blueprint stages on the unified primitive. */
   runEngine?: CloudAgentRunEngine;
+  /** Inline subagent limits used when this orchestrator constructs its own run engine. */
+  inlineSubagents?: InlineSubagentsConfig;
   /** Optional default harness override (e.g. "mock" for local dry-runs). */
   forceHarnessType?: string;
   evaluator?: BlueprintEvaluator;
@@ -454,6 +457,7 @@ export class BlueprintOrchestrator {
         harnesses: options.harnesses,
         codeForges: options.codeForges,
         forceHarnessType: options.forceHarnessType,
+        ...(options.inlineSubagents ? { inlineSubagents: options.inlineSubagents } : {}),
         onRunEvent: (runId, event, meta) => {
           if (meta.blueprintRunId) {
             this.onEvent?.(meta.blueprintRunId, event, {

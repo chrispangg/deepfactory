@@ -19,10 +19,15 @@ import type {
 import { resolveInSandbox } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import {
+  buildInlineSubagentSystemPrompt,
   BlueprintOrchestrator,
   CloudAgentRunEngine,
+  DEFAULT_INLINE_SUBAGENT_MAX_CONCURRENT,
   isolateSubagentHarness,
   MULTI_AGENT_MCP_SERVER_NAME,
+  MULTI_AGENT_MCP_TOOLS,
+  parseRuntimeYaml,
+  resolveInlineSubagentsConfig,
   startControlPlaneServer,
   type InlineSubagentsConfig,
 } from "../src/index.ts";
@@ -334,6 +339,105 @@ function git(cwd: string, ...args: string[]): string {
   return proc.stdout.toString().trim();
 }
 
+
+describe("inline subagent configuration", () => {
+  const BASE = `
+state: { provider: sqlite }
+artifacts: { provider: local-fs }
+secrets: { provider: env }
+sandbox: { provider: local }
+`;
+
+  test("defaults to 10 concurrent inline subagents and keeps the other defaults", () => {
+    expect(DEFAULT_INLINE_SUBAGENT_MAX_CONCURRENT).toBe(10);
+    expect(resolveInlineSubagentsConfig(undefined)).toEqual({
+      enabled: true,
+      maxConcurrentPerRun: 10,
+      maxPerRun: 24,
+      timeoutMs: 600_000,
+      maxSummaryChars: 4_000,
+    });
+  });
+
+  test("parses runtime.yaml inlineSubagents strictly, flooring positive values", () => {
+    const profile = parseRuntimeYaml(
+      `${BASE}
+inlineSubagents:
+  enabled: false
+  maxConcurrentPerRun: 3
+  maxPerRun: 40
+  timeoutMs: 120000
+  maxSummaryChars: 2000
+`,
+      { env: {}, strictEnv: false },
+    );
+    expect(profile.inlineSubagents).toEqual({
+      enabled: false,
+      maxConcurrentPerRun: 3,
+      maxPerRun: 40,
+      timeoutMs: 120000,
+      maxSummaryChars: 2000,
+    });
+    expect(resolveInlineSubagentsConfig(profile.inlineSubagents)).toEqual({
+      enabled: false,
+      maxConcurrentPerRun: 3,
+      maxPerRun: 40,
+      timeoutMs: 120000,
+      maxSummaryChars: 2000,
+    });
+
+    const floored = parseRuntimeYaml(
+      `${BASE}
+inlineSubagents:
+  maxConcurrentPerRun: 0
+  maxPerRun: 2.9
+  timeoutMs:
+`,
+      { env: {}, strictEnv: false },
+    );
+    expect(floored.inlineSubagents).toEqual({ maxConcurrentPerRun: 1, maxPerRun: 2 });
+  });
+
+  test("rejects unknown keys and invalid runtime.yaml values", () => {
+    expect(() =>
+      parseRuntimeYaml(`${BASE}\ninlineSubagents: { maxConcurrent: 3 }\n`, {
+        env: {},
+        strictEnv: false,
+      }),
+    ).toThrow("unknown setting: 'inlineSubagents.maxConcurrent'");
+    expect(() =>
+      parseRuntimeYaml(`${BASE}\ninlineSubagents: { enabled: maybe }\n`, {
+        env: {},
+        strictEnv: false,
+      }),
+    ).toThrow(/enabled/);
+    expect(() =>
+      parseRuntimeYaml(`${BASE}\ninlineSubagents: { maxPerRun: lots }\n`, {
+        env: {},
+        strictEnv: false,
+      }),
+    ).toThrow(/maxPerRun/);
+    expect(() =>
+      parseRuntimeYaml(`${BASE}\ninlineSubagents: []\n`, {
+        env: {},
+        strictEnv: false,
+      }),
+    ).toThrow(/mapping/);
+  });
+
+  test("guidance warns that concurrent subagents share one working tree", () => {
+    const tool = MULTI_AGENT_MCP_TOOLS.find((item) => item.name === "spawn_subagent");
+    expect(tool?.description).toMatch(/disjoint|read-only/i);
+    const prompt = buildInlineSubagentSystemPrompt({
+      parentRunId: "run-parent",
+      subagentId: "sub-1",
+      basePrompt: "You are a test worker.",
+    });
+    expect(prompt).toMatch(/concurrent|parallel/i);
+    expect(prompt).toMatch(/disjoint|read-only/i);
+  });
+});
+
 describe("in-sandbox subagents share the parent workspace", () => {
   test("edits are immediately visible, no new sandbox or apply step, isolated runtime dirs, and surfaced via API/events", async () => {
     const rt = await setup();
@@ -493,7 +597,41 @@ describe("in-sandbox subagents share the parent workspace", () => {
     expect(diff?.untrackedFiles).toContain("late-from-subagent.txt");
   }, 60_000);
 
-  test("enforces per-run concurrency and total subagent caps", async () => {
+  test("allows 10 concurrent inline subagents by default and refuses an 11th", async () => {
+    const rt = await setup();
+    const final = await rt.run(`
+      const ids = [];
+      for (let i = 0; i < 10; i += 1) {
+        const started = await call("spawn_subagent", {
+          wait: false,
+          prompt: "while (!read('.release') && Date.now() < " + (Date.now() + 5000) + ") await sleep(20); return 'done';",
+        });
+        ids.push(started.subagentId);
+      }
+      const eleventh = await call("spawn_subagent", { wait: false, prompt: "return 'never';" });
+      write(".release", "go");
+      const waited = await call("wait_for_subagents", { subagentIds: ids, timeoutSec: 10 });
+      return JSON.stringify({
+        started: ids.length,
+        eleventhError: eleventh.error ?? null,
+        completed: waited.completed,
+        finished: waited.results.filter((r) => r.status === "succeeded").length,
+      });
+    `);
+    expect(final.status).toBe("succeeded");
+    const report = JSON.parse(String(final.outputs?.summary ?? "{}"));
+    expect(report).toEqual({
+      started: 10,
+      eleventhError: expect.stringContaining("limit: 10"),
+      completed: true,
+      finished: 10,
+    });
+    const records = await rt.subagents(final.id);
+    expect(records).toHaveLength(10);
+    expect(records.every((record) => record.status === "succeeded")).toBe(true);
+  }, 60_000);
+
+  test("explicit maxConcurrentPerRun override is still enforced as a hard throw alongside the total cap", async () => {
     const rt = await setup({
       inlineSubagents: { maxConcurrentPerRun: 1, maxPerRun: 2 },
     });

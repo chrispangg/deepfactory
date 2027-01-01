@@ -42,14 +42,17 @@ import {
   providerAuthEnv,
   RepoFactories,
   RepoSecretStore,
+  resolveInlineSubagentsConfig,
   ScorerEngine,
   setActiveProviderCredentialStore,
   UsageLimits,
   withProviderCredentials,
   type BlueprintEvaluator,
   type ControlPlaneRuntimeInfo,
+  type InlineSubagentsConfig,
   type LlmCompletionClient,
   type ProviderCredentialStore,
+  type ResolvedInlineSubagentsConfig,
   type RuntimeProfileConfig,
 } from "@deepagentsdk/factory-core";
 import type {
@@ -105,6 +108,7 @@ export interface BootstrappedRuntime {
   maxBlueprintSteps?: number;
   blueprintForeman?: "agent" | "rules";
   maxForemanTurns?: number;
+  inlineSubagents: ResolvedInlineSubagentsConfig;
   forceHarnessType?: string;
   host: string;
   port: number;
@@ -165,6 +169,41 @@ export function createHarnessesFromConfig(
   }
 
   return harnesses;
+}
+
+const INLINE_SUBAGENT_NUMBER_ENV = [
+  ["DEEPFACTORY_INLINE_SUBAGENT_MAX_CONCURRENT", "maxConcurrentPerRun"],
+  ["DEEPFACTORY_INLINE_SUBAGENT_MAX_PER_RUN", "maxPerRun"],
+  ["DEEPFACTORY_INLINE_SUBAGENT_TIMEOUT_MS", "timeoutMs"],
+  ["DEEPFACTORY_INLINE_SUBAGENT_MAX_SUMMARY_CHARS", "maxSummaryChars"],
+] as const;
+
+function applyInlineSubagentEnvOverrides(
+  current: InlineSubagentsConfig | undefined,
+  env: Record<string, string | undefined>,
+): InlineSubagentsConfig {
+  const next: InlineSubagentsConfig = { ...(current ?? {}) };
+  const enabledRaw = env.DEEPFACTORY_INLINE_SUBAGENTS_ENABLED?.trim();
+  if (enabledRaw) {
+    const normalized = enabledRaw.toLowerCase();
+    if (normalized === "true" || normalized === "1" || normalized === "yes") next.enabled = true;
+    else if (normalized === "false" || normalized === "0" || normalized === "no") next.enabled = false;
+    else {
+      throw new Error(
+        `DEEPFACTORY_INLINE_SUBAGENTS_ENABLED must be true or false, not '${enabledRaw}'.`,
+      );
+    }
+  }
+  for (const [envName, key] of INLINE_SUBAGENT_NUMBER_ENV) {
+    const raw = env[envName]?.trim();
+    if (!raw) continue;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) {
+      throw new Error(`${envName} must be a number above 0, not '${raw}'.`);
+    }
+    next[key] = Math.max(1, Math.floor(value));
+  }
+  return next;
 }
 
 export function resolveEffectiveRuntimeProfile(
@@ -281,6 +320,11 @@ export function resolveEffectiveRuntimeProfile(
       }),
     },
   };
+
+  const inlineSubagents = applyInlineSubagentEnvOverrides(profile.inlineSubagents, env);
+  if (profile.inlineSubagents !== undefined || Object.keys(inlineSubagents).length > 0) {
+    profile.inlineSubagents = inlineSubagents;
+  }
 
   // Apply explicit CLI overrides cleanly on top of runtime.yaml
   const ov = options.overrides;
@@ -711,6 +755,7 @@ export async function bootstrapRuntime(
     );
   }
   const maxForemanTurns = profile.blueprint?.maxForemanTurns;
+  const inlineSubagents = resolveInlineSubagentsConfig(profile.inlineSubagents);
 
   const runtimeInfo: ControlPlaneRuntimeInfo = {
     state: stateStore.id,
@@ -739,6 +784,7 @@ export async function bootstrapRuntime(
     maxBlueprintSteps,
     blueprintForeman,
     maxForemanTurns,
+    inlineSubagents,
     forceHarnessType,
     host,
     port,

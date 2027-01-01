@@ -50,6 +50,15 @@ harnesses:
   # Set DEEPFACTORY_HARNESS=mock for zero-API-key smoke testing.
   defaultOverride: ${DEEPFACTORY_HARNESS:-}
 
+# Inline in-sandbox subagents share the parent's working tree. Parallel ones must edit disjoint
+# files or be read-only. Defaults are shown; the DEEPFACTORY_INLINE_SUBAGENT_* env vars win.
+# inlineSubagents:
+#   enabled: true
+#   maxConcurrentPerRun: 10
+#   maxPerRun: 24
+#   timeoutMs: 600000
+#   maxSummaryChars: 4000
+
 coordinator:
   enabled: true
   executionMode: ${DEEPFACTORY_COORDINATOR_MODE:-direct}

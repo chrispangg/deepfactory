@@ -521,6 +521,7 @@ export {
   type LoadRuntimeOptions,
   type RuntimeArtifactConfig,
   type RuntimeHarnessesConfig,
+  type RuntimeInlineSubagentsConfig,
   type RuntimeLlmConfig,
   type RuntimeNotifierConfig,
   type RuntimeProfileConfig,
