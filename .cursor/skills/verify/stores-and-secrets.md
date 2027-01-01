@@ -16,7 +16,7 @@
 
 ## Dynamic workflows
 
-- `workflow_jobs`, `workflow_workers` and `workflow_steps` in SQLite DDL + drizzle schemas and PostgreSQL migration `0032_dynamic_workflows_pg.sql` (registered in `pg-client.ts`), with `StateStore` methods implemented in `sqlite-store.ts` and `pg-store.ts`: job create/get/list/claim/lease renewal/update/cancel-for-run, idempotent worker insert, per-ordinal step upsert/update and later-ordinal invalidation. Store parity tests: `packages/adapter-store-drizzle/test/workflow-store.test.ts` (PostgreSQL when `DEEPFACTORY_TEST_POSTGRES_URL` is set).
+- `workflow_jobs` (optional `graph_json`), `workflow_workers` and `workflow_steps` (optional `node_id`) in SQLite DDL + drizzle schemas and PostgreSQL migrations `0032_dynamic_workflows_pg.sql` + `0033_workflow_plan_graph_pg.sql` (registered in `pg-client.ts`), with `StateStore` methods implemented in `sqlite-store.ts` and `pg-store.ts`: job create/get/list/claim/lease renewal/update/cancel-for-run (preserving `graph`), idempotent worker insert, per-ordinal step upsert/update with `nodeId` and later-ordinal invalidation. Store parity tests: `packages/adapter-store-drizzle/test/workflow-store.test.ts` (PostgreSQL when `DEEPFACTORY_TEST_POSTGRES_URL` is set).
 
 ## Factory schedules
 

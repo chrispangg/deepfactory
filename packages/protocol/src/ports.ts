@@ -1223,6 +1223,39 @@ export type WorkflowJobStatus = "queued" | "running" | "completed" | "failed" | 
 export type WorkflowStepStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
 export type WorkflowStepChanges = "apply" | "none";
 
+/** Display-only declarative graph metadata for a workflow plan (never changes script behavior). */
+export type WorkflowPlanGraphNodeKind = "agent" | "verify" | "synthesize" | "loop" | "revise";
+export type WorkflowPlanGraphEdgeKind = "next" | "loop" | "revise" | "branch";
+
+export interface WorkflowPlanGraphPhase {
+  id: string;
+  title: string;
+}
+
+export interface WorkflowPlanGraphNode {
+  id: string;
+  /** Canonical worker name from the plan's `workers` list. */
+  worker: string;
+  title: string;
+  phase?: string;
+  kind?: WorkflowPlanGraphNodeKind;
+  notes?: string;
+}
+
+export interface WorkflowPlanGraphEdge {
+  id: string;
+  from: string;
+  to: string;
+  kind?: WorkflowPlanGraphEdgeKind;
+  label?: string;
+}
+
+export interface WorkflowPlanGraph {
+  phases?: WorkflowPlanGraphPhase[];
+  nodes: WorkflowPlanGraphNode[];
+  edges?: WorkflowPlanGraphEdge[];
+}
+
 export interface WorkflowJobLimits {
   /** Most agent() calls (child runs) this job may start. */
   maxAgents?: number;
@@ -1239,6 +1272,8 @@ export interface WorkflowJobRecord {
   script: string;
   args: unknown;
   limits: WorkflowJobLimits;
+  /** Display-only plan graph metadata, when the foreman declared one. */
+  graph?: WorkflowPlanGraph;
   result?: unknown;
   error?: string;
   leaseOwner?: string;
@@ -1258,6 +1293,7 @@ export interface WorkflowJobInput {
   script: string;
   args?: unknown;
   limits?: WorkflowJobLimits;
+  graph?: WorkflowPlanGraph;
   createdAt: string;
   updatedAt?: string;
 }
@@ -1291,6 +1327,8 @@ export interface WorkflowStepRecord {
   callHash: string;
   workerName: string;
   title?: string;
+  /** Plan graph node this call displays under, when provided on `agent()`. */
+  nodeId?: string;
   prompt: string;
   schema?: Record<string, unknown>;
   changes: WorkflowStepChanges;
@@ -1308,6 +1346,7 @@ export interface WorkflowStepPatch {
   callHash?: string;
   workerName?: string;
   title?: string | null;
+  nodeId?: string | null;
   prompt?: string;
   schema?: Record<string, unknown> | null;
   changes?: WorkflowStepChanges;

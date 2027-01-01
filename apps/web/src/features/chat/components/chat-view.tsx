@@ -43,9 +43,15 @@ import type {
 } from "@/types/api";
 import type { ChatActions } from "../hooks/use-chat-actions";
 import { useRunFactory } from "../hooks/use-run-factory";
+import { useWorkflowTranscript } from "../hooks/use-workflow-transcript";
 import { type Chat, repoName } from "../utils/build-chat";
 import type { ChatSource } from "../utils/chat-source";
 import { describeContinue } from "../utils/continue-run";
+import {
+  buildWorkflowSessionTabs,
+  resolveWorkflowTranscriptSelection,
+  type WorkflowTranscriptSelection,
+} from "../utils/workflow-transcript";
 import { getRaisedLimit } from "../utils/retry-task";
 import { DetailsPanel } from "./details-panel";
 import {
@@ -56,7 +62,8 @@ import {
 import { StageStrip } from "./stage-strip";
 import { SessionStrip } from "./session-strip";
 import { LiveLine, stageHeadingId, TurnList, UserBubble } from "./turn-list";
-import { WorkflowJobsPanel } from "./workflow-jobs";
+import { WorkflowJobsPanel, WorkflowSessionStrip } from "./workflow-jobs";
+import { WorkflowTranscriptView } from "./workflow-transcript";
 
 const STATE_LABELS: Record<RequestState, string> = {
   approval: "Waiting for your approval",
@@ -267,6 +274,64 @@ export function ChatView({
     () => new Set(chat.turns.flatMap((turn) => turn.stage?.runId ?? [])),
     [chat.turns],
   );
+  const workflowJobs = useMemo(
+    () => (source.kind === "run" ? (source.detail.workflowJobs ?? []) : []),
+    [source],
+  );
+  const hasWorkflowJobs = workflowJobs.length > 0;
+  const [workflowSelection, setWorkflowSelection] = useState<WorkflowTranscriptSelection>({
+    kind: "root",
+  });
+  const handleWorkflowSelect = useCallback(
+    (selection: WorkflowTranscriptSelection) => {
+      if (selection.kind === "node") {
+        const resolved = resolveWorkflowTranscriptSelection(workflowJobs, selection);
+        if (resolved.kind === "step" && resolved.jobId && resolved.stepId) {
+          setWorkflowSelection({ kind: "step", jobId: resolved.jobId, stepId: resolved.stepId });
+          return;
+        }
+        if (resolved.kind === "root") {
+          setWorkflowSelection({ kind: "root" });
+          return;
+        }
+      }
+      setWorkflowSelection(selection);
+    },
+    [workflowJobs],
+  );
+  useEffect(() => {
+    if (!hasWorkflowJobs || workflowSelection.kind === "root") return;
+    const resolved = resolveWorkflowTranscriptSelection(workflowJobs, workflowSelection);
+    if (resolved.kind === "root") {
+      setWorkflowSelection({ kind: "root" });
+    } else if (
+      resolved.kind === "step" &&
+      resolved.jobId &&
+      resolved.stepId &&
+      (workflowSelection.kind !== "step" || workflowSelection.stepId !== resolved.stepId)
+    ) {
+      setWorkflowSelection({ kind: "step", jobId: resolved.jobId, stepId: resolved.stepId });
+    }
+  }, [hasWorkflowJobs, workflowJobs, workflowSelection]);
+  const resolvedWorkflow = useMemo(
+    () =>
+      hasWorkflowJobs
+        ? resolveWorkflowTranscriptSelection(workflowJobs, workflowSelection)
+        : { kind: "root" as const, label: "Default", workerLabel: "Default" },
+    [hasWorkflowJobs, workflowJobs, workflowSelection],
+  );
+  const workflowTabs = useMemo(() => buildWorkflowSessionTabs(workflowJobs), [workflowJobs]);
+  const showingWorkflowChild = hasWorkflowJobs && resolvedWorkflow.kind !== "root";
+  const workflowChildRunId =
+    resolvedWorkflow.kind === "step" ? resolvedWorkflow.childRunId : undefined;
+  const workflowRefreshKey =
+    source.kind === "run" ? `${source.loadedAt ?? 0}:${source.events.length}` : 0;
+  const { state: workflowTranscriptState, reload: reloadWorkflowTranscript } =
+    useWorkflowTranscript({
+      ...(workflowChildRunId ? { childRunId: workflowChildRunId } : {}),
+      isSampleMode,
+      refreshKey: workflowRefreshKey,
+    });
 
   const closeButton = useMemo(
     () => (
@@ -579,6 +644,25 @@ export function ChatView({
     );
   })();
 
+  const readOnlyWorkflowComposer = showingWorkflowChild ? (
+    <div className="space-y-2">
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-card px-3.5 py-2.5 font-mono text-xs text-muted-foreground">
+        <span>
+          Viewing {resolvedWorkflow.label} ({resolvedWorkflow.workerLabel}). Child runs are read-only
+          in this view.
+        </span>
+        {resolvedWorkflow.childRunId && (
+          <Link
+            href={chatRoute(resolvedWorkflow.childRunId)}
+            className="text-signal-text underline underline-offset-4 hover:text-foreground"
+          >
+            Open full child run
+          </Link>
+        )}
+      </p>
+    </div>
+  ) : null;
+
   const pendingLabel =
     pendingAnswer && (pendingAnswer.answer === "approved" ? "Approving" : "Sending your changes");
   // A stage at work says so in its own turn.
@@ -746,6 +830,13 @@ export function ChatView({
             activeSessionId={chat.sessionId}
           />
         )}
+        {hasWorkflowJobs && (
+          <WorkflowSessionStrip
+            tabs={workflowTabs}
+            selection={workflowSelection}
+            onSelect={handleWorkflowSelect}
+          />
+        )}
 
         <div className="relative min-h-0 flex-1">
           <div
@@ -779,13 +870,24 @@ export function ChatView({
                   </Link>
                 </p>
               )}
-              {source.kind === "run" && (source.detail.workflowJobs?.length ?? 0) > 0 && (
+              {hasWorkflowJobs && (
                 <WorkflowJobsPanel
-                  jobs={source.detail.workflowJobs ?? []}
-                  events={source.events}
+                  jobs={workflowJobs}
+                  events={source.kind === "run" ? source.events : []}
                   isSampleMode={isSampleMode}
+                  selection={workflowSelection}
+                  onSelect={handleWorkflowSelect}
                 />
               )}
+              {showingWorkflowChild ? (
+                <WorkflowTranscriptView
+                  resolved={resolvedWorkflow}
+                  state={workflowTranscriptState}
+                  onRetry={reloadWorkflowTranscript}
+                  isTimed={!isSampleMode}
+                />
+              ) : (
+                <>
               <TurnList
                 turns={chat.turns}
                 isOpen={state !== "pr" && state !== "done"}
@@ -884,6 +986,8 @@ export function ChatView({
                   </div>
                 </section>
               )}
+                </>
+              )}
               <p role="status" className="sr-only">
                 {pendingLabel ?? stateLabel}
               </p>
@@ -903,7 +1007,7 @@ export function ChatView({
           )}
         </div>
 
-        {(composer || error || isStale) && (
+        {(showingWorkflowChild || composer || error || isStale) && (
           <div className="mx-auto w-full max-w-[44rem] shrink-0 space-y-2 px-3 pt-1 pb-3 sm:px-4 sm:pb-4">
             {isStale && !error && (
               <p role="alert" className="font-mono text-xs text-muted-foreground">
@@ -926,7 +1030,7 @@ export function ChatView({
                 </button>
               </div>
             )}
-            {composer}
+            {showingWorkflowChild ? readOnlyWorkflowComposer : composer}
           </div>
         )}
       </section>

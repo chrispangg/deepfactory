@@ -4,6 +4,7 @@ import type {
   EventRecord,
   WorkflowJobRecord,
   WorkflowJobStatus,
+  WorkflowPlanGraph,
   WorkflowStepRecord,
   WorkflowStepStatus,
   WorkflowUsage,
@@ -86,6 +87,7 @@ export interface WorkflowStepView {
   workerName: string;
   workerRoleLabel?: string;
   title?: string;
+  nodeId?: string;
   status: WorkflowStepStatus;
   statusLabel: string;
   changes: "apply" | "none";
@@ -124,6 +126,7 @@ export interface WorkflowJobView {
   script?: string;
   args?: unknown;
   limits?: Record<string, unknown>;
+  graph?: WorkflowPlanGraph;
 }
 
 export interface WorkflowJobViewOptions {
@@ -142,6 +145,17 @@ export function workflowRoleLabel(role: DynamicWorkerRole | undefined): string {
 
 export function workflowJobStatusLabel(status: WorkflowJobStatus): string {
   return JOB_STATUS_LABELS[status] ?? status;
+}
+
+/**
+ * User-facing label for the standalone workflow foreman in the workflow UI. The internal worker
+ * name and Open Factory Spec role stay `foreman`; never rename them in records, APIs or files.
+ */
+export const WORKFLOW_DEFAULT_AGENT_LABEL = "Default";
+
+export function workflowAgentLabel(workerName: string | undefined): string {
+  if (!workerName || workerName === "foreman") return WORKFLOW_DEFAULT_AGENT_LABEL;
+  return workerName;
 }
 
 export function workflowStepStatusLabel(status: WorkflowStepStatus): string {
@@ -290,6 +304,7 @@ export function buildWorkflowStepView(
       ? { workerRoleLabel: workerRoleLabels.get(step.workerName) }
       : {}),
     ...(step.title ? { title: step.title } : {}),
+    ...(step.nodeId ? { nodeId: step.nodeId } : {}),
     status: step.status,
     statusLabel: workflowStepStatusLabel(step.status),
     changes: step.changes,
@@ -395,6 +410,7 @@ export function buildWorkflowJobView(
     ...(job.script ? { script: job.script } : {}),
     ...(job.args !== undefined ? { args: job.args } : {}),
     ...(job.limits ? { limits: job.limits } : {}),
+    ...(job.graph ? { graph: job.graph } : {}),
   };
 }
 

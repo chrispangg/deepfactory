@@ -203,7 +203,7 @@ test.describe("sample data", () => {
     await expect(page.getByText("Inline subagents (shared sandbox)")).toHaveCount(0);
   });
 
-  test("a root run shows its dynamic workflow workers, phases, steps and child links", async ({
+  test("a root run shows its dynamic workflow DAG, workers, phases, steps, child transcripts and links", async ({
     page,
   }) => {
     await page.goto("/chat?id=run_01j9cloud_000");
@@ -213,6 +213,57 @@ test.describe("sample data", () => {
     await expect(workflow.getByText("Completed", { exact: true })).toBeVisible();
     await expect(workflow.getByText("4,600 in, 720 out")).toBeVisible();
     await expect(workflow.getByText("$0.01", { exact: true })).toBeVisible();
+
+    const graph = workflow.getByRole("region", { name: "Plan graph, plan revision 1" });
+    await expect(graph).toBeVisible();
+    const graphDiagram = graph.getByRole("group", { name: "Workflow plan graph, plan revision 1" });
+    await expect(graphDiagram).toBeVisible();
+    const reviewNode = graph.getByTestId("workflow-graph-node-review");
+    await expect(reviewNode).toHaveAttribute("data-status", "succeeded");
+    await expect(reviewNode).toContainText("Review auth guardrails");
+    const rootNode = graph.getByTestId("workflow-graph-node-__root__");
+    await expect(rootNode).toContainText("Default");
+    await expect(rootNode).toHaveAttribute("data-status", "succeeded");
+    await expect(graph.getByTestId("workflow-graph-node-apply")).toContainText("Apply guardrail fix");
+    await expect(graphDiagram.getByText("Used", { exact: true })).toBeVisible();
+
+    const sessions = page.getByRole("navigation", { name: "Workflow sessions" });
+    await expect(sessions).toBeVisible();
+    const defaultTab = sessions.getByRole("button", { name: /^Default/ });
+    await expect(defaultTab).toHaveAttribute("aria-current", "page");
+    await expect(sessions.getByRole("button", { name: /Review auth guardrails/ })).toBeVisible();
+
+    // Clicking a DAG node selects that step's read-only child transcript like a Blueprint session.
+    await graph.getByRole("button", { name: /Review auth guardrails/ }).click();
+    const transcript = page.getByRole("region", { name: "Workflow transcript: Review auth guardrails" });
+    await expect(transcript).toBeVisible();
+    await expect(transcript).toContainText("Read-only transcript of this workflow step");
+    await expect(transcript).toContainText("Review packages/core/src/auth-guardrails.ts");
+    await expect(transcript).toContainText("Reviewed auth guardrails and found one medium-severity issue.");
+    await expect(transcript.getByText("Structured final result (JSON)")).toBeVisible();
+    await expect(transcript.getByRole("link", { name: /Open full child run/ })).toHaveAttribute(
+      "href",
+      "/chat?id=run_01j9wf_child_001",
+    );
+    await expect(
+      sessions.getByRole("button", { name: /Review auth guardrails/ }),
+    ).toHaveAttribute("aria-current", "page");
+    await expect(messageBox(page)).toHaveCount(0);
+    await expect(page.getByText("Child runs are read-only in this view.")).toBeVisible();
+    await expectNoSidewaysScroll(page);
+
+    // Picking the Default session returns to the root standalone foreman conversation.
+    await defaultTab.click();
+    await expect(transcript).toHaveCount(0);
+    await expect(messageBox(page)).toBeVisible();
+
+    // Clicking a step card selects its transcript too.
+    const steps = workflow.getByRole("list", { name: "Workflow steps" }).getByRole("listitem");
+    await steps.nth(1).getByRole("button", { name: /Show transcript for step 2/ }).click();
+    await expect(
+      page.getByRole("region", { name: "Workflow transcript: Verify finding F-1" }),
+    ).toContainText("Confirmed F-1 with a failing test.");
+    await defaultTab.click();
 
     const workers = workflow.getByRole("region", { name: "Workers" });
     await expect(workers.getByRole("listitem")).toHaveCount(3);
@@ -233,19 +284,19 @@ test.describe("sample data", () => {
     await expect(phases.getByText("Dispatching 2 read-only reviewers in parallel.")).toBeVisible();
     await expect(phases.getByText("Apply confirmed fix")).toBeVisible();
 
-    const steps = workflow.getByRole("list", { name: "Workflow steps" }).getByRole("listitem");
-    await expect(steps).toHaveCount(3);
-    await expect(steps.nth(0)).toHaveAttribute("data-ordinal", "0");
-    await expect(steps.nth(1)).toHaveAttribute("data-ordinal", "1");
-    await expect(steps.nth(2)).toHaveAttribute("data-ordinal", "2");
-    await expect(steps.nth(0)).toContainText("Review auth guardrails");
-    await expect(steps.nth(0)).toContainText("Structured result (JSON)");
-    await expect(steps.nth(0)).toContainText('"verdict": "approve_with_findings"');
-    await expect(steps.nth(1)).toContainText("Confirmed F-1: a malformed bearer token skips the rate-limit check.");
-    await expect(steps.nth(2)).toContainText("Apply conflict: packages/core/src/auth-guardrails.ts");
-    await expect(steps.nth(2)).toContainText("Applies changes to the root workspace");
+    const stepCards = workflow.getByRole("list", { name: "Workflow steps" }).getByRole("listitem");
+    await expect(stepCards).toHaveCount(3);
+    await expect(stepCards.nth(0)).toHaveAttribute("data-ordinal", "0");
+    await expect(stepCards.nth(1)).toHaveAttribute("data-ordinal", "1");
+    await expect(stepCards.nth(2)).toHaveAttribute("data-ordinal", "2");
+    await expect(stepCards.nth(0)).toContainText("Review auth guardrails");
+    await expect(stepCards.nth(0)).toContainText("Structured result (JSON)");
+    await expect(stepCards.nth(0)).toContainText('"verdict": "approve_with_findings"');
+    await expect(stepCards.nth(1)).toContainText("Confirmed F-1: a malformed bearer token skips the rate-limit check.");
+    await expect(stepCards.nth(2)).toContainText("Apply conflict: packages/core/src/auth-guardrails.ts");
+    await expect(stepCards.nth(2)).toContainText("Applies changes to the root workspace");
 
-    const childLink = steps.nth(0).getByRole("link", { name: "run_01j9wf_child_001" });
+    const childLink = stepCards.nth(0).getByRole("link", { name: "run_01j9wf_child_001" });
     await expect(childLink).toHaveAttribute("href", "/chat?id=run_01j9wf_child_001");
     await childLink.click();
     await page.waitForURL("**/chat?id=run_01j9wf_child_001");
@@ -488,6 +539,13 @@ test.describe("live", () => {
           id: "wfj_e2e_refresh",
           planRevision: 1,
           status,
+          graph: {
+            phases: [{ id: "review", title: "Review" }],
+            nodes: [
+              { id: "review-auth", worker: "reviewer", title: "Review auth.ts", phase: "review" },
+            ],
+            edges: [],
+          },
           workers: [
             {
               name: "reviewer",
@@ -506,6 +564,7 @@ test.describe("live", () => {
               callHash: "hash-0",
               workerName: "reviewer",
               title: "Review auth.ts",
+              nodeId: "review-auth",
               prompt: "Review auth.ts",
               changes: "none",
               childRunId: childId,
@@ -530,15 +589,142 @@ test.describe("live", () => {
     await expect(workflow).toBeVisible();
     await expect(workflow.getByRole("region", { name: "Workers" })).toContainText("reviewer");
     await expect(workflow.getByText("Running", { exact: true }).first()).toBeVisible();
+    await expect(workflow.getByTestId("workflow-graph-node-review-auth")).toHaveAttribute(
+      "data-status",
+      "running",
+    );
     const childLink = workflow.getByRole("link", { name: childId });
     await expect(childLink).toHaveAttribute("href", `/chat?id=${childId}`);
     await expect(workflow.getByRole("list", { name: "Workflow steps" }).getByRole("listitem")).toHaveCount(1);
+
+    // Selecting the step loads its child run transcript lazily from the live API.
+    await workflow.getByRole("button", { name: /Show transcript for step 1/ }).click();
+    const transcript = page.getByRole("region", { name: "Workflow transcript: Review auth.ts" });
+    await expect(transcript).toBeVisible();
+    await expect(transcript).toContainText("Child run for workflow link");
+    await expect(transcript.getByRole("link", { name: /Open full child run/ })).toHaveAttribute(
+      "href",
+      `/chat?id=${childId}`,
+    );
+    await expectNoSidewaysScroll(page);
 
     status = "completed";
     await page.reload();
     await expect(workflow.getByText("Completed", { exact: true })).toBeVisible();
     await expect(workflow.getByText("Succeeded", { exact: true }).first()).toBeVisible();
+    await expect(workflow.getByTestId("workflow-graph-node-review-auth")).toHaveAttribute(
+      "data-status",
+      "succeeded",
+    );
     await expect(workflow.getByText("Structured result (JSON)")).toBeVisible();
+    await expectNoSidewaysScroll(page);
+  });
+
+  test("an active child transcript refreshes live while its step is selected", async ({
+    page,
+    request,
+  }) => {
+    const id = await startRun(request, "Say hello");
+    const childId = await startRun(request, "Child run for live transcript");
+    const base = Date.parse("2026-12-22T10:00:00.000Z");
+    const workflowJobs = [
+      {
+        id: "wfj_e2e_live",
+        planRevision: 1,
+        status: "running",
+        graph: {
+          phases: [{ id: "review", title: "Review" }],
+          nodes: [{ id: "review-live", worker: "reviewer", title: "Review live", phase: "review" }],
+          edges: [],
+        },
+        workers: [
+          {
+            name: "reviewer",
+            systemPrompt: "Review the diff carefully.",
+            role: "review",
+            harness: "scripted",
+            model: "scripted-1",
+            skills: [],
+            applyChanges: false,
+          },
+        ],
+        steps: [
+          {
+            id: "wfs_e2e_live_0",
+            ordinal: 0,
+            callHash: "hash-live",
+            workerName: "reviewer",
+            title: "Review live",
+            nodeId: "review-live",
+            prompt: "Review live",
+            changes: "none",
+            childRunId: childId,
+            status: "running",
+            createdAt: new Date(base).toISOString(),
+            startedAt: new Date(base).toISOString(),
+          },
+        ],
+        createdAt: new Date(base).toISOString(),
+        startedAt: new Date(base).toISOString(),
+        updatedAt: new Date(base + 1000).toISOString(),
+      },
+    ];
+    await page.route(`**/api/v1/runs/${id}`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const body = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({ response, json: { ...body, workflowJobs } });
+    });
+    let childLoads = 0;
+    await page.route(`**/api/v1/runs/${childId}`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      childLoads += 1;
+      const response = await route.fetch();
+      const body = (await response.json()) as {
+        run: Record<string, unknown>;
+        messages: Array<Record<string, unknown>>;
+      };
+      const live = childLoads > 1;
+      await route.fulfill({
+        response,
+        json: {
+          ...body,
+          run: {
+            ...body.run,
+            status: "running",
+            updatedAt: new Date(base + (live ? 4000 : 1000)).toISOString(),
+          },
+          messages: [
+            ...body.messages,
+            ...(live
+              ? [
+                  {
+                    id: "msg_live_child_progress",
+                    runId: childId,
+                    seq: body.messages.length + 1,
+                    role: "user",
+                    author: "workflow",
+                    content: "Live child progress update",
+                    status: "completed",
+                    createdAt: new Date(base + 3000).toISOString(),
+                    startedAt: new Date(base + 3000).toISOString(),
+                  },
+                ]
+              : []),
+          ],
+        },
+      });
+    });
+
+    await page.goto(`/chat?id=${id}`);
+    const workflow = page.getByRole("region", { name: "Dynamic workflow" });
+    await workflow.getByRole("button", { name: /Show transcript for step 1/ }).click();
+    const transcript = page.getByRole("region", { name: "Workflow transcript: Review live" });
+    await expect(transcript).toBeVisible();
+    await expect(transcript).toContainText("Child run for live transcript");
+    // The active child is polled and refreshed without a page reload.
+    await expect(transcript).toContainText("Live child progress update", { timeout: 10_000 });
+    expect(childLoads).toBeGreaterThan(1);
     await expectNoSidewaysScroll(page);
   });
 

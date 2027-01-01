@@ -111,12 +111,14 @@ await agent({
   worker: "reviewer",        // required; must name a worker in this job
   prompt: "Review ...",      // required, 1..32000 chars
   title?: "Review auth.ts",  // optional <= 120 chars        (stored on child run title)
+  nodeId?: "review-auth",    // optional; must name a node in plan graph when present
   schema?: { ... },          // optional JSON Schema (AJV draft 2020-12, size <= 16 KiB serialized)
   changes?: "apply" | "none",// optional; defaults to workers[worker].applyChanges ?? false
   timeoutSec?: number,       // optional advisory timeout for this step (1..3600); child run limits still apply
 });
 ```
 
+- Live steps map deterministically to plan graph nodes (exact `nodeId`, then worker + title, then first unused node of that worker / loop-or-revise node; unmatched steps are appended, never hidden). Graph metadata is display-only and never changes script execution semantics or privileges.
 - Creates a **child Agent Run** with `parentRunId = rootRun.id`, `workerName = worker`, `inputs.dynamicWorker = { jobId, workerName, role, description, systemPrompt, skills, applyChanges }` (the pinned spec snapshot), `inputs.responseSchema = schema` when present, model/harness/reasoning from worker spec (defaults from root), repoSpec = copy of root's repo with `workingBranch` unset and `autoCreatePr: false` (existing `spawnChildRun` behavior), triggerSource `workflow:<jobId>` (may be stored under existing `triggerSource` text; `parentRunId` still set).
 - Child runs cannot push or open PRs. They inherit root files via existing `saveFilesForChild` snapshot.
 - `changes: "apply"`: after the child succeeds, the runtime calls the same merge path as `applyChildChanges` (`CloudAgentRunEngine.applyChildChanges(rootRunId, childRunId, { allowConflicts: false })`) into the root workspace. If the root workspace isn't active (should only happen if the root run stopped), the job fails and children are cancelled. Apply is ordered by step `ordinal`: parallel apply steps wait for earlier ordinals' applies so merges are deterministic. Conflicts fail the step (with file list); never force-resolve. Read-only steps never touch the root workspace.
@@ -150,7 +152,7 @@ Per-plan `limits.maxAgents`/`limits.maxParallel` are clamped to `maxStepsPerPlan
 
 ## 5. Persistence
 
-New tables in **SQLite and PostgreSQL**, migration `packages/adapter-store-drizzle/drizzle/0032_dynamic_workflows_pg.sql` statically imported in `pg-client.ts`, mirrored in `schema-sqlite.ts`/`sqlite-store.ts`/`pg-store.ts` (same pattern as 0026/0029/0031). Add `StateStore` methods in `packages/protocol/src/ports.ts` and both stores.
+New tables in **SQLite and PostgreSQL**, migration `packages/adapter-store-drizzle/drizzle/0032_dynamic_workflows_pg.sql` plus `0033_workflow_plan_graph_pg.sql` (adds nullable `workflow_jobs.graph_json` and `workflow_steps.node_id`), both statically imported in `pg-client.ts`, mirrored in `schema-sqlite.ts`/`sqlite-store.ts`/`pg-store.ts` (same pattern as 0026/0029/0031). Add `StateStore` methods in `packages/protocol/src/ports.ts` and both stores.
 
 ```text
 workflow_jobs
@@ -162,6 +164,7 @@ workflow_jobs
   script             text not null
   args_json          text not null default '{}'
   limits_json        text not null default '{}'
+  graph_json         text                      -- optional validated display-only plan graph metadata
   result_json        text                      -- JSON script return on completion
   error              text
   lease_owner        text
@@ -185,6 +188,7 @@ workflow_steps
   call_hash          text not null
   worker_name        text not null
   title              text
+  node_id            text                      -- optional plan graph node mapping
   prompt             text not null
   schema_json        text
   changes            text not null             -- apply | none
@@ -253,7 +257,8 @@ All go through `SecretRedactor`. Unknown/old clients ignore new kinds.
 
 In the run chat page (`apps/web/src/features/chat/`), render workflow jobs for an Agent Run:
 
-- A `Workflow` panel/card in the run view (near Details/Factory panel; follow Bulletproof React import rules — shared types in `src/types`, feature UI under `src/features/chat` or a new `src/features/workflows` with no cross-feature imports; no barrels; static-export-safe).
+- A `Workflow` panel/card in the run view (near Details/Factory panel; follow Bulletproof React import rules — shared types in `src/types`, generic graph primitives in shared `src/components/plan-graph.tsx`/`src/lib/plan-graph-layout.ts`, feature UI under `src/features/chat`, no cross-feature imports; no barrels; static-export-safe).
+- **DAG + transcripts:** render a Blueprint-style React Flow plan graph (metadata or live fallback from phases/steps/timing; phases/parallel lanes, node status borders/icons, planned/used/loop/revise edges, legend; accessible buttons; desktop + phone). A workflow sessions strip lists the standalone foreman conversation first with user-facing label **Default** (internal worker/role stays `foreman`), then each step's child run; selecting a DAG node, session tab or step card lazily loads `GET /api/v1/runs/:childRunId` + `/events` and renders the child transcript read-only with the same `TurnList` grammar/components as Blueprint sessions (markdown, tool calls/results, errors, structured final result, inline subagents) plus a link to open the full child run. Root foreman transcript stays the default view; active children refresh on workflow events/reloads.
 - Per job: plan revision/status, **Workers** list (name, role, model/harness, system prompt view), phases/logs, and **step cards** (ordinal, worker, title, status, child run link, prompt excerpt, result summary or structured result preview, error). Live-update from SSE events / job refresh.
 - Show `childRunId` links to `/chat?id=<childRunId>`; show workflow result/error and total cost/usage if available.
 - Offline sample mode data optional but if added use `sample-data.ts`; e2e/browser test with a fake workflow job (or mocked SSE) to prove rendering and child link; real UI screenshots for PR.

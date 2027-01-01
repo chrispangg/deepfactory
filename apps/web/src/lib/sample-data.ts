@@ -3681,6 +3681,42 @@ const WORKFLOW_JOBS_BY_RUN_ID: Record<string, WorkflowJobRecord[]> = {
         "phase(\"Fan-out review\");\nconst reviews = await parallel([agent({ worker: \"reviewer\", title: \"Review auth guardrails\", prompt: \"Review packages/core/src/auth-guardrails.ts\" }), agent({ worker: \"verifier\", title: \"Verify finding F-1\", prompt: \"Independently verify finding F-1\" })]);\nreturn { reviews };",
       args: { target: "packages/core/src/auth-guardrails.ts" },
       limits: { maxAgents: 3, maxParallel: 2 },
+      graph: {
+        phases: [
+          { id: "review", title: "Fan-out review" },
+          { id: "apply", title: "Apply confirmed fix" },
+        ],
+        nodes: [
+          {
+            id: "review",
+            worker: "reviewer",
+            title: "Review auth guardrails",
+            phase: "review",
+            kind: "agent",
+            notes: "Read-only review with structured findings",
+          },
+          {
+            id: "verify",
+            worker: "verifier",
+            title: "Verify finding F-1",
+            phase: "review",
+            kind: "verify",
+            notes: "Independently confirm or refute F-1",
+          },
+          {
+            id: "apply",
+            worker: "implementer",
+            title: "Apply guardrail fix",
+            phase: "apply",
+            kind: "agent",
+            notes: "Applies the confirmed fix to the root workspace",
+          },
+        ],
+        edges: [
+          { id: "review-apply", from: "review", to: "apply", kind: "next" },
+          { id: "verify-apply", from: "verify", to: "apply", kind: "next" },
+        ],
+      },
       workers: [
         {
           name: "reviewer",
@@ -3725,6 +3761,7 @@ const WORKFLOW_JOBS_BY_RUN_ID: Record<string, WorkflowJobRecord[]> = {
           callHash: "wfhash0",
           workerName: "reviewer",
           title: "Review auth guardrails",
+          nodeId: "review",
           prompt:
             "Review packages/core/src/auth-guardrails.ts for auth bypass or redaction gaps. Return structured findings.",
           schema: {
@@ -3757,6 +3794,7 @@ const WORKFLOW_JOBS_BY_RUN_ID: Record<string, WorkflowJobRecord[]> = {
           callHash: "wfhash1",
           workerName: "verifier",
           title: "Verify finding F-1",
+          nodeId: "verify",
           prompt:
             "Independently verify finding F-1 from the auth guardrail review. Reproduce it with a failing test if possible.",
           changes: "none",
@@ -3774,6 +3812,7 @@ const WORKFLOW_JOBS_BY_RUN_ID: Record<string, WorkflowJobRecord[]> = {
           callHash: "wfhash2",
           workerName: "implementer",
           title: "Apply guardrail fix",
+          nodeId: "apply",
           prompt:
             "Apply the minimal fix for confirmed finding F-1 in packages/core/src/auth-guardrails.ts and add a regression test.",
           changes: "apply",

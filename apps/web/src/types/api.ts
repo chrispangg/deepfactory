@@ -498,6 +498,38 @@ export type WorkflowJobStatus = "queued" | "running" | "completed" | "failed" | 
 
 export type WorkflowStepStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
 
+/** Display-only declarative graph metadata attached to a workflow plan. */
+export type WorkflowPlanGraphNodeKind = "agent" | "verify" | "synthesize" | "loop" | "revise";
+export type WorkflowPlanGraphEdgeKind = "next" | "loop" | "revise" | "branch";
+
+export interface WorkflowPlanGraphPhase {
+  id: string;
+  title: string;
+}
+
+export interface WorkflowPlanGraphNode {
+  id: string;
+  worker: string;
+  title: string;
+  phase?: string;
+  kind?: WorkflowPlanGraphNodeKind;
+  notes?: string;
+}
+
+export interface WorkflowPlanGraphEdge {
+  id: string;
+  from: string;
+  to: string;
+  kind?: WorkflowPlanGraphEdgeKind;
+  label?: string;
+}
+
+export interface WorkflowPlanGraph {
+  phases?: WorkflowPlanGraphPhase[];
+  nodes: WorkflowPlanGraphNode[];
+  edges?: WorkflowPlanGraphEdge[];
+}
+
 /** A run-scoped dynamic worker spec pinned on a workflow job. */
 export interface WorkflowWorkerSpec {
   name: string;
@@ -525,6 +557,7 @@ export interface WorkflowStepRecord {
   callHash?: string;
   workerName: string;
   title?: string;
+  nodeId?: string;
   prompt: string;
   schema?: Record<string, unknown>;
   changes: "apply" | "none";
@@ -546,6 +579,7 @@ export interface WorkflowJobRecord {
   script?: string;
   args?: unknown;
   limits?: Record<string, unknown>;
+  graph?: WorkflowPlanGraph;
   workers: WorkflowWorkerSpec[];
   steps: WorkflowStepRecord[];
   result?: unknown;

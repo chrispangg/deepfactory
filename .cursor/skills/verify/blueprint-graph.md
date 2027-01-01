@@ -6,3 +6,5 @@
 - Stages side by side, the merge they lead to, and lines that go around them: `apps/web/test/graph-layout.test.ts` and `apps/web/e2e/parallel-stages.e2e.ts`.
 
 After changing the layout, also look at a Blueprint with nested groups and send-backs.
+
+Dynamic workflow DAGs use the shared `src/components/plan-graph.tsx` + `src/lib/plan-graph-layout.ts` primitives (not `features/blueprints`): `apps/web/test/workflow-graph.test.ts`, `apps/web/e2e/chat.e2e.ts`.

@@ -449,13 +449,25 @@ describe("workflow executor integration", () => {
         phase("review");
         log("starting reviews");
         const reviews = await parallel([
-          agent({ worker: "reviewer", prompt: "RETURN ok-a", title: "Review A" }),
-          agent({ worker: "reviewer", prompt: "RETURN ok-b", title: "Review B" }),
+          agent({ worker: "reviewer", prompt: "RETURN ok-a", title: "Review A", nodeId: "review-a" }),
+          agent({ worker: "reviewer", prompt: "RETURN ok-b", title: "Review B", nodeId: "review-b" }),
         ]);
-        const verify = await agent({ worker: "checker", prompt: "RETURN verified", title: "Verify" });
+        const verify = await agent({ worker: "checker", prompt: "RETURN verified", title: "Verify", nodeId: "verify" });
         return { reviews, verify };
       `,
       limits: { maxParallel: 2 },
+      graph: {
+        phases: [{ id: "review", title: "Fan-out review" }],
+        nodes: [
+          { id: "review-a", worker: "reviewer", title: "Review A", phase: "review" },
+          { id: "review-b", worker: "reviewer", title: "Review B", phase: "review" },
+          { id: "verify", worker: "checker", title: "Verify", phase: "review", kind: "verify" },
+        ],
+        edges: [
+          { id: "a-verify", from: "review-a", to: "verify" },
+          { id: "b-verify", from: "review-b", to: "verify" },
+        ],
+      },
     };
     const result = await env.runRoot({ plans: [plan] });
     expect(result.run.status).toBe("succeeded");
@@ -467,7 +479,9 @@ describe("workflow executor integration", () => {
     const jobs = await env.stateStore.listWorkflowJobsForRun(result.runId);
     expect(jobs).toHaveLength(1);
     expect(jobs[0]).toMatchObject({ planRevision: 1, status: "completed" });
+    expect(jobs[0]!.graph?.nodes.map((node) => node.id)).toEqual(["review-a", "review-b", "verify"]);
     const steps = await env.stateStore.listWorkflowSteps(jobs[0]!.id);
+    expect(steps.map((step) => step.nodeId)).toEqual(["review-a", "review-b", "verify"]);
     expect(steps.map((step) => step.status)).toEqual(["succeeded", "succeeded", "succeeded"]);
     expect(steps.map((step) => step.result)).toEqual(["ok-a", "ok-b", "verified"]);
     const childIds = steps.map((step) => step.childRunId!);
@@ -506,10 +520,16 @@ describe("workflow executor integration", () => {
       planRevision: 1,
       status: "completed",
       script: plan.code,
+      graph: plan.graph,
     });
     expect(detail.workflowJobs[0].workers).toHaveLength(2);
     expect(detail.workflowJobs[0].steps).toHaveLength(3);
-    expect(detail.workflowJobs[0].steps[0]).toMatchObject({ ordinal: 0, workerName: "reviewer", status: "succeeded" });
+    expect(detail.workflowJobs[0].steps[0]).toMatchObject({
+      ordinal: 0,
+      workerName: "reviewer",
+      nodeId: "review-a",
+      status: "succeeded",
+    });
 
     // SSE stream replays the workflow events for the root run.
     const controller = new AbortController();

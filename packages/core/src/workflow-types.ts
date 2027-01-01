@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import type { HarnessAdapter, RunRecord } from "@deepagentsdk/factory-protocol";
+import type {
+  HarnessAdapter,
+  RunRecord,
+  WorkflowPlanGraph,
+  WorkflowPlanGraphEdge,
+  WorkflowPlanGraphEdgeKind,
+  WorkflowPlanGraphNode,
+  WorkflowPlanGraphNodeKind,
+  WorkflowPlanGraphPhase,
+} from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import {
   validateDynamicWorkerSpec,
@@ -60,6 +69,28 @@ const WORKFLOW_CONFIG_KEYS: Array<keyof RuntimeWorkflowConfig> = [
 export const MAX_WORKFLOW_ARGS_BYTES = 64 * 1024;
 export const MAX_WORKFLOW_PROMPT_CHARS = 32_000;
 export const MAX_WORKFLOW_TITLE_CHARS = 120;
+export const MAX_WORKFLOW_GRAPH_BYTES = 32 * 1024;
+export const MAX_WORKFLOW_GRAPH_PHASES = 12;
+export const MAX_WORKFLOW_GRAPH_NODES = 48;
+export const MAX_WORKFLOW_GRAPH_EDGES = 96;
+export const MAX_WORKFLOW_GRAPH_TITLE_CHARS = 120;
+export const MAX_WORKFLOW_GRAPH_NOTES_CHARS = 240;
+export const MAX_WORKFLOW_GRAPH_LABEL_CHARS = 80;
+
+const WORKFLOW_GRAPH_ID = /^[a-z][a-z0-9_-]{0,47}$/;
+const WORKFLOW_GRAPH_NODE_KINDS: readonly WorkflowPlanGraphNodeKind[] = [
+  "agent",
+  "verify",
+  "synthesize",
+  "loop",
+  "revise",
+];
+const WORKFLOW_GRAPH_EDGE_KINDS: readonly WorkflowPlanGraphEdgeKind[] = [
+  "next",
+  "loop",
+  "revise",
+  "branch",
+];
 
 /** Strict parsing for runtime.yaml `workflow:` (unknown keys and invalid values throw). */
 export function parseWorkflowConfig(raw: unknown): RuntimeWorkflowConfig {
@@ -118,6 +149,7 @@ export interface ValidatedWorkflowPlan {
   code: string;
   args: unknown;
   limits: WorkflowPlanLimits;
+  graph?: WorkflowPlanGraph;
 }
 
 export type WorkflowPlanValidationResult =
@@ -133,7 +165,11 @@ export interface WorkflowPlanValidationContext {
   existingAgentCount?: number;
 }
 
-const PLAN_KEYS = new Set(["workers", "code", "args", "limits"]);
+const PLAN_KEYS = new Set(["workers", "code", "args", "limits", "graph"]);
+const GRAPH_KEYS = new Set(["phases", "nodes", "edges"]);
+const GRAPH_PHASE_KEYS = new Set(["id", "title"]);
+const GRAPH_NODE_KEYS = new Set(["id", "worker", "title", "phase", "kind", "notes"]);
+const GRAPH_EDGE_KEYS = new Set(["id", "from", "to", "kind", "label"]);
 const PLAN_LIMIT_KEYS = new Set(["maxAgents", "maxParallel"]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -165,6 +201,248 @@ function isJsonValue(value: unknown, seen = new Set<object>()): boolean {
 
 function positiveInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+function validateWorkflowPlanGraph(
+  raw: unknown,
+  workerNames: ReadonlySet<string>,
+  problems: string[],
+): WorkflowPlanGraph | undefined {
+  if (!isPlainObject(raw)) {
+    problems.push("Field 'graph' must be an object.");
+    return undefined;
+  }
+  for (const key of Object.keys(raw)) {
+    if (!GRAPH_KEYS.has(key)) problems.push(`Unknown workflow graph field '${key}'.`);
+  }
+  let serialized: string | undefined;
+  if (isJsonValue(raw)) {
+    try {
+      serialized = JSON.stringify(raw);
+    } catch {
+      serialized = undefined;
+    }
+  }
+  if (serialized === undefined) {
+    problems.push("Field 'graph' must be JSON-serializable.");
+  } else if (Buffer.byteLength(serialized, "utf8") > MAX_WORKFLOW_GRAPH_BYTES) {
+    problems.push(
+      `Field 'graph' is ${Buffer.byteLength(serialized, "utf8")} bytes, over the ${MAX_WORKFLOW_GRAPH_BYTES}-byte limit.`,
+    );
+  }
+
+  const phases: WorkflowPlanGraphPhase[] = [];
+  const phaseIds = new Set<string>();
+  if (raw.phases !== undefined) {
+    if (!Array.isArray(raw.phases)) {
+      problems.push("Field 'graph.phases' must be a list.");
+    } else if (raw.phases.length > MAX_WORKFLOW_GRAPH_PHASES) {
+      problems.push(
+        `Field 'graph.phases' has ${raw.phases.length} entries, over the ${MAX_WORKFLOW_GRAPH_PHASES}-phase limit.`,
+      );
+    } else {
+      raw.phases.forEach((entry, index) => {
+        const label = `graph.phases[${index}]`;
+        if (!isPlainObject(entry)) {
+          problems.push(`${label} must be an object.`);
+          return;
+        }
+        for (const key of Object.keys(entry)) {
+          if (!GRAPH_PHASE_KEYS.has(key)) problems.push(`Unknown graph phase field '${key}' in ${label}.`);
+        }
+        const id = typeof entry.id === "string" ? entry.id.trim() : "";
+        if (!WORKFLOW_GRAPH_ID.test(id)) {
+          problems.push(`${label}.id must match ^[a-z][a-z0-9_-]{0,47}$.`);
+        } else if (phaseIds.has(id)) {
+          problems.push(`graph phase id '${id}' is duplicated.`);
+        }
+        const title = typeof entry.title === "string" ? entry.title.trim() : "";
+        if (!title || title.length > MAX_WORKFLOW_GRAPH_TITLE_CHARS) {
+          problems.push(
+            `${label}.title must be 1..${MAX_WORKFLOW_GRAPH_TITLE_CHARS} characters.`,
+          );
+        }
+        if (id && title && !phaseIds.has(id) && WORKFLOW_GRAPH_ID.test(id)) {
+          phaseIds.add(id);
+          phases.push({ id, title });
+        }
+      });
+    }
+  }
+
+  const nodes: WorkflowPlanGraphNode[] = [];
+  const nodeIds = new Set<string>();
+  const rawNodes = raw.nodes;
+  if (!Array.isArray(rawNodes)) {
+    problems.push("Field 'graph.nodes' is required and must be a list of graph nodes.");
+  } else if (rawNodes.length < 1) {
+    problems.push("Field 'graph.nodes' must contain at least 1 node.");
+  } else if (rawNodes.length > MAX_WORKFLOW_GRAPH_NODES) {
+    problems.push(
+      `Field 'graph.nodes' has ${rawNodes.length} nodes, over the ${MAX_WORKFLOW_GRAPH_NODES}-node limit.`,
+    );
+  } else {
+    rawNodes.forEach((entry, index) => {
+      const label = `graph.nodes[${index}]`;
+      if (!isPlainObject(entry)) {
+        problems.push(`${label} must be an object.`);
+        return;
+      }
+      for (const key of Object.keys(entry)) {
+        if (!GRAPH_NODE_KEYS.has(key)) problems.push(`Unknown graph node field '${key}' in ${label}.`);
+      }
+      const id = typeof entry.id === "string" ? entry.id.trim() : "";
+      const idOk = WORKFLOW_GRAPH_ID.test(id);
+      if (!idOk) {
+        problems.push(`${label}.id must match ^[a-z][a-z0-9_-]{0,47}$.`);
+      } else if (nodeIds.has(id)) {
+        problems.push(`graph node id '${id}' is duplicated.`);
+      }
+      const worker = typeof entry.worker === "string" ? entry.worker.trim() : "";
+      if (!worker) {
+        problems.push(`${label}.worker is required.`);
+      } else if (!workerNames.has(worker)) {
+        problems.push(
+          `${label}.worker references unknown worker '${worker}' (not in this plan's workers).`,
+        );
+      }
+      const title = typeof entry.title === "string" ? entry.title.trim() : "";
+      if (!title || title.length > MAX_WORKFLOW_GRAPH_TITLE_CHARS) {
+        problems.push(`${label}.title must be 1..${MAX_WORKFLOW_GRAPH_TITLE_CHARS} characters.`);
+      }
+      let phase: string | undefined;
+      if (entry.phase !== undefined) {
+        if (typeof entry.phase !== "string") {
+          problems.push(`${label}.phase must be a string.`);
+        } else if (!phaseIds.has(entry.phase.trim())) {
+          problems.push(
+            `${label}.phase references unknown phase '${entry.phase}' (declare it in graph.phases).`,
+          );
+        } else {
+          phase = entry.phase.trim();
+        }
+      }
+      let kind: WorkflowPlanGraphNodeKind | undefined;
+      if (entry.kind !== undefined) {
+        if (
+          typeof entry.kind !== "string" ||
+          !(WORKFLOW_GRAPH_NODE_KINDS as readonly string[]).includes(entry.kind)
+        ) {
+          problems.push(
+            `${label}.kind must be one of ${WORKFLOW_GRAPH_NODE_KINDS.join(", ")}.`,
+          );
+        } else {
+          kind = entry.kind as WorkflowPlanGraphNodeKind;
+        }
+      }
+      let notes: string | undefined;
+      if (entry.notes !== undefined) {
+        if (typeof entry.notes !== "string") {
+          problems.push(`${label}.notes must be a string.`);
+        } else if (entry.notes.trim().length > MAX_WORKFLOW_GRAPH_NOTES_CHARS) {
+          problems.push(
+            `${label}.notes is over the ${MAX_WORKFLOW_GRAPH_NOTES_CHARS}-character limit.`,
+          );
+        } else if (entry.notes.trim()) {
+          notes = entry.notes.trim();
+        }
+      }
+      if (idOk && !nodeIds.has(id)) {
+        nodeIds.add(id);
+        nodes.push({
+          id,
+          worker,
+          title,
+          ...(phase ? { phase } : {}),
+          ...(kind ? { kind } : {}),
+          ...(notes ? { notes } : {}),
+        });
+      }
+    });
+  }
+
+  const edges: WorkflowPlanGraphEdge[] = [];
+  const edgeIds = new Set<string>();
+  if (raw.edges !== undefined) {
+    if (!Array.isArray(raw.edges)) {
+      problems.push("Field 'graph.edges' must be a list.");
+    } else if (raw.edges.length > MAX_WORKFLOW_GRAPH_EDGES) {
+      problems.push(
+        `Field 'graph.edges' has ${raw.edges.length} edges, over the ${MAX_WORKFLOW_GRAPH_EDGES}-edge limit.`,
+      );
+    } else {
+      raw.edges.forEach((entry, index) => {
+        const label = `graph.edges[${index}]`;
+        if (!isPlainObject(entry)) {
+          problems.push(`${label} must be an object.`);
+          return;
+        }
+        for (const key of Object.keys(entry)) {
+          if (!GRAPH_EDGE_KEYS.has(key)) problems.push(`Unknown graph edge field '${key}' in ${label}.`);
+        }
+        const id = typeof entry.id === "string" ? entry.id.trim() : "";
+        const idOk = WORKFLOW_GRAPH_ID.test(id);
+        if (!idOk) {
+          problems.push(`${label}.id must match ^[a-z][a-z0-9_-]{0,47}$.`);
+        } else if (edgeIds.has(id)) {
+          problems.push(`graph edge id '${id}' is duplicated.`);
+        }
+        const from = typeof entry.from === "string" ? entry.from.trim() : "";
+        const to = typeof entry.to === "string" ? entry.to.trim() : "";
+        if (!from || !nodeIds.has(from)) {
+          problems.push(`${label}.from references unknown node '${from}'.`);
+        }
+        if (!to || !nodeIds.has(to)) {
+          problems.push(`${label}.to references unknown node '${to}'.`);
+        }
+        if (from && to && from === to) {
+          problems.push(`${label} must connect two different nodes.`);
+        }
+        let kind: WorkflowPlanGraphEdgeKind | undefined;
+        if (entry.kind !== undefined) {
+          if (
+            typeof entry.kind !== "string" ||
+            !(WORKFLOW_GRAPH_EDGE_KINDS as readonly string[]).includes(entry.kind)
+          ) {
+            problems.push(
+              `${label}.kind must be one of ${WORKFLOW_GRAPH_EDGE_KINDS.join(", ")}.`,
+            );
+          } else {
+            kind = entry.kind as WorkflowPlanGraphEdgeKind;
+          }
+        }
+        let edgeLabel: string | undefined;
+        if (entry.label !== undefined) {
+          if (typeof entry.label !== "string") {
+            problems.push(`${label}.label must be a string.`);
+          } else if (entry.label.trim().length > MAX_WORKFLOW_GRAPH_LABEL_CHARS) {
+            problems.push(
+              `${label}.label is over the ${MAX_WORKFLOW_GRAPH_LABEL_CHARS}-character limit.`,
+            );
+          } else if (entry.label.trim()) {
+            edgeLabel = entry.label.trim();
+          }
+        }
+        if (idOk && !edgeIds.has(id)) {
+          edgeIds.add(id);
+          edges.push({
+            id,
+            from,
+            to,
+            ...(kind ? { kind } : {}),
+            ...(edgeLabel ? { label: edgeLabel } : {}),
+          });
+        }
+      });
+    }
+  }
+
+  if (problems.length > 0) return undefined;
+  return {
+    ...(phases.length > 0 ? { phases } : {}),
+    nodes,
+    ...(edges.length > 0 ? { edges } : {}),
+  };
 }
 
 /**
@@ -297,6 +575,15 @@ export function validateWorkflowPlan(
     }
   }
 
+  let graph: WorkflowPlanGraph | undefined;
+  if (input.graph !== undefined) {
+    graph = validateWorkflowPlanGraph(
+      input.graph,
+      new Set(workers.map((worker) => worker.name)),
+      problems,
+    );
+  }
+
   const existingJobs = Math.max(0, Math.floor(ctx.existingJobCount ?? 0));
   if (existingJobs >= config.maxPlansPerRun) {
     problems.push(
@@ -332,7 +619,13 @@ export function validateWorkflowPlan(
   }
   return {
     ok: true,
-    plan: { workers, code, args, limits: { maxAgents, maxParallel } },
+    plan: {
+      workers,
+      code,
+      args,
+      limits: { maxAgents, maxParallel },
+      ...(graph ? { graph } : {}),
+    },
   };
 }
 
@@ -340,6 +633,7 @@ export interface WorkflowAgentCall {
   worker: string;
   prompt: string;
   title?: string;
+  nodeId?: string;
   schema?: Record<string, unknown>;
   changes: "apply" | "none";
   timeoutSec?: number;
@@ -353,6 +647,7 @@ const AGENT_CALL_KEYS = new Set([
   "worker",
   "prompt",
   "title",
+  "nodeId",
   "schema",
   "changes",
   "timeoutSec",
@@ -362,6 +657,7 @@ const AGENT_CALL_KEYS = new Set([
 export function validateWorkflowAgentCall(
   raw: unknown,
   workers: ValidatedDynamicWorkerSpec[] | Map<string, ValidatedDynamicWorkerSpec>,
+  graphNodeIds?: ReadonlySet<string>,
 ): WorkflowAgentCallValidationResult {
   const problems: string[] = [];
   if (!isPlainObject(raw)) {
@@ -404,6 +700,18 @@ export function validateWorkflowAgentCall(
       title = raw.title.trim();
     }
   }
+  let nodeId: string | undefined;
+  if (raw.nodeId !== undefined) {
+    if (typeof raw.nodeId !== "string" || !WORKFLOW_GRAPH_ID.test(raw.nodeId.trim())) {
+      problems.push("agent() field 'nodeId' must match ^[a-z][a-z0-9_-]{0,47}$.");
+    } else if (graphNodeIds && !graphNodeIds.has(raw.nodeId.trim())) {
+      problems.push(
+        `agent() nodeId '${raw.nodeId.trim()}' isn't a node in this plan's graph.`,
+      );
+    } else if (raw.nodeId.trim()) {
+      nodeId = raw.nodeId.trim();
+    }
+  }
   let schema: Record<string, unknown> | undefined;
   if (raw.schema !== undefined) {
     const checked = validateResponseSchema(raw.schema);
@@ -438,6 +746,7 @@ export function validateWorkflowAgentCall(
       worker: workerName,
       prompt,
       ...(title ? { title } : {}),
+      ...(nodeId ? { nodeId } : {}),
       ...(schema ? { schema } : {}),
       changes: changes ?? (workerSpec.applyChanges ? "apply" : "none"),
       ...(timeoutSec !== undefined ? { timeoutSec } : {}),

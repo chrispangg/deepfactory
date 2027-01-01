@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { compileFactory, type CompiledFactory } from "@deepagentsdk/factory-spec";
+import type { WorkflowPlanGraph } from "@deepagentsdk/factory-protocol";
 import {
   DEFAULT_WORKFLOW_CONFIG,
   MAX_WORKFLOW_ARGS_BYTES,
@@ -258,5 +259,108 @@ describe("validateWorkflowAgentCall and call hash", () => {
     expect(
       computeWorkflowCallHash({ ...base, schema: { type: "object", properties: {} } }),
     ).not.toBe(hash);
+  });
+});
+
+
+describe("workflow plan graph metadata", () => {
+  const validGraph = (extra: Record<string, unknown> = {}): WorkflowPlanGraph => ({
+    phases: [
+      { id: "review", title: "Fan-out review" },
+      { id: "apply", title: "Apply fix" },
+    ],
+    nodes: [
+      { id: "review-a", worker: "reviewer", title: "Review A", phase: "review", kind: "agent" },
+      { id: "review-b", worker: "reviewer", title: "Review B", phase: "review", kind: "agent", notes: "Second reviewer" },
+      { id: "verify", worker: "verifier", title: "Verify", phase: "review", kind: "verify" },
+      { id: "apply", worker: "fixer", title: "Apply", phase: "apply", kind: "revise" },
+    ],
+    edges: [
+      { id: "a-apply", from: "review-a", to: "apply", kind: "next" },
+      { id: "b-apply", from: "review-b", to: "apply", kind: "next" },
+      { id: "verify-apply", from: "verify", to: "apply", kind: "revise", label: "confirmed" },
+      { id: "apply-loop", from: "apply", to: "verify", kind: "loop" },
+    ],
+    ...extra,
+  }) as WorkflowPlanGraph;
+  const graphCtx = {
+    ...ctx,
+    factory: undefined,
+    harnesses: ["claude-code", "mock"],
+  };
+  const graphPlan = (graph: unknown) => ({
+    workers: [
+      validWorker("reviewer", { role: "review" }),
+      validWorker("verifier", { role: "verify" }),
+      validWorker("fixer", { role: "implement" }),
+    ],
+    code: "return 1;",
+    graph,
+  });
+
+  test("accepts valid declarative graph metadata and preserves it normalized", () => {
+    const result = validateWorkflowPlan(graphPlan(validGraph()), graphCtx);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.plan.graph).toEqual(validGraph());
+  });
+
+  test("rejects malformed, unsafe or unbounded graph metadata", () => {
+    const cases: Array<[unknown, string]> = [
+      ["not-an-object", "must be an object"],
+      [validGraph({ extra: true }), "Unknown workflow graph field 'extra'"],
+      [validGraph({ phases: [{ id: "review", title: "A" }, { id: "review", title: "B" }] }), "duplicated"],
+      [validGraph({ phases: [{ id: "Bad ID", title: "A" }] }), ".id must match"],
+      [validGraph({ phases: [{ id: "review", title: "" }] }), ".title"],
+      [validGraph({ nodes: [] }), "at least 1 node"],
+      [validGraph({ nodes: [{ id: "Bad ID", worker: "reviewer", title: "A" }] }), "nodes[0].id"],
+      [validGraph({ nodes: [{ id: "a", worker: "reviewer", title: "A" }, { id: "a", worker: "fixer", title: "B" }] }), "duplicated"],
+      [validGraph({ nodes: [{ id: "a", worker: "missing", title: "A" }] }), "unknown worker 'missing'"],
+      [validGraph({ nodes: [{ id: "a", worker: "reviewer", title: "A", phase: "nope" }] }), "unknown phase 'nope'"],
+      [validGraph({ nodes: [{ id: "a", worker: "reviewer", title: "A", kind: "bogus" }] }), ".kind"],
+      [validGraph({ nodes: [{ id: "a", worker: "reviewer", title: "A", extra: true }] }), "Unknown graph node field 'extra'"],
+      [validGraph({ nodes: [{ id: "a", worker: "reviewer", title: "A", notes: "x".repeat(241) }] }), ".notes"],
+      [validGraph({ edges: [{ id: "e", from: "a", to: "a" }] }), "unknown node"],
+      [validGraph({ edges: [
+        { id: "e1", from: "review-a", to: "apply" },
+        { id: "e1", from: "review-b", to: "apply" },
+      ] }), "duplicated"],
+      [validGraph({ edges: [{ id: "e1", from: "review-a", to: "missing" }] }), "unknown node 'missing'"],
+      [validGraph({ edges: [{ id: "e1", from: "review-a", to: "verify", kind: "sideways" }] }), ".kind"],
+      [validGraph({ edges: [{ id: "e1", from: "review-a", to: "apply", extra: true }] }), "Unknown graph edge field 'extra'"],
+      [validGraph({ nodes: Array.from({ length: 49 }, (_, i) => ({ id: `n${i}`, worker: "reviewer", title: `Node ${i}` })) }), "over the 48-node limit"],
+      [validGraph({
+        phases: Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, title: "p".repeat(120) })),
+        nodes: Array.from({ length: 48 }, (_, i) => ({ id: `n${i}`, worker: "reviewer", title: "x".repeat(120), notes: "y".repeat(240), phase: `p${i % 12}`, kind: "agent" })),
+        edges: Array.from({ length: 96 }, (_, i) => ({ id: `e${i}`, from: "n0", to: "n1", label: "z".repeat(80), kind: "next" })),
+      }), "byte"],
+    ];
+    for (const [graph, expected] of cases) {
+      const result = validateWorkflowPlan(graphPlan(graph), graphCtx);
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.problems.join("\n")).toContain(expected);
+    }
+  });
+
+  test("accepts nodeId on agent() and checks it against graph nodes when supplied", () => {
+    const workers = [
+      { name: "reviewer", systemPrompt: "Review", role: "review" as const, skills: [], applyChanges: false },
+    ] as unknown as Parameters<typeof validateWorkflowAgentCall>[1];
+    const ok = validateWorkflowAgentCall(
+      { worker: "reviewer", prompt: "Review it", nodeId: "review-a" },
+      workers,
+      new Set(["review-a"]),
+    );
+    expect(ok.ok && ok.call.nodeId).toBe("review-a");
+    const missing = validateWorkflowAgentCall(
+      { worker: "reviewer", prompt: "Review it", nodeId: "missing" },
+      workers,
+      new Set(["review-a"]),
+    );
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.problems.join("\n")).toContain("isn't a node in this plan's graph");
+    const bad = validateWorkflowAgentCall({ worker: "reviewer", prompt: "Review it", nodeId: "Bad ID" }, workers);
+    expect(bad.ok).toBe(false);
   });
 });
