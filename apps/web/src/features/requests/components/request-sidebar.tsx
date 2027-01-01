@@ -4,6 +4,8 @@ import {
   CheckCheck,
   FolderKanban,
   PanelLeftClose,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Settings,
@@ -17,8 +19,10 @@ import { browserStorage } from "@/lib/browser-storage";
 import { Button } from "@/components/ui/button";
 import { chatRoute, managerRoute, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
 import { describeSubAgents, groupRequests, type RequestItem } from "@/lib/requests";
+import { partitionPinned } from "@/lib/pinned-requests";
 import { partitionSettled } from "@/lib/settled-requests";
 import { countCurrent, describeStep } from "@/lib/stages";
+import { usePinnedRequests } from "@/lib/use-pinned-requests";
 import { useSettledRequests, useShowSettled } from "@/lib/use-settled-requests";
 import { useSwipeAction } from "@/lib/use-swipe-action";
 import { cn } from "@/lib/utils";
@@ -60,7 +64,7 @@ function Group({
 }) {
   const id = useId();
   return (
-    <div aria-labelledby={id}>
+    <div role="group" aria-labelledby={id}>
       <p
         id={id}
         className={cn(
@@ -83,15 +87,19 @@ function SidebarRequestItem({
   currentId,
   showProgress,
   isSettled = false,
+  isPinned = false,
   onSettle,
   onUnsettle,
+  onTogglePin,
 }: {
   request: RequestItem;
   currentId: string | null;
   showProgress: boolean;
   isSettled?: boolean;
+  isPinned?: boolean;
   onSettle?: () => void;
   onUnsettle?: () => void;
+  onTogglePin?: () => void;
 }) {
   const progress = showProgress ? describeProgress(request) : "";
   const { icon: Icon, className } = REQUEST_ICONS[request.state];
@@ -100,51 +108,50 @@ function SidebarRequestItem({
   const settleAction = isSettled ? onUnsettle : onSettle;
   const settleLabel = isSettled ? "Un-settle" : "Settle";
   const armedLabel = isSettled ? "Release to un-settle" : "Release to settle";
+  const pinLabel = isPinned ? "Unpin" : "Pin";
+  const armedPinLabel = isPinned ? "Release to unpin" : "Release to pin";
   const { offset, dragging, ready, handlers } = useSwipeAction({
-    disabled: !settleAction,
-    onAction: () => settleAction?.(),
+    disabled: !settleAction && !onTogglePin,
+    onSwipeLeft: settleAction,
+    onSwipeRight: onTogglePin,
   });
 
   return (
     <div className="relative overflow-hidden rounded-md">
-      {settleAction && offset !== 0 && (
+      {offset !== 0 && (offset < 0 ? settleAction : onTogglePin) && (
         <div
           aria-hidden
           className={cn(
-            "pointer-events-none absolute inset-0 flex items-center justify-between rounded-md px-2 font-mono text-[10px] font-medium",
+            "pointer-events-none absolute inset-0 flex items-center rounded-md px-2 font-mono text-[10px] font-medium",
+            offset < 0 ? "justify-end" : "justify-start",
             ready
-              ? isSettled
-                ? "bg-secondary text-foreground"
-                : "bg-signal-surface text-signal-text"
+              ? offset < 0
+                ? isSettled
+                  ? "bg-secondary text-foreground"
+                  : "bg-signal-surface text-signal-text"
+                : "bg-secondary text-foreground"
               : "bg-muted text-muted-foreground",
           )}
         >
-          <span
-            className={cn(
-              "inline-flex items-center gap-1",
-              offset >= 0 ? "opacity-100" : "opacity-0",
-            )}
-          >
-            {isSettled ? (
-              <ArchiveRestore className="size-3" aria-hidden />
-            ) : (
-              <CheckCheck className="size-3" aria-hidden />
-            )}
-            {ready && offset > 0 ? armedLabel : settleLabel}
-          </span>
-          <span
-            className={cn(
-              "inline-flex items-center gap-1",
-              offset < 0 ? "opacity-100" : "opacity-0",
-            )}
-          >
-            {ready && offset < 0 ? armedLabel : settleLabel}
-            {isSettled ? (
-              <ArchiveRestore className="size-3" aria-hidden />
-            ) : (
-              <CheckCheck className="size-3" aria-hidden />
-            )}
-          </span>
+          {offset < 0 ? (
+            <span className="inline-flex items-center gap-1">
+              {ready ? armedLabel : settleLabel}
+              {isSettled ? (
+                <ArchiveRestore className="size-3" aria-hidden />
+              ) : (
+                <CheckCheck className="size-3" aria-hidden />
+              )}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1">
+              {isPinned ? (
+                <PinOff className="size-3" aria-hidden />
+              ) : (
+                <Pin className="size-3" aria-hidden />
+              )}
+              {ready ? armedPinLabel : pinLabel}
+            </span>
+          )}
         </div>
       )}
       <div
@@ -153,6 +160,7 @@ function SidebarRequestItem({
         className={cn(
           "relative flex touch-pan-y items-center gap-0.5 bg-background",
           isSettled && "bg-muted",
+          isPinned && !isSettled && "bg-secondary/40",
           dragging
             ? "select-none"
             : "motion-safe:transition-transform motion-safe:duration-150 motion-reduce:transition-none",
@@ -171,7 +179,7 @@ function SidebarRequestItem({
           )}
         >
           <Icon className={cn("size-3.5 shrink-0", progress && "mt-0.5", className)} aria-hidden />
-          <span className="min-w-0">
+          <span className="min-w-0 flex-1">
             <span className="block truncate font-sans text-[13px]">{request.title}</span>
             {progress && (
               <span className="block truncate font-mono text-[11px] text-muted-foreground">
@@ -179,6 +187,15 @@ function SidebarRequestItem({
               </span>
             )}
           </span>
+          {isPinned && (
+            <span
+              title="Pinned"
+              className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm border border-border bg-card text-muted-foreground"
+            >
+              <Pin className="size-2.5" aria-hidden />
+              <span className="sr-only">Pinned</span>
+            </span>
+          )}
         </Link>
         {settleAction && (
           <button
@@ -192,6 +209,25 @@ function SidebarRequestItem({
               <ArchiveRestore className="size-3.5" aria-hidden />
             ) : (
               <CheckCheck className="size-3.5" aria-hidden />
+            )}
+          </button>
+        )}
+        {onTogglePin && (
+          <button
+            type="button"
+            aria-label={`${pinLabel}: ${request.title}`}
+            title={`${pinLabel}: ${request.title}`}
+            aria-pressed={isPinned}
+            onClick={onTogglePin}
+            className={cn(
+              "relative z-10 mr-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal",
+              isPinned && !isSettled && "text-foreground",
+            )}
+          >
+            {isPinned ? (
+              <PinOff className="size-3.5" aria-hidden />
+            ) : (
+              <Pin className="size-3.5" aria-hidden />
             )}
           </button>
         )}
@@ -239,13 +275,33 @@ export function RequestSidebar({
   }, [width]);
   const isOpened = useOpenedRequests(requests, isSampleMode, currentId);
   const { state: settledState, settle, unsettle } = useSettledRequests(isSampleMode);
+  const {
+    state: pinnedState,
+    pin,
+    unpin,
+    toggle: togglePin,
+    isPinned,
+  } = usePinnedRequests(isSampleMode);
   const [showSettled, setShowSettled] = useShowSettled();
   const [settledNotice, setSettledNotice] = useState<{ id: string; title: string } | null>(null);
+  const [pinnedNotice, setPinnedNotice] = useState<{
+    id: string;
+    title: string;
+    pinned: boolean;
+  } | null>(null);
   const { active, settled } = useMemo(
     () => partitionSettled(requests, settledState),
     [requests, settledState],
   );
-  const groups = useMemo(() => groupRequests(active, isOpened), [active, isOpened]);
+  const { pinned, others } = useMemo(
+    () => partitionPinned(active, pinnedState),
+    [active, pinnedState],
+  );
+  const settleableIds = useMemo(() => {
+    const all = groupRequests(active, isOpened);
+    return new Set([...all.needsYou, ...all.done].map((request) => request.id));
+  }, [active, isOpened]);
+  const groups = useMemo(() => groupRequests(others, isOpened), [others, isOpened]);
   const doneIds = useMemo(
     () => new Set(groupRequests(requests, isOpened).done.map((request) => request.id)),
     [requests, isOpened],
@@ -254,6 +310,26 @@ export function RequestSidebar({
     () => (workspaces ?? []).filter((item) => item.factory.status !== "archived"),
     [workspaces],
   );
+
+  const handleSettle = (request: RequestItem) => {
+    settle(request);
+    setSettledNotice({ id: request.id, title: request.title });
+  };
+  const handleUnsettle = (request: RequestItem) => {
+    unsettle(request.id);
+    setSettledNotice((current) => (current?.id === request.id ? null : current));
+  };
+  const handleTogglePin = (request: RequestItem) => {
+    const nextPinned = !isPinned(request.id);
+    togglePin(request.id);
+    setPinnedNotice({ id: request.id, title: request.title, pinned: nextPinned });
+  };
+  const handleUndoPin = () => {
+    if (!pinnedNotice) return;
+    if (pinnedNotice.pinned) unpin(pinnedNotice.id);
+    else pin(pinnedNotice.id);
+    setPinnedNotice(null);
+  };
 
   return (
     <>
@@ -367,6 +443,23 @@ export function RequestSidebar({
               )}
             </Group>
           )}
+          {pinned.length > 0 && (
+            <Group title="Pinned" count={pinned.length}>
+              {pinned.map((request) => (
+                <SidebarRequestItem
+                  key={request.id}
+                  request={request}
+                  currentId={currentId}
+                  showProgress
+                  isPinned
+                  onSettle={
+                    settleableIds.has(request.id) ? () => handleSettle(request) : undefined
+                  }
+                  onTogglePin={() => handleTogglePin(request)}
+                />
+              ))}
+            </Group>
+          )}
           {settledNotice && (
             <div
               role="status"
@@ -387,6 +480,23 @@ export function RequestSidebar({
               </button>
             </div>
           )}
+          {pinnedNotice && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/50 px-2 py-1.5 font-mono text-[11px] text-muted-foreground"
+            >
+              <span className="min-w-0 truncate" title={pinnedNotice.title}>
+                {pinnedNotice.pinned ? "Pinned" : "Unpinned"} “{pinnedNotice.title}”
+              </span>
+              <button
+                type="button"
+                onClick={handleUndoPin}
+                className="shrink-0 underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
+              >
+                Undo
+              </button>
+            </div>
+          )}
           {groups.needsYou.length > 0 && (
             <Group title="Needs you" count={groups.needsYou.length} signal>
               {groups.needsYou.map((request) => (
@@ -395,10 +505,8 @@ export function RequestSidebar({
                   request={request}
                   currentId={currentId}
                   showProgress
-                  onSettle={() => {
-                    settle(request);
-                    setSettledNotice({ id: request.id, title: request.title });
-                  }}
+                  onSettle={() => handleSettle(request)}
+                  onTogglePin={() => handleTogglePin(request)}
                 />
               ))}
             </Group>
@@ -412,10 +520,9 @@ export function RequestSidebar({
                   currentId={currentId}
                   showProgress={!doneIds.has(request.id)}
                   isSettled
-                  onUnsettle={() => {
-                    unsettle(request.id);
-                    setSettledNotice(null);
-                  }}
+                  isPinned={isPinned(request.id)}
+                  onUnsettle={() => handleUnsettle(request)}
+                  onTogglePin={() => handleTogglePin(request)}
                 />
               ))}
             </Group>
@@ -428,6 +535,7 @@ export function RequestSidebar({
                   request={request}
                   currentId={currentId}
                   showProgress
+                  onTogglePin={() => handleTogglePin(request)}
                 />
               ))}
             </Group>
@@ -440,10 +548,8 @@ export function RequestSidebar({
                   request={request}
                   currentId={currentId}
                   showProgress={false}
-                  onSettle={() => {
-                    settle(request);
-                    setSettledNotice({ id: request.id, title: request.title });
-                  }}
+                  onSettle={() => handleSettle(request)}
+                  onTogglePin={() => handleTogglePin(request)}
                 />
               ))}
             </Group>

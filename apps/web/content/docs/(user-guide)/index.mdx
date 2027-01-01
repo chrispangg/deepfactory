@@ -9,7 +9,7 @@ Run the exact same GitOps factory definition (`factory.yaml`, `workers/`, `runne
 
 ## Core Capabilities
 
-- **Cloud Agent Runs** — Launch sandboxed coding agents (`claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, or custom CLIs) with live SSE transcripts, changes grouped by file, multi-turn follow-ups, cooperative cancellation, structured `AskUserQuestion` cards with a `(Recommended)` option for every question, opt-in pull request delivery across GitHub, GitLab, and Azure DevOps, and browser-local settling of finished or done rows behind **Show settled**.
+- **Cloud Agent Runs** — Launch sandboxed coding agents (`claude-code`, `codex`, `opencode`, `gemini-cli`, `pi`, `mock`, or custom CLIs) with live SSE transcripts, changes grouped by file, multi-turn follow-ups, cooperative cancellation, structured `AskUserQuestion` cards with a `(Recommended)` option for every question, opt-in pull request delivery across GitHub, GitLab, and Azure DevOps, browser-local settling of finished or done rows behind **Show settled**, and pinning sidebar requests to a **Pinned** group at the top.
 - **Factory Manager** — Run an always-available, non-blocking [Factory Manager](/docs/cloud-runs/factory-manager) at `/manager` for incoming work and factory health; it dispatches independent background workers and Blueprints, aggregates human approval gates in a docked bar, and inspects workers inline. Drive it remotely with `deepfactory factory`, `task`, `runs`, `library`, `gate`, and `inbox` (Factory-scoped keys, JSON/jq, cursor pagination, idempotency, and `--exit-codes=agent`).
 - **Blueprints & Human Gates** — Execute durable database-backed multi-stage DAGs as Blueprint Runs (unified Runs with `kind: "blueprint"`, alongside Agent Runs `kind: "agent"`, decoupled from Task Board Tasks that link `0..N` top-level Runs) with nested scopes, [stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time), a Factory Foreman agent coordinating transitions and ad-hoc questions, per-worker sessions shown in the Blueprint Run's **Sessions** strip, and stateless human approval gates.
 - **Factories in Repos** — Keep a factory in a repo's `factory/` folder, and runs on that repo [use it within the server's limits](/docs/foundry-config/repo-factories).
@@ -23,7 +23,7 @@ The bundled Web Control Plane serves on port `4310` alongside the REST API, SSE 
 
 | Route | Purpose |
 | --- | --- |
-| `/` | Start a run, see what needs you, settle done or finished requests (with the **Show settled** toggle tucked at the bottom of the sidebar), and approve Blueprint gates |
+| `/` | Start a run, see what needs you, settle done or finished requests (with the **Show settled** toggle tucked at the bottom of the sidebar), pin requests in the sidebar, and approve Blueprint gates |
 | `/onboarding` | First-run setup wizard: add a provider key, test it, and choose the default agent and model. Skippable; shown only to an admin when sign-in is on |
 | `/manager?id=<id>` | Coordinate incoming work and factory health in a persistent Factory Manager chat for a factory, with async Agent Runs, Blueprint Runs, docked multi-gate approvals, and an inline worker inspector |
 | `/chat?id=<id>` | Follow one Agent Run or Blueprint Run as a chat, review its changes, reply, approve, move it to a factory, or stop it |
