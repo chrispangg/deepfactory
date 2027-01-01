@@ -160,6 +160,7 @@ describe("the server's version", () => {
           "repo-filter",
           "cursor-pagination",
           "idempotency-keys",
+          "audit-log",
           "manager",
           "foreman",
           "notifications",

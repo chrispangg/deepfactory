@@ -266,6 +266,57 @@ describe("Better Auth accounts, invitations and personal API keys", () => {
     }
   });
 
+  test("failed and disabled sign-in attempts are audited without passwords", async () => {
+    const ctx = buildServer();
+    try {
+      const adminCookie = await bootstrapAdmin(ctx);
+      const invite = await createInvite(ctx, adminCookie, { email: "member@example.com", role: "member" });
+      const memberSignup = await ctx.request("/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { cookie: `df_invite=${encodeURIComponent(String(invite.body.token))}` },
+        body: JSON.stringify({ email: "member@example.com", password: "password123", name: "Member" }),
+      });
+      expect(memberSignup.status).toBe(200);
+
+      const wrong = await ctx.request("/api/auth/sign-in/email", {
+        method: "POST",
+        body: JSON.stringify({ email: "member@example.com", password: "wrong-password-xyz" }),
+      });
+      expect(wrong.status).toBeGreaterThanOrEqual(400);
+
+      const users = await ctx.request("/api/v1/users", { headers: { cookie: adminCookie } });
+      const member = (users.body.users as Array<{ id: string; email: string }>).find(
+        (user) => user.email === "member@example.com",
+      )!;
+      expect((await ctx.request(`/api/v1/users/${member.id}`, {
+        method: "PATCH",
+        headers: { cookie: adminCookie },
+        body: JSON.stringify({ disabled: true }),
+      })).status).toBe(200);
+
+      const disabled = await ctx.request("/api/auth/sign-in/email", {
+        method: "POST",
+        body: JSON.stringify({ email: "member@example.com", password: "password123" }),
+      });
+      expect(disabled.status).toBeGreaterThanOrEqual(400);
+
+      const audit = await ctx.request("/api/v1/admin/audit?limit=100", {
+        headers: { cookie: adminCookie },
+      });
+      expect(audit.status, JSON.stringify(audit.body)).toBe(200);
+      const actions = (audit.body.events as Array<{ action: string }>).map((event) => event.action);
+      expect(actions).toContain("auth.signup");
+      expect(actions).toContain("user.disabled");
+      expect(actions).toContain("auth.sign_in_failed");
+      expect(actions).toContain("auth.sign_in_denied");
+      const text = JSON.stringify(audit.body);
+      expect(text).not.toContain("password123");
+      expect(text).not.toContain("wrong-password-xyz");
+    } finally {
+      ctx.close();
+    }
+  });
+
   test("admin users/invitations routes are admin-only and members can run tasks", async () => {
     const ctx = buildServer();
     try {

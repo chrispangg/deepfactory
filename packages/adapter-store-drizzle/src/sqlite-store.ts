@@ -67,6 +67,9 @@ import type {
   NotificationDeliveryInput,
   NotificationDeliveryFailure,
   NotificationDeliveryCompletion,
+  AuditEventRecord,
+  AuditEventInput,
+  AuditEventListFilter,
   PageCursor,
   FactoryDefinitionMode,
   FactoryKind,
@@ -690,6 +693,30 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
 );
 CREATE INDEX IF NOT EXISTS idx_notification_deliveries_sub_created ON notification_deliveries (subscription_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notification_deliveries_status_next ON notification_deliveries (status, next_attempt_at);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  actor_user_id TEXT,
+  actor_name TEXT,
+  actor_email TEXT,
+  actor_role TEXT,
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id TEXT,
+  factory_id TEXT,
+  organization_id TEXT,
+  team_id TEXT,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  user_agent TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events (created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_factory ON audit_events (factory_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_org ON audit_events (organization_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_team ON audit_events (team_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_action ON audit_events (action, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_actor ON audit_events (actor_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_target ON audit_events (target_type, target_id, created_at DESC);
 `;
 
 const EXTRA_FACTORY_COLUMNS: Array<[string, string]> = [
@@ -2090,6 +2117,34 @@ function createSqliteTenancyStore(sqlite: Database): TenancyStore {
     },
   };
   return store;
+}
+
+function mapAuditEventRow(row: Record<string, unknown>): AuditEventRecord {
+  let metadata: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(String(row.metadata_json ?? "{}"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      metadata = parsed as Record<string, unknown>;
+    }
+  } catch {
+    metadata = {};
+  }
+  return {
+    id: String(row.id),
+    timestamp: String(row.created_at),
+    ...(row.actor_user_id != null ? { actorUserId: String(row.actor_user_id) } : {}),
+    ...(row.actor_name != null ? { actorName: String(row.actor_name) } : {}),
+    ...(row.actor_email != null ? { actorEmail: String(row.actor_email) } : {}),
+    ...(row.actor_role != null ? { actorRole: String(row.actor_role) } : {}),
+    action: String(row.action),
+    targetType: String(row.target_type),
+    ...(row.target_id != null ? { targetId: String(row.target_id) } : {}),
+    ...(row.factory_id != null ? { factoryId: String(row.factory_id) } : {}),
+    ...(row.organization_id != null ? { organizationId: String(row.organization_id) } : {}),
+    ...(row.team_id != null ? { teamId: String(row.team_id) } : {}),
+    metadata,
+    ...(row.user_agent != null ? { userAgent: String(row.user_agent) } : {}),
+  };
 }
 
 function mapNotificationSubscriptionRow(row: Record<string, unknown>): NotificationSubscriptionRecord {
@@ -5039,6 +5094,115 @@ export class SqliteStateStore implements StateStore {
       };
     });
     return tx.immediate();
+  }
+
+  async appendAuditEvent(input: AuditEventInput): Promise<AuditEventRecord> {
+    const id = input.id ?? `aud_${randomUUID().replaceAll("-", "")}`;
+    const timestamp = normalizeIso(input.timestamp ?? new Date().toISOString());
+    this.sqlite
+      .query(
+        `INSERT INTO audit_events
+         (id, created_at, actor_user_id, actor_name, actor_email, actor_role, action, target_type, target_id, factory_id, organization_id, team_id, metadata_json, user_agent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        timestamp,
+        input.actorUserId ?? null,
+        input.actorName ?? null,
+        input.actorEmail ?? null,
+        input.actorRole ?? null,
+        input.action,
+        input.targetType,
+        input.targetId ?? null,
+        input.factoryId ?? null,
+        input.organizationId ?? null,
+        input.teamId ?? null,
+        JSON.stringify(input.metadata ?? {}),
+        input.userAgent ?? null,
+      );
+    return (await this.getAuditEvent(id))!;
+  }
+
+  async getAuditEvent(id: string): Promise<AuditEventRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string]>(
+        `SELECT * FROM audit_events WHERE id = ? LIMIT 1`,
+      )
+      .get(id);
+    return row ? mapAuditEventRow(row) : null;
+  }
+
+  async listAuditEvents(filter: AuditEventListFilter = {}): Promise<AuditEventRecord[]> {
+    const conds: string[] = [];
+    const params: unknown[] = [];
+    if (filter.action) {
+      if (filter.action.endsWith(".")) {
+        conds.push("action LIKE ? ESCAPE '\\'");
+        params.push(`${filter.action.replace(/[\\%_]/g, "\\$&")}%`);
+      } else {
+        conds.push("action = ?");
+        params.push(filter.action);
+      }
+    }
+    if (filter.actorUserId) {
+      conds.push("actor_user_id = ?");
+      params.push(filter.actorUserId);
+    }
+    if (filter.actor) {
+      conds.push(
+        "(lower(COALESCE(actor_user_id, '')) LIKE ? OR lower(COALESCE(actor_name, '')) LIKE ? OR lower(COALESCE(actor_email, '')) LIKE ? OR lower(COALESCE(actor_role, '')) LIKE ?)",
+      );
+      const needle = `%${filter.actor.toLowerCase()}%`;
+      params.push(needle, needle, needle, needle);
+    }
+    if (filter.targetType) {
+      conds.push("target_type = ?");
+      params.push(filter.targetType);
+    }
+    if (filter.targetId) {
+      conds.push("target_id = ?");
+      params.push(filter.targetId);
+    }
+    if (filter.factoryId) {
+      conds.push("factory_id = ?");
+      params.push(filter.factoryId);
+    }
+    if (filter.organizationId) {
+      conds.push("organization_id = ?");
+      params.push(filter.organizationId);
+    }
+    if (filter.teamId) {
+      conds.push("team_id = ?");
+      params.push(filter.teamId);
+    }
+    if (filter.excludeFactoryScoped) {
+      conds.push("factory_id IS NULL");
+    }
+    if (filter.since) {
+      conds.push("created_at >= ?");
+      params.push(normalizeIso(filter.since));
+    }
+    if (filter.until) {
+      conds.push("created_at <= ?");
+      params.push(normalizeIso(filter.until));
+    }
+    if (filter.cursor) {
+      conds.push("(created_at < ? OR (created_at = ? AND id < ?))");
+      params.push(
+        normalizeIso(filter.cursor.timestamp),
+        normalizeIso(filter.cursor.timestamp),
+        filter.cursor.id,
+      );
+    }
+    const where = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
+    const limit = Math.max(1, Math.min(Math.floor(filter.limit ?? 50), 200));
+    const rows = this.sqlite
+      .query<Record<string, unknown>, any[]>(
+        `SELECT * FROM audit_events ${where} ORDER BY created_at DESC, id DESC LIMIT ?`,
+      )
+      .all(...(params as any[]), limit);
+    return rows.map(mapAuditEventRow);
   }
 
   async createNotificationSubscription(

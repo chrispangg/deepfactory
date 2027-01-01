@@ -776,6 +776,35 @@ export const notificationDeliveries = sqliteTable(
   ],
 );
 
+export const auditEvents = sqliteTable(
+  "audit_events",
+  {
+    id: text("id").primaryKey(),
+    createdAt: text("created_at").notNull(),
+    actorUserId: text("actor_user_id"),
+    actorName: text("actor_name"),
+    actorEmail: text("actor_email"),
+    actorRole: text("actor_role"),
+    action: text("action").notNull(),
+    targetType: text("target_type").notNull(),
+    targetId: text("target_id"),
+    factoryId: text("factory_id"),
+    organizationId: text("organization_id"),
+    teamId: text("team_id"),
+    metadataJson: text("metadata_json").notNull().default("{}"),
+    userAgent: text("user_agent"),
+  },
+  (t) => [
+    index("idx_audit_events_created").on(t.createdAt, t.id),
+    index("idx_audit_events_factory").on(t.factoryId, t.createdAt),
+    index("idx_audit_events_org").on(t.organizationId, t.createdAt),
+    index("idx_audit_events_team").on(t.teamId, t.createdAt),
+    index("idx_audit_events_action").on(t.action, t.createdAt),
+    index("idx_audit_events_actor").on(t.actorUserId, t.createdAt),
+    index("idx_audit_events_target").on(t.targetType, t.targetId, t.createdAt),
+  ],
+);
+
 export const betterAuthSchema = {
   user: authUsers,
   session: authSessions,

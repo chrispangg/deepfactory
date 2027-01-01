@@ -1386,6 +1386,62 @@ export interface CanonicalOutboundEvent {
   data: Record<string, unknown>;
 }
 
+// ---------------------------------------------------------------------------
+// Security Audit Log
+// ---------------------------------------------------------------------------
+
+export interface AuditEventRecord {
+  id: string;
+  timestamp: string;
+  actorUserId?: string;
+  actorName?: string;
+  actorEmail?: string;
+  actorRole?: string;
+  action: string;
+  targetType: string;
+  targetId?: string;
+  factoryId?: string;
+  organizationId?: string;
+  teamId?: string;
+  metadata: Record<string, unknown>;
+  userAgent?: string;
+}
+
+export interface AuditEventInput {
+  id?: string;
+  timestamp?: string;
+  actorUserId?: string;
+  actorName?: string;
+  actorEmail?: string;
+  actorRole?: string;
+  action: string;
+  targetType: string;
+  targetId?: string;
+  factoryId?: string;
+  organizationId?: string;
+  teamId?: string;
+  metadata?: Record<string, unknown>;
+  userAgent?: string;
+}
+
+export interface AuditEventListFilter {
+  action?: string;
+  /** Matches actor user id, name, or email (case-insensitive substring). */
+  actor?: string;
+  actorUserId?: string;
+  targetType?: string;
+  targetId?: string;
+  factoryId?: string;
+  organizationId?: string;
+  teamId?: string;
+  /** When true, excludes events tied to a specific Factory (no Factory content leakage). */
+  excludeFactoryScoped?: boolean;
+  since?: string;
+  until?: string;
+  cursor?: { id: string; timestamp: string };
+  limit?: number;
+}
+
 export interface IdempotencyKeyRecord {
   /** Scoped principal identity (auth user/role/factories or credential fingerprint). */
   principal: string;
@@ -1891,6 +1947,10 @@ export interface StateStore {
   ): Promise<NotificationDeliveryRecord | null>;
   /** Atomically increments and returns the per-Factory outbound event sequence. */
   nextNotificationSequence?(factoryId: string): Promise<number>;
+
+  // Durable append-only security audit log (SQLite and PostgreSQL stores implement these).
+  appendAuditEvent(input: AuditEventInput): Promise<AuditEventRecord>;
+  listAuditEvents(filter?: AuditEventListFilter): Promise<AuditEventRecord[]>;
 
   createFactory(
     factory: Omit<FactoryRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },

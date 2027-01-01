@@ -42,6 +42,7 @@ import type {
   NotificationKind,
   NotificationSubscriptionRecord,
   CanonicalOutboundEvent,
+  AuditEventListFilter,
 } from "@deepagentsdk/factory-protocol";
 import {
   decodePageCursor,
@@ -73,6 +74,7 @@ import {
   type RunBudgetConfig,
 } from "./auth-guardrails.ts";
 import { createAccountsService, INVITE_COOKIE_NAME } from "./accounts.ts";
+import { recordAuditEvent, sanitizeAuditEvent } from "./audit-log.ts";
 import packageJson from "../package.json";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
@@ -212,6 +214,7 @@ const BASE_API_FEATURES = [
   "repo-filter",
   "cursor-pagination",
   "idempotency-keys",
+  "audit-log",
 ] as const;
 
 const CODE_HOSTS = ["github", "gitlab", "azure-devops", "origin", "bitbucket"] as const;
@@ -1578,6 +1581,8 @@ interface ProviderApiContext {
   fetchImpl?: typeof fetch;
   /** Registered harness ids: the six built-ins plus any custom harness from runtime.yaml. */
   harnessIds: readonly string[];
+  /** Appends a redacted audit event without credential values. */
+  onAudit?: (action: string, provider: string, metadata?: Record<string, unknown>) => Promise<unknown>;
 }
 
 function providerActor(principal: AuthenticatedPrincipal | null): string {
@@ -1616,6 +1621,7 @@ async function handleProviderCredentialsApi(
     try {
       const result = store.rotate();
       console.info(`[providers] rotate provider=- actor=${actor} outcome=ok rotated=${result.rotated}`);
+      await ctx.onAudit?.("provider.key_rotated", "-", { rotated: result.rotated });
       return jsonResponse({ ok: true, rotated: result.rotated, activeKid: result.activeKid });
     } catch (err) {
       if (err instanceof ProviderCredentialError) return providerStorageFailure("rotate", "-", actor, err);
@@ -1679,6 +1685,7 @@ async function handleProviderCredentialsApi(
       throw err;
     }
     console.info(`[providers] defaults provider=- actor=${actor} outcome=stored`);
+    await ctx.onAudit?.("provider.defaults_updated", "-", { cleared: harnessRaw === null });
     return jsonResponse({ defaults: providerDefaultsPayload(store) });
   }
 
@@ -1706,6 +1713,7 @@ async function handleProviderCredentialsApi(
         throw err;
       }
       console.info(`[providers] set provider=${id} actor=${actor} outcome=stored`);
+      await ctx.onAudit?.("provider.credential_set", id, { masked: providerRow(store, id).masked });
       return jsonResponse({ provider: providerRow(store, id) });
     }
 
@@ -1729,6 +1737,7 @@ async function handleProviderCredentialsApi(
         throw err;
       }
       console.info(`[providers] setDefaultModel provider=${id} actor=${actor} outcome=stored`);
+      await ctx.onAudit?.("provider.default_model_updated", id, { defaultModel: rawModel ?? null });
       return jsonResponse({ provider: providerRow(store, id) });
     }
 
@@ -1748,6 +1757,7 @@ async function handleProviderCredentialsApi(
         return jsonResponse({ error }, 404);
       }
       console.info(`[providers] remove provider=${id} actor=${actor} outcome=removed`);
+      await ctx.onAudit?.("provider.credential_removed", id);
       return jsonResponse({ ok: true, provider: providerRow(store, id) });
     }
 
@@ -1789,6 +1799,11 @@ async function handleProviderCredentialsApi(
     if (!result.ok) {
       console.warn(`[providers] test failed provider=${id} status=${result.status ?? "network"}`);
     }
+    await ctx.onAudit?.("provider.test_run", id, {
+      ok: result.ok,
+      persisted,
+      ...(result.status !== undefined ? { status: result.status } : {}),
+    });
     return jsonResponse({
       ok: result.ok,
       persisted,
@@ -3548,7 +3563,34 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     // Better Auth routes (/api/auth/sign-in/*, /api/auth/sign-up/*, /api/auth/callback/*,
     // /api/auth/get-session, /api/auth/sign-out, /api/auth/change-password, ...).
     if (pathname.startsWith("/api/auth/")) {
-      return accounts.handleAuthRequest(req);
+      const isSignInAttempt =
+        req.method === "POST" &&
+        (pathname === "/api/auth/sign-in/email" || pathname === "/api/auth/sign-in/social");
+      let attemptedEmail: string | undefined;
+      if (isSignInAttempt) {
+        try {
+          const body = (await req.clone().json()) as { email?: unknown };
+          if (typeof body.email === "string") attemptedEmail = body.email.trim().toLowerCase();
+        } catch {
+          // Never log request bodies or passwords.
+        }
+      }
+      const authResponse = await accounts.handleAuthRequest(req);
+      if (isSignInAttempt && !authResponse.ok) {
+        await recordAuditEvent(deps.stateStore, {
+          action: "auth.sign_in_failed",
+          targetType: "user",
+          ...(attemptedEmail ? { targetId: attemptedEmail, actorEmail: attemptedEmail } : {}),
+          ...(req.headers.get("user-agent")
+            ? { userAgent: req.headers.get("user-agent")!.slice(0, 200) }
+            : {}),
+          metadata: {
+            method: pathname.endsWith("/social") ? "social" : "password",
+            status: authResponse.status,
+          },
+        });
+      }
+      return authResponse;
     }
 
     // Static Fumadocs search index (public documentation asset under /api/search)
@@ -3571,6 +3613,24 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         );
       }
     }
+    const auditActor = () => {
+      if (authConfig.enabled && principal) {
+        return {
+          actorUserId: principal.userId,
+          actorName: principal.name ?? principal.user,
+          actorEmail: principal.email ?? undefined,
+          actorRole: principal.role,
+        };
+      }
+      return { actorUserId: "local-user", actorName: "local-user", actorRole: "local" };
+    };
+    const requestUserAgent = req.headers.get("user-agent")?.slice(0, 200);
+    const audit = (input: Parameters<typeof recordAuditEvent>[1]) =>
+      recordAuditEvent(deps.stateStore, {
+        ...auditActor(),
+        ...input,
+        ...(requestUserAgent ? { userAgent: requestUserAgent } : {}),
+      });
     /** With sign-in on, the name always comes from the signed-in account, so nobody can write as someone else. */
     const getAuthor = (claimed: string | undefined) => principal?.user ?? (claimed?.trim() || undefined);
     const authFailure = (result: AuthorizationDenied) =>
@@ -3631,6 +3691,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
         try {
           const created = await accounts.createPersonalApiKey(principal.userId, body.name ?? "");
+          await audit({
+            action: "api_key.created",
+            targetType: "api_key",
+            targetId: created.id,
+            metadata: { name: created.name, keyPrefix: created.keyPrefix },
+          });
           return jsonResponse({
             apiKey: { ...created, lastUsedAt: undefined },
             key: created.key,
@@ -3655,6 +3721,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const id = decodeURIComponent(accountApiKeyMatch[1]!);
       const revoked = await accounts.revokePersonalApiKey(principal.userId, id);
       if (!revoked) return jsonResponse({ error: "API key not found." }, 404);
+      await audit({ action: "api_key.revoked", targetType: "api_key", targetId: id });
       return jsonResponse({ ok: true });
     }
 
@@ -3873,6 +3940,23 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         ...(input.invitedBy ? { invitedBy: input.invitedBy } : {}),
         ...(expiresAt ? { expiresAt } : {}),
       });
+      await audit({
+        action: "invitation.created",
+        targetType: "invitation",
+        targetId: record.id,
+        ...(input.targetType === "factory"
+          ? { factoryId: input.targetId }
+          : input.targetType === "team"
+            ? { teamId: input.targetId }
+            : { organizationId: input.targetId }),
+        metadata: {
+          scope: input.targetType,
+          targetId: input.targetId,
+          role: input.role,
+          email: record.email,
+          ...(expiresAt ? { expiresAt } : {}),
+        },
+      });
       return jsonResponse(
         {
           invitation: publicScopedInvitation(record),
@@ -4027,6 +4111,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         ...(actorId ? { createdBy: actorId } : {}),
       });
       if (actorId) await tenancy.upsertOrganizationMember(organization.id, actorId, "owner");
+      await audit({
+        action: "organization.created",
+        targetType: "organization",
+        targetId: organization.id,
+        organizationId: organization.id,
+        metadata: { name: organization.name, ...(organization.slug ? { slug: organization.slug } : {}) },
+      });
       return jsonResponse({ organization: { ...organization, role: "owner" } }, 201);
     }
 
@@ -4109,6 +4200,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           }
         }
         const updated = await tenancy.updateOrganization(orgId, patch);
+        await audit({
+          action: "organization.updated",
+          targetType: "organization",
+          targetId: orgId,
+          organizationId: orgId,
+          metadata: { fields: Object.keys(patch), name: updated?.name, ...(updated?.slug ? { slug: updated.slug } : {}) },
+        });
         return jsonResponse({ organization: updated });
       }
       if (req.method === "DELETE") {
@@ -4123,6 +4221,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           );
         }
         await tenancy.deleteOrganization(orgId);
+        await audit({
+          action: "organization.deleted",
+          targetType: "organization",
+          targetId: orgId,
+          organizationId: orgId,
+          metadata: { name: org.name },
+        });
         return jsonResponse({ ok: true });
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
@@ -4255,6 +4360,22 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             ? { defaultFactoryDefinition: defaultDefinitionPatch }
             : {}),
         });
+        await audit({
+          action: "organization.factory_definition_updated",
+          targetType: "organization",
+          targetId: orgId,
+          organizationId: orgId,
+          metadata: {
+            definitionSaved: defaultDefinitionPatch !== undefined,
+            ...(defaultDefinitionPatch ? {
+              factoryName: defaultDefinitionPatch.factoryName,
+              snapshotId: defaultDefinitionPatch.snapshotId,
+            } : defaultDefinitionPatch === null ? { cleared: true } : {}),
+            ...(typeof toggleRaw === "boolean"
+              ? { allowTeamDefinitionOverride: toggleRaw }
+              : {}),
+          },
+        });
         const payload = await organizationFactoryPayload(orgId);
         return jsonResponse({
           ok: true,
@@ -4332,6 +4453,18 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           }
         }
         const member = await tenancy.upsertOrganizationMember(orgId, targetUserId, body.role);
+        await audit({
+          action: existing ? "organization.member_role_changed" : "organization.member_added",
+          targetType: "organization_member",
+          targetId: targetUserId,
+          organizationId: orgId,
+          metadata: {
+            userId: targetUserId,
+            fromRole: existing?.role,
+            toRole: body.role,
+            ownershipChanged: existing?.role === "owner" || body.role === "owner",
+          },
+        });
         return jsonResponse({ member });
       }
       if (req.method === "DELETE") {
@@ -4342,6 +4475,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           }
         }
         await tenancy.removeOrganizationMember(orgId, targetUserId);
+        await audit({
+          action: "organization.member_removed",
+          targetType: "organization_member",
+          targetId: targetUserId,
+          organizationId: orgId,
+          metadata: { userId: targetUserId, role: existing.role, selfLeave: isSelfLeave },
+        });
         return jsonResponse({ ok: true });
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
@@ -4403,6 +4543,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const revoked = await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
       if (!revoked) return jsonResponse({ error: "Pending invitation not found." }, 404);
+      await audit({
+        action: orgInviteRevokeMatch[3] === "regenerate" ? "invitation.regenerated" : "invitation.revoked",
+        targetType: "invitation",
+        targetId: inviteId,
+        organizationId: orgId,
+        metadata: { scope: "organization", targetId: orgId, email: invite.email, role: invite.role },
+      });
       return jsonResponse({ ok: true });
     }
 
@@ -4452,6 +4599,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
         const team = await tenancy.createTeam({ organizationId: orgId, name: body.name.trim() });
         if (actorId) await tenancy.upsertTeamMember(team.id, actorId, "admin");
+        await audit({
+          action: "team.created",
+          targetType: "team",
+          targetId: team.id,
+          organizationId: orgId,
+          teamId: team.id,
+          metadata: { name: team.name, organizationId: orgId },
+        });
         return jsonResponse({ team: { ...team, role: "admin" } }, 201);
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
@@ -4490,7 +4645,16 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if (typeof body.name !== "string" || !body.name.trim()) {
           return jsonResponse({ error: "Field 'name' must be a non-empty string." }, 400);
         }
-        return jsonResponse({ team: await tenancy.updateTeam(teamId, { name: body.name.trim() }) });
+        const updatedTeam = await tenancy.updateTeam(teamId, { name: body.name.trim() });
+        await audit({
+          action: "team.updated",
+          targetType: "team",
+          targetId: teamId,
+          organizationId: team.organizationId,
+          teamId,
+          metadata: { fromName: team.name, toName: updatedTeam?.name },
+        });
+        return jsonResponse({ team: updatedTeam });
       }
       if (req.method === "DELETE") {
         if (!canManageTeam(team)) {
@@ -4504,6 +4668,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           );
         }
         await tenancy.deleteTeam(teamId);
+        await audit({
+          action: "team.deleted",
+          targetType: "team",
+          targetId: teamId,
+          organizationId: team.organizationId,
+          teamId,
+          metadata: { name: team.name },
+        });
         return jsonResponse({ ok: true });
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
@@ -4624,6 +4796,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         await tenancy.saveTeamFactoryOverride(team.id, team.organizationId, {
           factoryDefinition: definitionPatch,
         });
+        await audit({
+          action: "team.factory_definition_updated",
+          targetType: "team",
+          targetId: team.id,
+          organizationId: team.organizationId,
+          teamId: team.id,
+          metadata: {
+            definitionSaved: true,
+            ...(definitionPatch ? {
+              factoryName: definitionPatch.factoryName,
+              snapshotId: definitionPatch.snapshotId,
+            } : { cleared: true }),
+          },
+        });
         const payload = await teamFactoryPayload(team);
         return jsonResponse({
           ok: true,
@@ -4654,6 +4840,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
         await tenancy.saveTeamFactoryOverride(team.id, team.organizationId, {
           factoryDefinition: null,
+        });
+        await audit({
+          action: "team.factory_definition_updated",
+          targetType: "team",
+          targetId: team.id,
+          organizationId: team.organizationId,
+          teamId: team.id,
+          metadata: { definitionSaved: true, cleared: true },
         });
         const payload = await teamFactoryPayload(team);
         return jsonResponse({
@@ -4716,6 +4910,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
         if (!userId) return jsonResponse({ error: "Field 'userId' or 'email' is required." }, 400);
         const member = await tenancy.upsertTeamMember(teamId, userId, role);
+        await audit({
+          action: "team.member_added",
+          targetType: "team_member",
+          targetId: userId,
+          organizationId: team.organizationId,
+          teamId,
+          metadata: { userId, role },
+        });
         return jsonResponse({ member }, 201);
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
@@ -4749,7 +4951,16 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             return jsonResponse({ error: "At least one team admin is required.", code: "LAST_ADMIN" }, 409);
           }
         }
-        return jsonResponse({ member: await tenancy.upsertTeamMember(teamId, targetUserId, body.role) });
+        const updatedMember = await tenancy.upsertTeamMember(teamId, targetUserId, body.role);
+        await audit({
+          action: "team.member_role_changed",
+          targetType: "team_member",
+          targetId: targetUserId,
+          organizationId: team.organizationId,
+          teamId,
+          metadata: { userId: targetUserId, fromRole: existing.role, toRole: body.role },
+        });
+        return jsonResponse({ member: updatedMember });
       }
       if (req.method === "DELETE") {
         if (existing.role === "admin") {
@@ -4759,6 +4970,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           }
         }
         await tenancy.removeTeamMember(teamId, targetUserId);
+        await audit({
+          action: "team.member_removed",
+          targetType: "team_member",
+          targetId: targetUserId,
+          organizationId: team.organizationId,
+          teamId,
+          metadata: { userId: targetUserId, role: existing.role, selfLeave },
+        });
         return jsonResponse({ ok: true });
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
@@ -4827,6 +5046,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if (!invite.revokedAt && !(invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now())) {
           await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
         }
+        await audit({
+          action: "invitation.regenerated",
+          targetType: "invitation",
+          targetId: inviteId,
+          organizationId: team.organizationId,
+          teamId,
+          metadata: { scope: "team", targetId: teamId, email: invite.email, role: invite.role },
+        });
         return createScopedInvitationRoute({
           targetType: "team",
           targetId: teamId,
@@ -4839,6 +5066,14 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const revoked = await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
       if (!revoked) return jsonResponse({ error: "Pending invitation not found." }, 404);
+      await audit({
+        action: "invitation.revoked",
+        targetType: "invitation",
+        targetId: inviteId,
+        organizationId: team.organizationId,
+        teamId,
+        metadata: { scope: "team", targetId: teamId, email: invite.email, role: invite.role },
+      });
       return jsonResponse({ ok: true });
     }
 
@@ -4889,6 +5124,24 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const userId = authConfig.enabled ? principal!.userId : url.searchParams.get("userId") || "local-user";
       const accepted = await applyAcceptedScopedInvitation(invite, userId);
       if (!accepted) return jsonResponse({ error: "Invitation has already been used.", code: "INVITATION_USED" }, 409);
+      await audit({
+        action: "invitation.accepted",
+        targetType: "invitation",
+        targetId: invite.id,
+        ...(invite.targetType === "factory"
+          ? { factoryId: invite.targetId }
+          : invite.targetType === "team"
+            ? { teamId: invite.targetId }
+            : { organizationId: invite.targetId }),
+        metadata: {
+          scope: invite.targetType,
+          targetId: invite.targetId,
+          role: invite.role,
+          email: invite.email,
+          acceptedBy: userId,
+          via: "api",
+        },
+      });
       return jsonResponse({
         accepted: true,
         invitation: publicScopedInvitation({ ...invite, acceptedAt: new Date().toISOString(), acceptedBy: userId }),
@@ -4981,7 +5234,22 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           userId = user.id;
         }
         if (!userId) return jsonResponse({ error: "Field 'userId' or 'email' is required." }, 400);
+        const previous = await tenancy.getFactoryMember(factoryId, userId);
         const member = await tenancy.upsertFactoryMember(factoryId, userId, body.role);
+        await audit({
+          action: previous ? "factory.member_role_changed" : "factory.member_added",
+          targetType: "factory_member",
+          targetId: userId,
+          factoryId,
+          organizationId: factory.organizationId,
+          teamId: factory.teamId,
+          metadata: {
+            userId,
+            fromRole: previous?.role,
+            toRole: body.role,
+            ownershipChanged: previous?.role === "owner" || body.role === "owner",
+          },
+        });
         return jsonResponse({ member }, 201);
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
@@ -5035,7 +5303,22 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             return jsonResponse({ error: "At least one Factory owner is required.", code: "LAST_OWNER" }, 409);
           }
         }
-        return jsonResponse({ member: await tenancy.upsertFactoryMember(factoryId, targetUserId, body.role) });
+        const updatedMember = await tenancy.upsertFactoryMember(factoryId, targetUserId, body.role);
+        await audit({
+          action: "factory.member_role_changed",
+          targetType: "factory_member",
+          targetId: targetUserId,
+          factoryId,
+          organizationId: factory.organizationId,
+          teamId: factory.teamId,
+          metadata: {
+            userId: targetUserId,
+            fromRole: existing.role,
+            toRole: body.role,
+            ownershipChanged: existing.role === "owner" || body.role === "owner",
+          },
+        });
+        return jsonResponse({ member: updatedMember });
       }
       if (req.method === "DELETE") {
         if (existing.role === "owner") {
@@ -5045,6 +5328,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           }
         }
         await tenancy.removeFactoryMember(factoryId, targetUserId);
+        await audit({
+          action: "factory.member_removed",
+          targetType: "factory_member",
+          targetId: targetUserId,
+          factoryId,
+          organizationId: factory.organizationId,
+          teamId: factory.teamId,
+          metadata: { userId: targetUserId, role: existing.role, selfLeave },
+        });
         return jsonResponse({ ok: true });
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
@@ -5118,6 +5410,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if (!invite.revokedAt && !(invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now())) {
           await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
         }
+        await audit({
+          action: "invitation.regenerated",
+          targetType: "invitation",
+          targetId: inviteId,
+          factoryId,
+          metadata: { scope: "factory", targetId: factoryId, email: invite.email, role: invite.role },
+        });
         return createScopedInvitationRoute({
           targetType: "factory",
           targetId: factoryId,
@@ -5130,6 +5429,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       const revoked = await tenancy.revokeScopedInvitation(inviteId, new Date().toISOString());
       if (!revoked) return jsonResponse({ error: "Pending invitation not found." }, 404);
+      await audit({
+        action: "invitation.revoked",
+        targetType: "invitation",
+        targetId: inviteId,
+        factoryId,
+        metadata: { scope: "factory", targetId: factoryId, email: invite.email, role: invite.role },
+      });
       return jsonResponse({ ok: true });
     }
 
@@ -5164,7 +5470,32 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         if (body.disabled !== undefined) patch.disabled = Boolean(body.disabled);
         if (typeof body.name === "string" && body.name.trim()) patch.name = body.name.trim();
         try {
+          const before = await deps.stateStore.auth?.getUser(id);
           const user = await accounts.updateUser(id, patch, principal?.userId);
+          if (before && patch.role !== undefined && patch.role !== before.role) {
+            await audit({
+              action: "user.role_changed",
+              targetType: "user",
+              targetId: id,
+              metadata: { email: before.email, fromRole: before.role, toRole: patch.role },
+            });
+          }
+          if (before && patch.disabled !== undefined && Boolean(before.disabled) !== patch.disabled) {
+            await audit({
+              action: patch.disabled ? "user.disabled" : "user.enabled",
+              targetType: "user",
+              targetId: id,
+              metadata: { email: before.email, role: before.role },
+            });
+          }
+          if (before && patch.name !== undefined && patch.name !== before.name) {
+            await audit({
+              action: "user.name_changed",
+              targetType: "user",
+              targetId: id,
+              metadata: { email: before.email },
+            });
+          }
           return jsonResponse({ user });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -5173,7 +5504,19 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       if (req.method === "DELETE") {
         try {
+          const before = await deps.stateStore.auth?.getUser(id);
           await accounts.deleteUser(id, principal?.userId);
+          await audit({
+            action: "user.deleted",
+            targetType: "user",
+            targetId: id,
+            ...(before?.email ? { actorEmail: before.email } : {}),
+            metadata: {
+              email: before?.email,
+              role: before?.role,
+              disabled: before?.disabled,
+            },
+          });
           return jsonResponse({ ok: true });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -5212,6 +5555,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             },
             principal?.userId,
           );
+          await audit({
+            action: "invitation.created",
+            targetType: "invitation",
+            targetId: created.id,
+            metadata: {
+              scope: "instance",
+              email: created.email,
+              role: created.role,
+              ...(created.expiresAt ? { expiresAt: created.expiresAt } : {}),
+            },
+          });
           return jsonResponse({
             invitation: created,
             token: created.token,
@@ -5242,11 +5596,28 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
         const created = await accounts.regenerateInvitation(id, expiresInHours);
         if (!created) return jsonResponse({ error: "Pending invitation not found." }, 404);
+        await audit({
+          action: "invitation.regenerated",
+          targetType: "invitation",
+          targetId: id,
+          metadata: { scope: "instance", email: created.email, role: created.role },
+        });
         return jsonResponse({ invitation: created, token: created.token, inviteUrl: created.inviteUrl });
       }
       if (req.method === "DELETE") {
+        const existing = await deps.stateStore.auth?.getInvitation(id);
         const revoked = await accounts.revokeInvitation(id);
         if (!revoked) return jsonResponse({ error: "Pending invitation not found." }, 404);
+        await audit({
+          action: "invitation.revoked",
+          targetType: "invitation",
+          targetId: id,
+          metadata: {
+            scope: "instance",
+            ...(existing?.email ? { email: existing.email } : {}),
+            ...(existing?.role ? { role: existing.role } : {}),
+          },
+        });
         return jsonResponse({ ok: true });
       }
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
@@ -5944,6 +6315,21 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         });
 
         const parentTask = await deps.stateStore.getBlueprintRun(answeredGate.blueprintRunId);
+        await audit({
+          action: "gate.answered",
+          targetType: "gate",
+          targetId: gateId,
+          factoryId: await resolveGateFactoryId(answeredGate),
+          metadata: {
+            blueprintRunId: answeredGate.blueprintRunId,
+            runId: answeredGate.runId,
+            stageName: answeredGate.stageName,
+            gateName: answeredGate.gateName,
+            answer: answeredGate.responseAnswer,
+            hasNote: Boolean(answeredGate.responseNote),
+            answeredBy: answeredGate.answeredBy,
+          },
+        });
         eventBus.publish({
           type: "gate_answered",
           blueprintRunId: answeredGate.blueprintRunId,
@@ -6194,10 +6580,160 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           409,
         );
       }
+      await audit({
+        action: "notification.delivery_replayed",
+        targetType: "notification_delivery",
+        targetId: deliveryId,
+        factoryId: existing.factoryId,
+        metadata: {
+          subscriptionId: existing.subscriptionId,
+          eventType: existing.eventType,
+          status: replayed.status,
+        },
+      });
       return jsonResponse({
         delivery: publicNotificationDelivery(replayed),
         id: replayed.id,
         status: replayed.status,
+      });
+    }
+
+    // === Durable security audit log (read-only, role-scoped) ===
+    const parseAuditFilters = (
+      base: AuditEventListFilter,
+    ):
+      | { ok: true; filter: AuditEventListFilter; limit: number }
+      | { ok: false; response: Response } => {
+      const filter: AuditEventListFilter = { ...base };
+      const action = url.searchParams.get("action")?.trim();
+      if (action) filter.action = action;
+      const actor = url.searchParams.get("actor")?.trim();
+      if (actor) filter.actor = actor;
+      const actorUserId = url.searchParams.get("actorUserId")?.trim();
+      if (actorUserId) filter.actorUserId = actorUserId;
+      const targetType = url.searchParams.get("targetType")?.trim();
+      if (targetType) filter.targetType = targetType;
+      const targetId = url.searchParams.get("targetId")?.trim();
+      if (targetId) filter.targetId = targetId;
+      const factoryId = url.searchParams.get("factoryId")?.trim();
+      if (factoryId) {
+        if (base.factoryId && factoryId !== base.factoryId) {
+          return {
+            ok: false,
+            response: jsonResponse(
+              { error: "Query parameter 'factoryId' must match the Factory in the path.", code: "FORBIDDEN_SCOPE" },
+              403,
+            ),
+          };
+        }
+        if (base.excludeFactoryScoped) {
+          return {
+            ok: false,
+            response: jsonResponse(
+              { error: "Factory-scoped audit events are not available on this endpoint.", code: "FORBIDDEN_SCOPE" },
+              403,
+            ),
+          };
+        }
+        filter.factoryId = factoryId;
+      }
+      const organizationId = url.searchParams.get("organizationId")?.trim();
+      if (organizationId) {
+        if (base.organizationId && organizationId !== base.organizationId) {
+          return {
+            ok: false,
+            response: jsonResponse(
+              { error: "Query parameter 'organizationId' must match the organization in the path.", code: "FORBIDDEN_SCOPE" },
+              403,
+            ),
+          };
+        }
+        filter.organizationId = organizationId;
+      }
+      const teamId = url.searchParams.get("teamId")?.trim();
+      if (teamId) filter.teamId = teamId;
+      for (const [name, key] of [["since", "since"], ["until", "until"]] as const) {
+        const raw = url.searchParams.get(name)?.trim();
+        if (!raw) continue;
+        const parsed = Date.parse(raw);
+        if (!Number.isFinite(parsed)) {
+          return {
+            ok: false,
+            response: jsonResponse(
+              { error: `Query parameter '${name}' must be an ISO-8601 timestamp.` },
+              400,
+            ),
+          };
+        }
+        filter[key] = new Date(parsed).toISOString();
+      }
+      const cursorCheck = parseListCursor(url.searchParams.get("cursor"));
+      if (!cursorCheck.ok) {
+        return { ok: false, response: jsonResponse({ error: cursorCheck.error }, 400) };
+      }
+      if (cursorCheck.cursor) {
+        if (!cursorCheck.cursor.createdAt) {
+          return {
+            ok: false,
+            response: jsonResponse(
+              { error: "Query parameter 'cursor' is not a valid audit pagination cursor." },
+              400,
+            ),
+          };
+        }
+        filter.cursor = { id: cursorCheck.cursor.id, timestamp: cursorCheck.cursor.createdAt };
+      }
+      return { ok: true, filter, limit: clampQueryLimit(url.searchParams.get("limit"), 50, 200) };
+    };
+    const auditListResponse = async (base: AuditEventListFilter) => {
+      const parsed = parseAuditFilters(base);
+      if (!parsed.ok) return parsed.response;
+      const rows = await deps.stateStore.listAuditEvents({
+        ...parsed.filter,
+        limit: parsed.limit + 1,
+      });
+      const { page, nextCursor } = splitPage(rows, parsed.limit, (event) => ({
+        id: event.id,
+        createdAt: event.timestamp,
+      }));
+      return jsonResponse({
+        events: page.map(sanitizeAuditEvent),
+        ...(nextCursor ? { nextCursor } : {}),
+      });
+    };
+
+    if (
+      (pathname === "/api/v1/admin/audit" || pathname === "/api/v1/audit") &&
+      req.method === "GET"
+    ) {
+      const adminCheck = requireAdminRole(authConfig.enabled, principal);
+      if (!adminCheck.ok) {
+        return jsonResponse({ error: adminCheck.error, code: adminCheck.code }, adminCheck.status);
+      }
+      return auditListResponse({ excludeFactoryScoped: true });
+    }
+
+    const orgAuditMatch = pathname.match(/^\/api\/v1\/organizations\/([^/]+)\/audit$/);
+    if (orgAuditMatch) {
+      if (req.method !== "GET") {
+        return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+      }
+      if (!tenancy) return tenancyUnavailable();
+      const orgId = decodeURIComponent(orgAuditMatch[1]!);
+      const org = await tenancy.getOrganization(orgId);
+      if (!org) return jsonResponse({ error: `Organization '${orgId}' not found.` }, 404);
+      if (authConfig.enabled) {
+        const orgRole = orgRoleOf(orgId);
+        if (!isInstanceAdmin && orgRole !== "owner" && orgRole !== "admin") {
+          return jsonResponse(
+            { error: "Forbidden: organization owner or admin access is required.", code: "FORBIDDEN_ROLE" },
+            403,
+          );
+        }
+      }
+      return auditListResponse({
+        organizationId: orgId,
+        excludeFactoryScoped: true,
       });
     }
 
@@ -6251,6 +6787,37 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       };
       if (!coordinatorEnabled) {
         return sendFactory({ error: "Factory Manager is disabled on this server." }, 404);
+      }
+
+      const factoryAuditMatch = factoryApiPath.match(/^\/api\/v1\/factories\/([^/]+)\/audit$/);
+      if (factoryAuditMatch) {
+        if (req.method !== "GET") {
+          return sendFactory({ error: `Method ${req.method} not allowed.` }, 405);
+        }
+        const factoryId = decodeURIComponent(factoryAuditMatch[1]!);
+        const factory = await deps.stateStore.getFactory(factoryId);
+        if (!factory) {
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
+        }
+        if (authConfig.enabled) {
+          const role = factoryMemberRole(factoryId);
+          if (!role) {
+            return sendFactory(
+              { error: "Forbidden: Factory membership is required.", code: "FORBIDDEN_SCOPE" },
+              403,
+            );
+          }
+          if (role !== "owner" && role !== "approver") {
+            return sendFactory(
+              {
+                error: "Forbidden: Factory owner or approver access is required to read audit events.",
+                code: "FORBIDDEN_ROLE",
+              },
+              403,
+            );
+          }
+        }
+        return auditListResponse({ factoryId });
       }
 
       // === Outbound webhook notifications (`/api/v1/factories/:id/notifications`) ===
@@ -6382,6 +6949,20 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             kind: created.kind,
             url: created.url,
           });
+          await audit({
+            action: "notification.subscription_created",
+            targetType: "notification_subscription",
+            targetId: created.id,
+            factoryId,
+            metadata: {
+              kind: created.kind,
+              name: created.name,
+              format: created.format,
+              events: created.events,
+              enabled: created.enabled,
+              hasSecret: Boolean(created.secretCiphertext),
+            },
+          });
           return sendFactory(
             {
               subscription: publicNotificationSubscription(created),
@@ -6411,6 +6992,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
         try {
           const delivery = await notificationDispatcher.sendTest(subscription.id);
+          await audit({
+            action: "notification.test_sent",
+            targetType: "notification_subscription",
+            targetId: subscription.id,
+            factoryId,
+            metadata: { deliveryId: delivery.id, status: delivery.status },
+          });
           return sendFactory({
             delivery: publicNotificationDelivery(delivery),
             id: delivery.id,
@@ -6547,6 +7135,30 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             kind: updated.kind,
             url: updated.url,
           });
+          const changedFields = Object.keys(patch).filter((key) => key !== "updatedAt" && key !== "secretCiphertext" && key !== "secretLast4");
+          await audit({
+            action: "notification.subscription_updated",
+            targetType: "notification_subscription",
+            targetId: subscriptionId,
+            factoryId,
+            metadata: {
+              name: updated.name,
+              kind: updated.kind,
+              format: updated.format,
+              events: updated.events,
+              enabled: updated.enabled,
+              changedFields,
+            },
+          });
+          if (rotateRequested) {
+            await audit({
+              action: "notification.secret_rotated",
+              targetType: "notification_subscription",
+              targetId: subscriptionId,
+              factoryId,
+              metadata: { kind: updated.kind, name: updated.name },
+            });
+          }
           return sendFactory({
             subscription: publicNotificationSubscription(updated),
             ...(returnedSecret ? { secret: returnedSecret } : {}),
@@ -6560,6 +7172,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
             ...(getAuthor(undefined) ? { actor: getAuthor(undefined) } : {}),
             kind: existing.kind,
             url: existing.url,
+          });
+          await audit({
+            action: "notification.subscription_deleted",
+            targetType: "notification_subscription",
+            targetId: subscriptionId,
+            factoryId,
+            metadata: { kind: existing.kind, name: existing.name },
           });
           return sendFactory({ ok: true, deleted: true, id: subscriptionId });
         }
@@ -6805,6 +7424,22 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         });
 
         const publicCreated = publicFactory(workspace);
+        await audit({
+          action: "factory.created",
+          targetType: "factory",
+          targetId: workspace.id,
+          factoryId: workspace.id,
+          organizationId: workspace.organizationId,
+          teamId: workspace.teamId,
+          metadata: {
+            name: workspace.name,
+            kind: workspace.kind,
+            definitionMode: workspace.definitionMode,
+            definitionName: workspace.definitionName,
+            repoCount: workspace.repos.length,
+            ownerUserId: workspace.ownerUserId,
+          },
+        });
         eventBus.publish({
           type: "factory_updated",
           factoryId: workspace.id,
@@ -7435,6 +8070,51 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         }
 
         const publicUpdated = publicFactory(updated);
+        const changedFields = Object.keys(patch);
+        const definitionChanged = changedFields.some(
+          (key) => key === "definitionMode" || key === "definitionName" || key === "definitionSource",
+        );
+        if (patch.status === "archived" && existing.status !== "archived") {
+          await audit({
+            action: "factory.archived",
+            targetType: "factory",
+            targetId: factoryId,
+            factoryId,
+            organizationId: updated.organizationId,
+            teamId: updated.teamId,
+            metadata: { name: updated.name, fromStatus: existing.status },
+          });
+        } else {
+          await audit({
+            action: "factory.updated",
+            targetType: "factory",
+            targetId: factoryId,
+            factoryId,
+            organizationId: updated.organizationId,
+            teamId: updated.teamId,
+            metadata: {
+              name: updated.name,
+              changedFields,
+              ...(patch.status ? { fromStatus: existing.status, toStatus: patch.status } : {}),
+            },
+          });
+        }
+        if (definitionChanged) {
+          await audit({
+            action: "factory.definition_updated",
+            targetType: "factory",
+            targetId: factoryId,
+            factoryId,
+            organizationId: updated.organizationId,
+            teamId: updated.teamId,
+            metadata: {
+              name: updated.name,
+              definitionMode: updated.definitionMode,
+              definitionName: updated.definitionName ?? null,
+              hasInlineDefinition: Boolean(updated.definitionSource),
+            },
+          });
+        }
         eventBus.publish({
           type: "factory_updated",
           factoryId: updated.id,
@@ -7461,6 +8141,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           return sendFactory({ error: `${entityLabel} deletion is not supported.` }, 501);
         }
         await deps.stateStore.deleteFactory(factoryId);
+        await audit({
+          action: "factory.deleted",
+          targetType: "factory",
+          targetId: factoryId,
+          factoryId,
+          organizationId: factory.organizationId,
+          teamId: factory.teamId,
+          metadata: { name: factory.name, kind: factory.kind },
+        });
         return sendFactory({ ok: true });
       }
 
@@ -10418,6 +11107,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         principal,
         ...(deps.providerFetch ? { fetchImpl: deps.providerFetch } : {}),
         harnessIds: providerHarnessIds,
+        onAudit: (action, provider, metadata = {}) =>
+          audit({
+            action,
+            targetType: "provider",
+            targetId: provider,
+            metadata,
+          }),
       });
     }
 
