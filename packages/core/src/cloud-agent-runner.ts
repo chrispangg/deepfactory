@@ -115,6 +115,7 @@ import {
 } from "./task-run-sync.ts";
 import { TASK_LIMIT_REACHED } from "./task-limit.ts";
 import { describeUnknownPrice, UsageLimits } from "./usage-limits.ts";
+import { finalizeCancelledWorkflowJob } from "./workflow-lifecycle.ts";
 import {
   normalizeAllowedWritePaths,
   FactoryLibrary,
@@ -1280,47 +1281,17 @@ export class CloudAgentRunEngine {
    */
   private async cancelWorkflowJobsForRoot(runId: string, at: string): Promise<void> {
     const jobs = await this.stateStore.cancelWorkflowJobsForRun(runId, at);
+    const runtime = {
+      stateStore: this.stateStore,
+      emit: (event: NormalizedEvent) => this.emit(runId, event),
+      cancelRun: (childRunId: string) => this.cancelRun(childRunId),
+    };
     for (const job of jobs) {
-      const steps = await this.stateStore.listWorkflowSteps(job.id);
-      for (const step of steps) {
-        if (step.status === "running" || step.status === "pending") {
-          await this.stateStore.updateWorkflowStep(step.id, {
-            status: "cancelled",
-            finishedAt: at,
-            error: "The root run was cancelled.",
-          });
-          await this.emit(runId, {
-            kind: "workflow_step_completed",
-            jobId: job.id,
-            stepId: step.id,
-            ordinal: step.ordinal,
-            worker: step.workerName,
-            status: "cancelled",
-            ...(step.childRunId ? { childRunId: step.childRunId } : {}),
-            error: "The root run was cancelled.",
-          });
-        }
-        if (step.childRunId) {
-          const child = await this.stateStore.getRun(step.childRunId);
-          if (
-            child &&
-            (child.status === "queued" ||
-              child.status === "running" ||
-              child.status === "paused_on_gate")
-          ) {
-            try {
-              await this.cancelRun(step.childRunId);
-            } catch {
-              // The child may have finished between reading it and cancelling it.
-            }
-          }
-        }
-      }
-      await this.emit(runId, {
-        kind: "workflow_job_completed",
-        jobId: job.id,
-        status: "cancelled",
-        error: "The root run was cancelled.",
+      await finalizeCancelledWorkflowJob({
+        ...runtime,
+        job,
+        reason: "The root run was cancelled.",
+        finishedAt: at,
       });
     }
   }

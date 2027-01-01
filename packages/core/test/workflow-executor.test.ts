@@ -997,6 +997,74 @@ describe("workflow executor integration", () => {
     await env.engine.cancelRun(rootId);
   });
 
+  test("failed job cancellation also cancels pending steps that never got a child run", async () => {
+    const env = await setup({ manual: true });
+    const now = new Date().toISOString();
+    const rootId = "run-pending-cancel-root";
+    await env.stateStore.createRun({
+      id: rootId,
+      scopePath: [],
+      workerName: "foreman",
+      harnessType: "workflow-script",
+      status: "succeeded",
+      inputs: { prompt: "pending cancel root" },
+      startedAt: now,
+      finishedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const jobId = "wfj_pending01";
+    await env.stateStore.createWorkflowJob({
+      id: jobId,
+      parentRunId: rootId,
+      planRevision: 1,
+      script: `throw new Error("boom");`,
+      limits: { maxAgents: 5, maxParallel: 1 },
+      createdAt: now,
+    });
+    await env.stateStore.upsertWorkflowStep({
+      id: "wfs_pending1",
+      jobId,
+      parentRunId: rootId,
+      ordinal: 0,
+      callHash: "hash",
+      workerName: "reviewer",
+      prompt: "never started",
+      changes: "none",
+      status: "pending",
+      createdAt: now,
+    });
+    env.startWorkers();
+    const started = Date.now();
+    let job = await env.stateStore.getWorkflowJob(jobId);
+    while (Date.now() - started < 10_000 && (job?.status === "queued" || job?.status === "running")) {
+      await Bun.sleep(20);
+      job = await env.stateStore.getWorkflowJob(jobId);
+    }
+    expect(job?.status).toBe("failed");
+    const steps = await env.stateStore.listWorkflowSteps(jobId);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toMatchObject({ id: "wfs_pending1", status: "cancelled" });
+    expect(steps[0]!.error).toContain("boom");
+    const events = await env.stateStore.listEvents({ runId: rootId });
+    const stepEvents = events.filter(
+      (record) => record.event.kind === "workflow_step_completed",
+    );
+    expect(stepEvents).toHaveLength(1);
+    expect(stepEvents[0]!.event).toMatchObject({
+      kind: "workflow_step_completed",
+      jobId,
+      stepId: "wfs_pending1",
+      ordinal: 0,
+      worker: "reviewer",
+      status: "cancelled",
+    });
+    const stepEvent = stepEvents[0]!.event;
+    if (stepEvent.kind !== "workflow_step_completed") throw new Error("expected step event");
+    expect(stepEvent.error).toContain("boom");
+    expect(stepEvents[0]!.event).not.toHaveProperty("childRunId");
+  });
+
   test("lease expiry resumes a running job, adopts its child and reuses completed steps without duplicates", async () => {
     const env = await setup({ manual: true });
     const now = new Date().toISOString();
