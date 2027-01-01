@@ -49,7 +49,7 @@ async function readStart(page: Page, path: string): Promise<unknown> {
 test("a server that can't keep sandboxes off private addresses says why", async ({ page }) => {
   await chooseRepo(page);
   await expect(page.getByText("This run uses the server's factory.")).toContainText(
-    "can't keep other sandboxes off private network addresses",
+    "only when the sandbox provider enforces network policy",
   );
   await expectNoSidewaysScroll(page);
   await expect(startButton(page)).toBeEnabled();
