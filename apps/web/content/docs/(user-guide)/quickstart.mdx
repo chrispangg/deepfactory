@@ -166,6 +166,10 @@ deepfactory task start DF-1 --factory docs --worker implementer --prompt "Implem
 
 deepfactory task create "Build the retry stage" --factory docs --start --kind blueprint
 
+# Recurring cron jobs: start an Agent Run or Blueprint Run on a UTC cron schedule
+deepfactory schedule create --factory docs --name nightly-audit --cron "0 2 * * *" --kind agent --worker implementer --prompt "Audit docs links"
+deepfactory schedule list --factory docs --format json
+
 deepfactory inbox --factory docs --format json
 deepfactory runs list --factory docs --format json
 deepfactory runs follow <run-id>

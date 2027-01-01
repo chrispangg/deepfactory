@@ -776,6 +776,32 @@ export const notificationDeliveries = sqliteTable(
   ],
 );
 
+export const factorySchedules = sqliteTable(
+  "factory_schedules",
+  {
+    id: text("id").primaryKey(),
+    factoryId: text("factory_id")
+      .notNull()
+      .references(() => factories.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    description: text("description"),
+    cron: text("cron").notNull(),
+    enabled: integer("enabled").notNull().default(1),
+    kind: text("kind").notNull(),
+    launchJson: text("launch_json").notNull(),
+    lastRunAt: text("last_run_at"),
+    lastRunId: text("last_run_id"),
+    lastError: text("last_error"),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    index("idx_factory_schedules_factory").on(t.factoryId, t.createdAt),
+    index("idx_factory_schedules_enabled").on(t.enabled),
+  ],
+);
+
 export const auditEvents = sqliteTable(
   "audit_events",
   {

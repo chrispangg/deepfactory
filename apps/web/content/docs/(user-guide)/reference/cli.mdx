@@ -317,7 +317,7 @@ These command groups are **remote-first**. They resolve the server with `--remot
 
 - **Factory resolution:** `--factory <id|name>`, then `DEEPFACTORY_FACTORY`, then the sole accessible factory. Exact ID or exact case-sensitive name only; ambiguity lists matching IDs and asks for an ID; no factory lists accessible IDs and points to `deepfactory factory list`. `inbox` across accessible factories is the exception when no factory is chosen; `runs list` without `--factory` lists every accessible run.
 - **Machine contract:** every command supports `--format text|json` (`--json` alias), `--jq <expr>`, `--remote`, `--server`, `--token`, `--env-file`, and `--exit-codes=agent`. Lists print a JSON array (`[]` when empty); details and mutations print an object; starts/mutations/show summaries include `nextCommands` where helpful. Progress, notices, and deprecation warnings go to **stderr**; stdout stays pure JSON. `--limit`/`--cursor` lists emit the stderr `more_results` notice.
-- **Idempotency & safety:** creates/start/PUT/gate answers send an `Idempotency-Key` (supplied via `--idempotency-key` / `DEEPFACTORY_IDEMPOTENCY_KEY`, or generated and named only on ambiguous failure). Destructive `task delete` and `library delete` require `--yes` when stdin isn't a TTY; piped `y` is never consent.
+- **Idempotency & safety:** creates/start/PUT/gate answers send an `Idempotency-Key` (supplied via `--idempotency-key` / `DEEPFACTORY_IDEMPOTENCY_KEY`, or generated and named only on ambiguous failure). Destructive `task delete`, `library delete`, and `schedule delete` require `--yes` when stdin isn't a TTY; piped `y` is never consent.
 - **Scoped keys & memberships:** read-only `viewer`/`approver` keys and Factory roles can run reads. Mutations return the server's `403` (`FORBIDDEN_SCOPE`, `FORBIDDEN_ROLE`, or `GATE_APPROVAL_REQUIRES_HUMAN`) with a clear role/scope hint. API keys are never printed. Gate answers require a Factory owner/approver membership or scoped owner/approver key — never auto-approved.
 - **Optimistic concurrency:** `--expected-version <n>` on factory/task/library mutations; `409` replies show the current version and a retry command with `--expected-version <current>` (and `--if-match`/etag guidance for Library). Successful create commands never echo request bodies or secrets.
 - **Factory definition resolution:** Task, Blueprint Run and Agent Run JSON includes the pinned `factoryResolution` (`source`, `reason`, `factoryName`, `factorySnapshotId?`) resolved through repository → Factory explicit (`definitionMode`/`definitionName`) → team override (when the organization enables `allowTeamDefinitionOverride`) → organization default → server default; Personal Factories always use the server default. The hosted manager's direct execution uses the same resolved Factory definition where applicable.
@@ -338,6 +338,28 @@ deepfactory factory create --name docs --repo acme/docs --if-not-exists
 deepfactory factory status docs --format json
 deepfactory factory message docs "Focus on the retry work first"
 deepfactory factory update docs --status archived
+```
+
+### `deepfactory schedule <list|show|create|update|delete|run>`
+
+Create and manage per-Factory cron jobs (UTC 5-field cron) that start an Agent Run or Blueprint Run. Schedules are stored server-side, enabled by default, deduplicated per UTC minute across replicas/restarts, and validated on create/update and again at fire time.
+
+| Command | Behavior |
+| --- | --- |
+| `schedule list [--factory <id\|name>] [--json]` | Lists schedules; JSON is an array with `id`, `factoryId`, `name`, `cron`, `enabled`, `kind`, launch summary, `nextRunAt`, `lastRunAt?`, `lastRunId?`, `lastError?` |
+| `schedule show <id\|name> [--factory <id\|name>] [--json]` | Shows one schedule (id or exact name) with its cron, next/last run and `nextCommands` |
+| `schedule create --name <name> --cron "<expr>" (--prompt <text>\|--prompt-file <file\|->) [--description <text>] [--kind agent\|blueprint] [--worker ...] [--harness ...] [--model ...] [--reasoning-level ...] [--runner ...] [--start-stage ...] [--repo <spec>] [--title ...] [--max-run-tokens n] [--max-run-cost-usd n] [--max-task-tokens n] [--max-task-cost-usd n] [--disabled] [--json]` | Creates a schedule. `--kind` defaults to `agent` (`--worker` implies `agent`); use `--kind blueprint` for a Blueprint Run (optional `--start-stage`). Agent flags reject in blueprint mode and vice versa. Sends an idempotency key automatically |
+| `schedule update <id\|name> [--factory <id\|name>] [--name ...] [--cron "..."] [--description ...\|--description-file ...\|--clear-description] [--enabled\|--disabled] [--kind ...] [--prompt ...\|--prompt-file ...] [--worker ...] [--start-stage ...] [--repo <spec>] [--title ...] [--max-run-* / --max-task-*] [--json]` | Patches schedule fields or its launch configuration; launch fields are re-validated server-side |
+| `schedule delete <id\|name> [--factory <id\|name>] --yes [--json]` | Deletes the schedule (past runs remain); requires `--yes` when stdin isn't a TTY |
+| `schedule run <id\|name> [--factory <id\|name>] [--json]` | Triggers one run immediately (even if paused), prints the started Run id/kind and `runs follow` next command |
+
+```bash
+deepfactory schedule create --factory docs --name nightly-audit --cron "0 2 * * *" --kind agent --worker implementer --prompt "Audit docs links"
+deepfactory schedule create --factory docs --name weekly-release --cron "0 9 * * 1" --kind blueprint --prompt "Prepare the weekly release notes"
+deepfactory schedule list --factory docs --format json
+deepfactory schedule run nightly-audit --factory docs --format json
+deepfactory schedule update nightly-audit --factory docs --disabled
+deepfactory schedule delete weekly-release --factory docs --yes
 ```
 
 ### `deepfactory task <list|show|create|update|delete|start|link-run|unlink-run|add-pr|remove-pr|runs>`

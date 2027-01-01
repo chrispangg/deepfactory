@@ -43,6 +43,10 @@ import type {
   NotificationSubscriptionRecord,
   CanonicalOutboundEvent,
   AuditEventListFilter,
+  FactoryScheduleKind,
+  FactoryScheduleLaunch,
+  FactorySchedulePatch,
+  FactoryScheduleRecord,
 } from "@deepagentsdk/factory-protocol";
 import {
   decodePageCursor,
@@ -98,7 +102,7 @@ import {
 import { type CloudAgentRunEngine, type RunWorkerPool, UnknownWorkerError } from "./cloud-agent-runner.ts";
 import { MODEL_GATEWAY_PATH } from "./model-gateway.ts";
 import type { CoordinatorLoop } from "./coordinator-loop.ts";
-import { CronScheduler } from "./cron.ts";
+import { CronScheduler, formatUtcMinuteKey, matchesCron, nextCronOccurrence, parseCronExpression } from "./cron.ts";
 import {
   explainIgnoredComment,
   handleGitHubPrCommentTrigger,
@@ -303,7 +307,8 @@ export type LiveStreamEventType =
   | "scores_updated"
   | "factory_updated"
   | "factory_message_updated"
-  | "library_document_updated";
+  | "library_document_updated"
+  | "schedule_updated";
 
 export interface LiveStreamMessage {
   type: LiveStreamEventType;
@@ -412,6 +417,71 @@ function toLegacyWorkspaceBody(value: unknown): unknown {
     );
   }
   return out;
+}
+
+const SCHEDULE_LAUNCH_KEYS = [
+  "prompt",
+  "title",
+  "repo",
+  "worker",
+  "harness",
+  "model",
+  "reasoningLevel",
+  "runner",
+  "startStage",
+  "budget",
+] as const;
+
+function mergeScheduleLaunchInput(
+  base: FactoryScheduleLaunch | undefined,
+  body: Record<string, unknown>,
+): Record<string, unknown> {
+  const raw: Record<string, unknown> = base ? { ...(base as unknown as Record<string, unknown>) } : {};
+  const apply = (source: Record<string, unknown>) => {
+    for (const key of SCHEDULE_LAUNCH_KEYS) {
+      if (!(key in source)) continue;
+      const value = source[key];
+      if (value === null) delete raw[key];
+      else raw[key] = value;
+    }
+  };
+  if (body.launch && typeof body.launch === "object" && !Array.isArray(body.launch)) {
+    apply(body.launch as Record<string, unknown>);
+  }
+  apply(body);
+  return raw;
+}
+
+function validateScheduleCron(
+  raw: unknown,
+  now: Date = new Date(),
+): { ok: true; cron: string } | { ok: false; error: string } {
+  if (typeof raw !== "string" || !raw.trim()) {
+    return { ok: false, error: "Field \"cron\" is required: a 5-field UTC cron expression." };
+  }
+  const cron = raw.trim().replace(/\s+/g, " ");
+  try {
+    parseCronExpression(cron);
+    if (!nextCronOccurrence(cron, now)) {
+      return { ok: false, error: `Cron expression \"${cron}\" never fires.` };
+    }
+    return { ok: true, cron };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function serializeFactorySchedule(
+  schedule: FactoryScheduleRecord,
+  now: Date = new Date(),
+): FactoryScheduleRecord {
+  let nextRunAt: string | null = null;
+  try {
+    nextRunAt = nextCronOccurrence(schedule.cron, now)?.toISOString() ?? null;
+  } catch {
+    nextRunAt = null;
+  }
+  return { ...schedule, nextRunAt };
 }
 
 export interface FactorySummaryItem {
@@ -1897,7 +1967,18 @@ async function handleOnboardingApi(
   return jsonResponse(onboardingPayload(store, ctx.authEnabled, ctx.principal));
 }
 
-export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request) => Promise<Response> {
+export interface ControlPlaneHandler {
+  (req: Request): Promise<Response>;
+  /** Fires every enabled Factory Schedule matching the given UTC minute (deduplicated per minute). */
+  tickFactorySchedules(now?: Date): Promise<number>;
+  /** Starts one schedule immediately (manual run) and records its last-run fields. */
+  executeFactorySchedule(
+    schedule: FactoryScheduleRecord,
+    opts?: { manual?: boolean; now?: Date },
+  ): Promise<{ kind: RunKind; run: RunRecord | BlueprintRunRecord }>;
+}
+
+export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneHandler {
   const eventBus = deps.eventBus ?? new ControlPlaneEventBus();
   let currentFactory = deps.factory;
   let blueprintGraph = buildBlueprintGraph(currentFactory);
@@ -2987,6 +3068,123 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   ): Record<string, unknown> => {
     const run = enrichBlueprintRunIfNeeded(target.kind, target.run);
     return { ...run, kind: target.kind };
+  };
+
+  const publishScheduleUpdated = (
+    schedule: FactoryScheduleRecord,
+    action: "created" | "updated" | "deleted" | "fired" | "error" | "triggered",
+  ) => {
+    eventBus.publish({
+      type: "schedule_updated",
+      factoryId: schedule.factoryId,
+      payload: {
+        ...serializeFactorySchedule(schedule),
+        action,
+      },
+    });
+  };
+
+  const scheduleLaunchFromPrepared = (prepared: PreparedStart): FactoryScheduleLaunch => ({
+    prompt: prepared.prompt,
+    ...(prepared.title ? { title: prepared.title } : {}),
+    ...(prepared.repo ? { repo: prepared.repo } : {}),
+    ...(prepared.worker ? { worker: prepared.worker } : {}),
+    ...(prepared.harness ? { harness: prepared.harness } : {}),
+    ...(prepared.model ? { model: prepared.model } : {}),
+    ...(prepared.reasoningLevel ? { reasoningLevel: prepared.reasoningLevel } : {}),
+    ...(prepared.runner ? { runner: prepared.runner } : {}),
+    ...(prepared.startStage ? { startStage: prepared.startStage } : {}),
+    ...(prepared.budget ? { budget: prepared.budget } : {}),
+  });
+
+  const validateScheduleLaunch = async (
+    factoryId: string,
+    kind: FactoryScheduleKind,
+    rawLaunch: Record<string, unknown>,
+  ): Promise<FactoryScheduleLaunch> => {
+    const prepared = await prepareStartObject(
+      { ...rawLaunch, kind, factoryId },
+      { factoryId, defaultKind: kind, triggerSourceDefault: "schedule" },
+    );
+    prepared.prompt = await redactWorkspaceText(prepared.prompt);
+    if (prepared.title) prepared.title = await redactWorkspaceText(prepared.title);
+    return scheduleLaunchFromPrepared(prepared);
+  };
+
+  const executeFactorySchedule = async (
+    schedule: FactoryScheduleRecord,
+    opts: { manual?: boolean; now?: Date } = {},
+  ): Promise<{ kind: RunKind; run: RunRecord | BlueprintRunRecord }> => {
+    const firedAt = opts.now ?? new Date();
+    const triggerSource = opts.manual ? `schedule:${schedule.id}:manual` : `schedule:${schedule.id}`;
+    try {
+      const prepared = await prepareStartObject(
+        { ...(schedule.launch as unknown as Record<string, unknown>), kind: schedule.kind, factoryId: schedule.factoryId },
+        {
+          factoryId: schedule.factoryId,
+          defaultKind: schedule.kind,
+          triggerSourceDefault: triggerSource,
+        },
+      );
+      prepared.triggerSource = triggerSource;
+      prepared.prompt = await redactWorkspaceText(prepared.prompt);
+      if (prepared.title) prepared.title = await redactWorkspaceText(prepared.title);
+      await pinPreparedResolution(prepared);
+      const started = await startPreparedRun(prepared, {
+        factoryId: schedule.factoryId,
+        sync: false,
+      });
+      const updated = await deps.stateStore.updateFactorySchedule(schedule.id, {
+        lastRunAt: firedAt.toISOString(),
+        lastRunId: started.run.id,
+        lastError: null,
+      });
+      if (updated) publishScheduleUpdated(updated, opts.manual ? "triggered" : "fired");
+      return started;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const safeMessage = await redactWorkspaceText(message).catch(() => message);
+      const updated = await deps.stateStore
+        .updateFactorySchedule(schedule.id, {
+          lastRunAt: firedAt.toISOString(),
+          lastError: safeMessage.slice(0, 500),
+        })
+        .catch(() => null);
+      if (updated) publishScheduleUpdated(updated, "error");
+      throw err;
+    }
+  };
+
+  const tickFactorySchedules = async (now: Date = new Date()): Promise<number> => {
+    const minuteKey = formatUtcMinuteKey(now);
+    let fired = 0;
+    let schedules: FactoryScheduleRecord[] = [];
+    try {
+      schedules = await deps.stateStore.listEnabledFactorySchedules();
+    } catch {
+      return 0;
+    }
+    for (const schedule of schedules) {
+      let matches = false;
+      try {
+        matches = matchesCron(schedule.cron, now);
+      } catch {
+        matches = false;
+      }
+      if (!matches) continue;
+      const deliveryId = `factory-schedule:${schedule.id}:${minuteKey}`;
+      const isFresh = await deps.stateStore
+        .recordWebhookDelivery("schedule", deliveryId)
+        .catch(() => false);
+      if (!isFresh) continue;
+      try {
+        await executeFactorySchedule(schedule, { now });
+        fired += 1;
+      } catch {
+        // lastError is recorded on the schedule by executeFactorySchedule.
+      }
+    }
+    return fired;
   };
 
   const enrichBlueprintRunIfNeeded = (
@@ -7004,6 +7202,276 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       };
       if (!coordinatorEnabled) {
         return sendFactory({ error: "Factory Manager is disabled on this server." }, 404);
+      }
+
+      // === Factory Schedules (cron jobs that start Agent or Blueprint Runs) ===
+      const schedulesCollectionMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/schedules$/,
+      );
+      if (schedulesCollectionMatch) {
+        const factoryId = decodeURIComponent(schedulesCollectionMatch[1]!);
+        if (req.method === "GET") {
+          const readAccess = denyFactoryAccess(factoryId, "read");
+          if (readAccess) return readAccess;
+          const factory = await deps.stateStore.getFactory(factoryId);
+          if (!factory) {
+            return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
+          }
+          const schedules = await deps.stateStore.listFactorySchedules(factoryId);
+          return sendFactory({ schedules: schedules.map((s) => serializeFactorySchedule(s)) });
+        }
+        if (req.method === "POST") {
+          const writeAccess = denyFactoryAccess(factoryId, "manageRuns");
+          if (writeAccess) return writeAccess;
+          const factory = await deps.stateStore.getFactory(factoryId);
+          if (!factory) {
+            return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
+          }
+          let body: Record<string, unknown>;
+          try {
+            const parsed = await req.json();
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+              return sendFactory({ error: "Request body must be a JSON object." }, 400);
+            }
+            body = parsed as Record<string, unknown>;
+          } catch {
+            return sendFactory({ error: "Invalid JSON body." }, 400);
+          }
+          if (typeof body.name !== "string" || !body.name.trim()) {
+            return sendFactory({ error: "Field 'name' is required." }, 400);
+          }
+          const rawName = body.name.trim().slice(0, 120);
+          if (body.description !== undefined && body.description !== null && typeof body.description !== "string") {
+            return sendFactory({ error: "Field 'description' must be a string." }, 400);
+          }
+          const rawDescription =
+            typeof body.description === "string" && body.description.trim()
+              ? body.description.trim().slice(0, 1000)
+              : undefined;
+          const cronResult = validateScheduleCron(body.cron);
+          if (!cronResult.ok) return sendFactory({ error: cronResult.error }, 400);
+          const kindRaw = body.kind === undefined || body.kind === null ? "agent" : body.kind;
+          if (kindRaw !== "agent" && kindRaw !== "blueprint") {
+            return sendFactory({ error: "Field 'kind' must be 'agent' or 'blueprint'." }, 400);
+          }
+          const kind = kindRaw as FactoryScheduleKind;
+          if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
+            return sendFactory({ error: "Field 'enabled' must be a boolean." }, 400);
+          }
+          if (
+            body.launch !== undefined &&
+            body.launch !== null &&
+            (typeof body.launch !== "object" || Array.isArray(body.launch))
+          ) {
+            return sendFactory({ error: "Field 'launch' must be an object." }, 400);
+          }
+          const rawLaunch = mergeScheduleLaunchInput(undefined, body);
+          let launch: FactoryScheduleLaunch;
+          try {
+            launch = await validateScheduleLaunch(factoryId, kind, rawLaunch);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            return sendFactory({ error: message }, message.includes("not configured") ? 501 : 400);
+          }
+          const name = await redactWorkspaceText(rawName);
+          const description = rawDescription
+            ? await redactWorkspaceText(rawDescription)
+            : undefined;
+          const id = `sched_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+          const now = new Date().toISOString();
+          const created = await deps.stateStore.createFactorySchedule({
+            id,
+            factoryId,
+            name,
+            ...(description ? { description } : {}),
+            cron: cronResult.cron,
+            enabled: body.enabled === undefined ? true : (body.enabled as boolean),
+            kind,
+            launch,
+            ...(getAuthor(undefined) ? { createdBy: getAuthor(undefined) } : {}),
+            createdAt: now,
+            updatedAt: now,
+          });
+          publishScheduleUpdated(created, "created");
+          await audit({
+            action: "schedule.created",
+            targetType: "factory_schedule",
+            targetId: created.id,
+            factoryId,
+            metadata: {
+              name: created.name,
+              cron: created.cron,
+              kind: created.kind,
+              enabled: created.enabled,
+            },
+          });
+          return sendFactory({ schedule: serializeFactorySchedule(created) }, 201);
+        }
+        return sendFactory({ error: `Method ${req.method} not allowed.` }, 405);
+      }
+
+      const scheduleRunMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/schedules\/([^/]+)\/run$/,
+      );
+      if (scheduleRunMatch) {
+        if (req.method !== "POST") {
+          return sendFactory({ error: `Method ${req.method} not allowed.` }, 405);
+        }
+        const factoryId = decodeURIComponent(scheduleRunMatch[1]!);
+        const scheduleId = decodeURIComponent(scheduleRunMatch[2]!);
+        const writeAccess = denyFactoryAccess(factoryId, "manageRuns");
+        if (writeAccess) return writeAccess;
+        const factory = await deps.stateStore.getFactory(factoryId);
+        if (!factory) {
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
+        }
+        const existing = await deps.stateStore.getFactorySchedule(scheduleId);
+        if (!existing || existing.factoryId !== factoryId) {
+          return sendFactory({ error: `Schedule '${scheduleId}' not found.` }, 404);
+        }
+        try {
+          const started = await executeFactorySchedule(existing, { manual: true });
+          const latest = (await deps.stateStore.getFactorySchedule(scheduleId)) ?? existing;
+          await audit({
+            action: "schedule.triggered",
+            targetType: "factory_schedule",
+            targetId: existing.id,
+            factoryId,
+            metadata: { name: existing.name, kind: existing.kind, runId: started.run.id },
+          });
+          return sendFactory(
+            {
+              run: withRunKind(started),
+              kind: started.kind,
+              schedule: serializeFactorySchedule(latest),
+            },
+            202,
+          );
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return sendFactory({ error: message }, message.includes("not configured") ? 501 : 400);
+        }
+      }
+
+      const scheduleSingleMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/schedules\/([^/]+)$/,
+      );
+      if (scheduleSingleMatch) {
+        const factoryId = decodeURIComponent(scheduleSingleMatch[1]!);
+        const scheduleId = decodeURIComponent(scheduleSingleMatch[2]!);
+        const access =
+          req.method === "GET"
+            ? denyFactoryAccess(factoryId, "read")
+            : denyFactoryAccess(factoryId, "manageRuns");
+        if (access) return access;
+        const factory = await deps.stateStore.getFactory(factoryId);
+        if (!factory) {
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
+        }
+        const existing = await deps.stateStore.getFactorySchedule(scheduleId);
+        if (!existing || existing.factoryId !== factoryId) {
+          return sendFactory({ error: `Schedule '${scheduleId}' not found.` }, 404);
+        }
+        if (req.method === "GET") {
+          return sendFactory({ schedule: serializeFactorySchedule(existing) });
+        }
+        if (req.method === "PATCH") {
+          let body: Record<string, unknown>;
+          try {
+            const parsed = await req.json();
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+              return sendFactory({ error: "Request body must be a JSON object." }, 400);
+            }
+            body = parsed as Record<string, unknown>;
+          } catch {
+            return sendFactory({ error: "Invalid JSON body." }, 400);
+          }
+          const patch: FactorySchedulePatch = {};
+          if (body.name !== undefined) {
+            if (typeof body.name !== "string" || !body.name.trim()) {
+              return sendFactory({ error: "Field 'name' must be a non-empty string." }, 400);
+            }
+            patch.name = await redactWorkspaceText(body.name.trim().slice(0, 120));
+          }
+          if (body.description !== undefined) {
+            if (body.description !== null && typeof body.description !== "string") {
+              return sendFactory({ error: "Field 'description' must be a string or null." }, 400);
+            }
+            patch.description =
+              typeof body.description === "string" && body.description.trim()
+                ? await redactWorkspaceText(body.description.trim().slice(0, 1000))
+                : null;
+          }
+          if (body.cron !== undefined) {
+            const cronResult = validateScheduleCron(body.cron);
+            if (!cronResult.ok) return sendFactory({ error: cronResult.error }, 400);
+            patch.cron = cronResult.cron;
+          }
+          if (body.enabled !== undefined) {
+            if (typeof body.enabled !== "boolean") {
+              return sendFactory({ error: "Field 'enabled' must be a boolean." }, 400);
+            }
+            patch.enabled = body.enabled;
+          }
+          let nextKind = existing.kind;
+          if (body.kind !== undefined) {
+            if (body.kind !== "agent" && body.kind !== "blueprint") {
+              return sendFactory({ error: "Field 'kind' must be 'agent' or 'blueprint'." }, 400);
+            }
+            nextKind = body.kind as FactoryScheduleKind;
+            patch.kind = nextKind;
+          }
+          if (
+            body.launch !== undefined &&
+            body.launch !== null &&
+            (typeof body.launch !== "object" || Array.isArray(body.launch))
+          ) {
+            return sendFactory({ error: "Field 'launch' must be an object." }, 400);
+          }
+          const launchInputPresent =
+            SCHEDULE_LAUNCH_KEYS.some((key) => key in body) ||
+            (body.launch !== undefined && body.launch !== null);
+          if (launchInputPresent || nextKind !== existing.kind) {
+            const mergedLaunch = mergeScheduleLaunchInput(existing.launch, body);
+            try {
+              patch.launch = await validateScheduleLaunch(factoryId, nextKind, mergedLaunch);
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              return sendFactory({ error: message }, message.includes("not configured") ? 501 : 400);
+            }
+          }
+          patch.updatedAt = new Date().toISOString();
+          const updated = await deps.stateStore.updateFactorySchedule(scheduleId, patch);
+          if (!updated) return sendFactory({ error: `Schedule '${scheduleId}' not found.` }, 404);
+          publishScheduleUpdated(updated, "updated");
+          await audit({
+            action: "schedule.updated",
+            targetType: "factory_schedule",
+            targetId: updated.id,
+            factoryId,
+            metadata: {
+              name: updated.name,
+              cron: updated.cron,
+              kind: updated.kind,
+              enabled: updated.enabled,
+              changedFields: Object.keys(patch).filter((key) => key !== "updatedAt"),
+            },
+          });
+          return sendFactory({ schedule: serializeFactorySchedule(updated) });
+        }
+        if (req.method === "DELETE") {
+          await deps.stateStore.deleteFactorySchedule(scheduleId);
+          publishScheduleUpdated(existing, "deleted");
+          await audit({
+            action: "schedule.deleted",
+            targetType: "factory_schedule",
+            targetId: scheduleId,
+            factoryId,
+            metadata: { name: existing.name, cron: existing.cron, kind: existing.kind },
+          });
+          return sendFactory({ ok: true, deleted: true, id: scheduleId });
+        }
+        return sendFactory({ error: `Method ${req.method} not allowed.` }, 405);
       }
 
       const factoryAuditMatch = factoryApiPath.match(/^\/api\/v1\/factories\/([^/]+)\/audit$/);
@@ -11507,7 +11975,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     });
   };
 
-  return async (req: Request): Promise<Response> => {
+  const controlPlaneHandler = (async (req: Request): Promise<Response> => {
     const res = await handleIdempotentRequest(req);
     if (res.headers.has("Deprecation")) return res;
     const pathname = new URL(req.url).pathname;
@@ -11540,7 +12008,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       });
     }
     return res;
-  };
+  }) as ControlPlaneHandler;
+  controlPlaneHandler.tickFactorySchedules = tickFactorySchedules;
+  controlPlaneHandler.executeFactorySchedule = executeFactorySchedule;
+  return controlPlaneHandler;
 }
 
 export interface StartServerOptions extends ControlPlaneDeps {
@@ -11601,6 +12072,17 @@ export function startControlPlaneServer(options: StartServerOptions) {
       },
     });
     cronScheduler.start();
+  }
+
+  let factoryScheduleTimer: ReturnType<typeof setInterval> | null = null;
+  if (options.enableCron !== false) {
+    const tick = () => {
+      void handler.tickFactorySchedules().catch(() => {
+        // Per-schedule errors are recorded on the schedule row; polling must keep running.
+      });
+    };
+    factoryScheduleTimer = setInterval(tick, 15_000);
+    tick();
   }
 
   const server = Bun.serve({
@@ -11688,6 +12170,8 @@ export function startControlPlaneServer(options: StartServerOptions) {
   const origStop = server.stop.bind(server);
   server.stop = (closeActiveConnections?: boolean) => {
     cronScheduler?.stop();
+    if (factoryScheduleTimer) clearInterval(factoryScheduleTimer);
+    factoryScheduleTimer = null;
     if (notificationTimer) clearInterval(notificationTimer);
     notificationTimer = null;
     workerPool?.stop();

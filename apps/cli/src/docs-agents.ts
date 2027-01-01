@@ -9,6 +9,7 @@ import { SETUP_AGENTS, setupAgentTargets, SKILL_NAME } from "./setup.ts";
 const GROUP_ORDER = [
   "remote",
   "factory",
+  "schedule",
   "task",
   "runs",
   "blueprint",
@@ -45,6 +46,7 @@ const CANONICAL_EXAMPLES = [
   `${COMMAND} factory status --factory docs --format json`,
   `${COMMAND} inbox --factory docs --format json`,
   `${COMMAND} task create "Fix retries" --factory docs`,
+  `${COMMAND} schedule create --factory docs --name nightly --cron "0 2 * * *" --prompt "Audit docs"`,
   `${COMMAND} task start DF-1 --factory docs --kind blueprint`,
   `${COMMAND} task create "Audit retry handling" --factory docs --start --kind agent --worker implementer`,
   `${COMMAND} runs list --factory docs --task DF-1 --format json`,

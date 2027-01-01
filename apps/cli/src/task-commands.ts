@@ -169,7 +169,7 @@ export function buildStartSpec(
   return { kind, start };
 }
 
-async function addPromptToStart(
+export async function addPromptToStart(
   flags: Flags,
   spec: StartSpec,
 ): Promise<StartSpec> {

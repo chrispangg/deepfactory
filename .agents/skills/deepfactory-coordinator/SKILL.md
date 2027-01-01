@@ -221,11 +221,11 @@ deepfactory factory message --factory docs "Focus on the retry work first and re
 deepfactory factory show --factory docs --messages
 ```
 
-Use named CLI commands (`task create/start/update`, `runs ...`, `library ...`) for direct deterministic operations; use `factory message` for manager-level coordination and memory updates. The hosted manager has the same human-gate restriction: it never answers gates.
+Use named CLI commands (`task create/start/update`, `runs ...`, `library ...`, `schedule ...`) for direct deterministic operations; use `factory message` for manager-level coordination and memory updates. `deepfactory schedule <list|show|create|update|delete|run>` manages per-Factory UTC cron jobs that start an Agent Run (`--kind agent`) or Blueprint Run (`--kind blueprint`); `schedule run` triggers one now without changing its cron. The hosted manager has the same human-gate restriction: it never answers gates.
 
 ## Safe Agent Behavior
 
-- **Destructive actions:** get explicit user consent, then pass `--yes` where required (`task delete`, `library delete`). In a non-TTY the CLI refuses without `--yes`; piped `y` is never consent.
+- **Destructive actions:** get explicit user consent, then pass `--yes` where required (`task delete`, `library delete`, `schedule delete`). In a non-TTY the CLI refuses without `--yes`; piped `y` is never consent.
 - **Secrets:** never print/log keys or tokens, never write them to the Library or repo files, and prefer `remote add`/`--key-stdin` or env vars. CLI errors redact known secrets; do not work around that.
 - **Scope:** respect factory scope and roles. A `403` (`FORBIDDEN_SCOPE`, `FORBIDDEN_ROLE`, `GATE_APPROVAL_REQUIRES_HUMAN`) is final; don't retry with admin endpoints or try to bypass. Do not use admin/operator-only commands with a manager key.
 - **Retries:** only retry reads/idempotent calls freely; for writes use `--idempotency-key` and check state first. Never blindly retry after a timeout or `409` — resolve the conflict or replay the same key/request.

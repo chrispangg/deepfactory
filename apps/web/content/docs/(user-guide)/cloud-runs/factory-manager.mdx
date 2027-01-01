@@ -25,6 +25,8 @@ deepfactory factory create --name storefront --repo acme/storefront --goal "Ship
 deepfactory factory message storefront "Prioritize the retry bug"
 deepfactory task create "Fix retry handling" --factory storefront
 deepfactory task create "Implement retry stage" --factory storefront --start --kind blueprint
+deepfactory schedule create --factory storefront --name nightly-audit --cron "0 2 * * *" --kind agent --worker implementer --prompt "Audit docs links"
+deepfactory schedule list --factory storefront
 deepfactory inbox --factory storefront
 deepfactory library put docs/runbook.md --factory storefront --file ./runbook.md
 ```
@@ -150,12 +152,16 @@ The Factory Manager never bypasses human approvals (`answer_gate` is intentional
 `/manager?id=<factoryId>` is a three-pane factory view: the navigation sidebar (sessions and factories), the Factory Manager chat, and a multiplexer panel. Drag either pane divider to resize; the multiplexer can grow to fill almost the whole view (chat keeps a minimum readable width, and collapsing the sidebar gives it even more room). Widths are remembered in the browser.
 
 - The chat starts directly at the repository/status strip — factory name, status, and **Pause / Resume** controls live in the **Settings** panel instead of an empty toolbar above chat.
-- The multiplexer works like **tmux**: every pane/tile has its own tab bar and shows one active tab. Initially there is one full-size tile with a **Tasks** tab, and there are no tiling options while it is the only tile. Click **+** on a pane to add **Tasks**, **Library**, **Runs**, or **Settings** to that pane's tab bar; click a tab to focus it and **×** to close it.
+- The multiplexer works like **tmux**: every pane/tile has its own tab bar and shows one active tab. Initially there is one full-size tile with a **Tasks** tab, and there are no tiling options while it is the only tile. Click **+** on a pane to add **Tasks**, **Library**, **Runs**, **Schedules**, or **Settings** to that pane's tab bar; click a tab to focus it and **×** to close it.
 - Click and hold (or drag) a tab for a Chrome-style drag: a floating tab follows the pointer, the pane tab bar highlights, and tabs reorder live as you move across the strip (also `Alt+←` / `Alt+→`). Drag a tab onto another pane's tab bar to move it into that pane's tabs.
 - A pane with two or more tabs, or another existing pane, reveals highlighted drop zones when you drag a tab over its body: **left**, **right**, **top**, **bottom**, and **center**. Drop on an edge to split that pane and create a new pane for the dragged tab — both panes keep their own tab bar and can be split again recursively, further and further down. Drop in the center (or on the target pane's tab bar) to move the tab into that pane instead. When a pane has only one tab and there are no other panes, no drop zones are offered.
 - Drag a split divider (or focus it and use arrow keys / `Home` / `End`) to resize tiled panes; closing the last tab of a pane removes that pane and collapses the remaining split. The per-pane tabs, tab order, active tab, tiled pane tree, split ratios, and panel width are saved per factory.
 - **Tasks**, **Library**, and worker inspector tabs can be expanded to full width and restored with the split-view toggle.
 - On narrow screens, **Open panels** in the chat header opens the multiplexer as a full-screen pane; **Back to Factory Manager** returns to chat.
+
+### Factory Schedules (`Schedules` Tab)
+
+The **Schedules** tab lists the Factory's cron jobs with their 5-field UTC cron expression, computed next run, last run link, last error, and enabled/paused state. Factory `owner` and `manager` members (or scoped keys) can create and edit schedules, run one immediately (**Run now**), pause/resume, or delete it; `approver` and `viewer` see a read-only list. A schedule starts either an **Agent Run** (`kind: agent`, with optional worker, harness, model, reasoning level, runner, repo, and Run budget) or a **Blueprint Run** (`kind: blueprint`, with optional start stage, repo, and Task budget). The server fires due schedules in UTC once per minute across replicas/restarts and records the started Run; see [Factory Schedules API](/docs/reference/rest-api#factory-schedules-cron-jobs-apiv1factoriesidschedules) and [CLI `schedule`](/docs/reference/cli#deepfactory-schedule-listshowcreateupdatedeleterun).
 
 ### Variant A Task Board (`Tasks` Tab)
 

@@ -1252,6 +1252,74 @@ export interface WebhookDeliveryRecord {
 }
 
 // ---------------------------------------------------------------------------
+// Factory Schedules (cron jobs)
+// ---------------------------------------------------------------------------
+
+export type FactoryScheduleKind = "agent" | "blueprint";
+
+/** Launch configuration stored on a Factory Schedule; validated again when it fires. */
+export interface FactoryScheduleLaunch {
+  prompt: string;
+  title?: string;
+  repo?: RunRepoSpec;
+  worker?: string;
+  harness?: string;
+  model?: string;
+  reasoningLevel?: string;
+  runner?: string;
+  startStage?: string;
+  budget?: TaskBudget | { maxRunTokens?: number; maxRunCostUsd?: number };
+}
+
+export interface FactoryScheduleRecord {
+  /** Stable schedule id (`sched_<hex>`). */
+  id: string;
+  factoryId: string;
+  name: string;
+  description?: string;
+  /** 5-field UTC cron expression (`minute hour day-of-month month day-of-week`). */
+  cron: string;
+  enabled: boolean;
+  kind: FactoryScheduleKind;
+  launch: FactoryScheduleLaunch;
+  lastRunAt?: string;
+  lastRunId?: string;
+  lastError?: string | null;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  /** Computed on read: the next UTC fire time, or null when the expression never fires. */
+  nextRunAt?: string | null;
+}
+
+export interface FactoryScheduleInput {
+  id: string;
+  factoryId: string;
+  name: string;
+  description?: string;
+  cron: string;
+  enabled?: boolean;
+  kind: FactoryScheduleKind;
+  launch: FactoryScheduleLaunch;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface FactorySchedulePatch {
+  name?: string;
+  description?: string | null;
+  cron?: string;
+  enabled?: boolean;
+  kind?: FactoryScheduleKind;
+  launch?: FactoryScheduleLaunch;
+  lastRunAt?: string | null;
+  lastRunId?: string | null;
+  lastError?: string | null;
+  updatedAt?: string;
+}
+
+// ---------------------------------------------------------------------------
 // Outbound Webhook Notifications
 // ---------------------------------------------------------------------------
 
@@ -1894,6 +1962,18 @@ export interface StateStore {
    * Returns true if newly recorded (caller should process), false if already seen (duplicate).
    */
   recordWebhookDelivery(webhookName: string, deliveryId: string): Promise<boolean>;
+
+  // Factory Schedules (cron jobs that start Agent or Blueprint Runs).
+  createFactorySchedule(input: FactoryScheduleInput): Promise<FactoryScheduleRecord>;
+  listFactorySchedules(factoryId: string): Promise<FactoryScheduleRecord[]>;
+  /** Enabled schedules across all factories, for the server-side cron ticker. */
+  listEnabledFactorySchedules(): Promise<FactoryScheduleRecord[]>;
+  getFactorySchedule(id: string): Promise<FactoryScheduleRecord | null>;
+  updateFactorySchedule(
+    id: string,
+    patch: FactorySchedulePatch,
+  ): Promise<FactoryScheduleRecord | null>;
+  deleteFactorySchedule(id: string): Promise<boolean>;
 
   /** Looks up a stored idempotent response scoped by principal and key hash. */
   getIdempotencyKey(principal: string, keyHash: string): Promise<IdempotencyKeyRecord | null>;

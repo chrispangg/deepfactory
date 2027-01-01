@@ -97,6 +97,53 @@ export function formatUtcMinuteKey(dateUtc: Date): string {
   )}T${pad(dateUtc.getUTCHours())}:${pad(dateUtc.getUTCMinutes())}Z`;
 }
 
+
+function sortedValues(set: Set<number>): number[] {
+  return [...set].sort((a, b) => a - b);
+}
+
+/**
+ * Returns the first UTC minute after `afterUtc` that matches the 5-field cron expression,
+ * or null when the expression can never fire (for example `0 0 31 2 *`).
+ */
+export function nextCronOccurrence(expr: string, afterUtc: Date = new Date()): Date | null {
+  const parsed = parseCronExpression(expr);
+  const hours = sortedValues(parsed.hours);
+  const minutes = sortedValues(parsed.minutes);
+  if (hours.length === 0 || minutes.length === 0) return null;
+
+  // Search starts at the next whole minute strictly after `afterUtc`.
+  const start = new Date(afterUtc.getTime());
+  start.setUTCSeconds(0, 0);
+  start.setUTCHours(start.getUTCHours(), start.getUTCMinutes() + 1, 0, 0);
+  const startMs = start.getTime();
+
+  const cursor = new Date(startMs);
+  cursor.setUTCHours(0, 0, 0, 0);
+  // Allow up to 8 years so leap-day schedules and century gaps are covered.
+  const MAX_DAYS = 366 * 8 + 2;
+  for (let dayOffset = 0; dayOffset < MAX_DAYS; dayOffset++) {
+    const month = cursor.getUTCMonth() + 1;
+    const dayOfMonth = cursor.getUTCDate();
+    const dayOfWeek = cursor.getUTCDay();
+    if (
+      parsed.months.has(month) &&
+      parsed.daysOfMonth.has(dayOfMonth) &&
+      parsed.daysOfWeek.has(dayOfWeek)
+    ) {
+      const dayBase = cursor.getTime();
+      for (const hour of hours) {
+        for (const minute of minutes) {
+          const candidate = dayBase + hour * 3_600_000 + minute * 60_000;
+          if (candidate >= startMs) return new Date(candidate);
+        }
+      }
+    }
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return null;
+}
+
 export interface CronSchedulerOptions {
   /** The server's current factory, which can change while it runs. */
   getFactory: () => CompiledFactory;
