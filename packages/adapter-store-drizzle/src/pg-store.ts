@@ -67,6 +67,13 @@ import type {
   FactoryScheduleRecord,
   FactoryScheduleInput,
   FactorySchedulePatch,
+  WorkflowJobRecord,
+  WorkflowJobInput,
+  WorkflowJobPatch,
+  WorkflowWorkerRecord,
+  WorkflowStepRecord,
+  WorkflowStepPatch,
+  WorkflowJobLimits,
   AuditEventRecord,
   AuditEventInput,
   AuditEventListFilter,
@@ -324,6 +331,63 @@ function mapFactoryScheduleRow(row: Record<string, unknown>): FactoryScheduleRec
     ...(row.created_by != null ? { createdBy: String(row.created_by) } : {}),
     createdAt: asIso(row.created_at),
     updatedAt: asIso(row.updated_at),
+  };
+}
+
+function mapWorkflowJobRow(row: Record<string, unknown>): WorkflowJobRecord {
+  return {
+    id: String(row.id),
+    parentRunId: String(row.parent_run_id),
+    ...(row.factory_id != null ? { factoryId: String(row.factory_id) } : {}),
+    planRevision: Number(row.plan_revision),
+    status: String(row.status) as WorkflowJobRecord["status"],
+    script: String(row.script),
+    args: parseJson<unknown>(row.args_json ?? "{}"),
+    limits: parseJson<WorkflowJobLimits>(row.limits_json ?? "{}"),
+    ...(row.result_json != null ? { result: parseJson<unknown>(row.result_json) } : {}),
+    ...(row.error != null ? { error: String(row.error) } : {}),
+    ...(row.lease_owner != null ? { leaseOwner: String(row.lease_owner) } : {}),
+    ...(row.lease_expires_at != null ? { leaseExpiresAt: asIso(row.lease_expires_at) } : {}),
+    createdAt: asIso(row.created_at),
+    ...(row.started_at != null ? { startedAt: asIso(row.started_at) } : {}),
+    ...(row.finished_at != null ? { finishedAt: asIso(row.finished_at) } : {}),
+    updatedAt: asIso(row.updated_at),
+  };
+}
+
+function mapWorkflowWorkerRow(row: Record<string, unknown>): WorkflowWorkerRecord {
+  return {
+    id: String(row.id),
+    jobId: String(row.job_id),
+    parentRunId: String(row.parent_run_id),
+    name: String(row.name),
+    spec: parseJson<Record<string, unknown>>(row.spec_json ?? "{}"),
+    createdAt: asIso(row.created_at),
+  };
+}
+
+function mapWorkflowStepRow(row: Record<string, unknown>): WorkflowStepRecord {
+  return {
+    id: String(row.id),
+    jobId: String(row.job_id),
+    parentRunId: String(row.parent_run_id),
+    ordinal: Number(row.ordinal),
+    callHash: String(row.call_hash),
+    workerName: String(row.worker_name),
+    ...(row.title != null ? { title: String(row.title) } : {}),
+    prompt: String(row.prompt),
+    ...(row.schema_json != null
+      ? { schema: parseJson<Record<string, unknown>>(row.schema_json) }
+      : {}),
+    changes: String(row.changes) === "apply" ? "apply" : "none",
+    ...(row.child_run_id != null ? { childRunId: String(row.child_run_id) } : {}),
+    status: String(row.status) as WorkflowStepRecord["status"],
+    ...(row.result_json != null ? { result: parseJson<unknown>(row.result_json) } : {}),
+    ...(row.error != null ? { error: String(row.error) } : {}),
+    ...(row.usage_json != null ? { usage: parseJson<WorkflowStepRecord["usage"]>(row.usage_json) } : {}),
+    createdAt: asIso(row.created_at),
+    ...(row.started_at != null ? { startedAt: asIso(row.started_at) } : {}),
+    ...(row.finished_at != null ? { finishedAt: asIso(row.finished_at) } : {}),
   };
 }
 
@@ -2939,6 +3003,270 @@ export class PgStateStore implements StateStore {
   async deleteFactorySchedule(id: string): Promise<boolean> {
     const res = await this.pg.query(`DELETE FROM factory_schedules WHERE id = $1`, [id]);
     return (res.rowCount ?? res.rows.length) > 0;
+  }
+
+  // -------------------------------------------------------------------------
+  // Dynamic Workflows
+  // -------------------------------------------------------------------------
+
+  async createWorkflowJob(input: WorkflowJobInput): Promise<WorkflowJobRecord> {
+    const res = await this.pg.query(
+      `INSERT INTO workflow_jobs
+       (id, parent_run_id, factory_id, plan_revision, status, script, args_json, limits_json, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz, $10::timestamptz)
+       RETURNING *`,
+      [
+        input.id,
+        input.parentRunId,
+        input.factoryId ?? null,
+        input.planRevision,
+        input.status ?? "queued",
+        input.script,
+        JSON.stringify(input.args ?? {}),
+        JSON.stringify(input.limits ?? {}),
+        input.createdAt,
+        input.updatedAt ?? input.createdAt,
+      ],
+    );
+    return mapWorkflowJobRow(res.rows[0]!);
+  }
+
+  async getWorkflowJob(id: string): Promise<WorkflowJobRecord | null> {
+    const res = await this.pg.query(`SELECT * FROM workflow_jobs WHERE id = $1 LIMIT 1`, [id]);
+    return res.rows[0] ? mapWorkflowJobRow(res.rows[0]) : null;
+  }
+
+  async listWorkflowJobsForRun(parentRunId: string): Promise<WorkflowJobRecord[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM workflow_jobs WHERE parent_run_id = $1 ORDER BY created_at ASC, id ASC`,
+      [parentRunId],
+    );
+    return res.rows.map(mapWorkflowJobRow);
+  }
+
+  async claimNextWorkflowJob(
+    leaseOwner: string,
+    leaseTtlMs: number,
+  ): Promise<WorkflowJobRecord | null> {
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const expiresIso = new Date(now + leaseTtlMs).toISOString();
+    const res = await this.pg.query(
+      `UPDATE workflow_jobs
+       SET status = 'running', lease_owner = $1, lease_expires_at = $2::timestamptz,
+           started_at = COALESCE(started_at, $3::timestamptz), updated_at = $3::timestamptz
+       WHERE id = (
+         SELECT id FROM workflow_jobs
+         WHERE ((status = 'queued' AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz))
+           OR (status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz)))
+         ORDER BY created_at ASC, id ASC
+         FOR UPDATE SKIP LOCKED
+         LIMIT 1
+       )
+       RETURNING *`,
+      [leaseOwner, expiresIso, nowIso],
+    );
+    return res.rows[0] ? mapWorkflowJobRow(res.rows[0]) : null;
+  }
+
+  async renewWorkflowJobLease(
+    id: string,
+    leaseOwner: string,
+    leaseTtlMs: number,
+  ): Promise<boolean> {
+    const now = Date.now();
+    const expiresIso = new Date(now + leaseTtlMs).toISOString();
+    const nowIso = new Date(now).toISOString();
+    const res = await this.pg.query(
+      `UPDATE workflow_jobs SET lease_expires_at = $1::timestamptz, updated_at = $2::timestamptz
+       WHERE id = $3 AND lease_owner = $4 AND status = 'running'`,
+      [expiresIso, nowIso, id, leaseOwner],
+    );
+    return (res.rowCount ?? res.rows.length) > 0;
+  }
+
+  async updateWorkflowJob(
+    id: string,
+    patch: WorkflowJobPatch,
+  ): Promise<WorkflowJobRecord | null> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const add = (column: string, value: unknown, cast = "") => {
+      params.push(value);
+      sets.push(`${column} = $${params.length}${cast}`);
+    };
+    if (patch.status !== undefined) add("status", patch.status);
+    if (patch.result !== undefined) add("result_json", JSON.stringify(patch.result));
+    if (patch.error !== undefined) add("error", patch.error);
+    if (patch.leaseOwner !== undefined) add("lease_owner", patch.leaseOwner);
+    if (patch.leaseExpiresAt !== undefined) {
+      add("lease_expires_at", patch.leaseExpiresAt, "::timestamptz");
+    }
+    if (patch.startedAt !== undefined) add("started_at", patch.startedAt, "::timestamptz");
+    if (patch.finishedAt !== undefined) add("finished_at", patch.finishedAt, "::timestamptz");
+    if (patch.updatedAt !== undefined) add("updated_at", patch.updatedAt, "::timestamptz");
+    if (sets.length === 0) return this.getWorkflowJob(id);
+    params.push(id);
+    const res = await this.pg.query(
+      `UPDATE workflow_jobs SET ${sets.join(", ")} WHERE id = $${params.length} RETURNING *`,
+      params,
+    );
+    return res.rows[0] ? mapWorkflowJobRow(res.rows[0]) : null;
+  }
+
+  async cancelWorkflowJobsForRun(
+    parentRunId: string,
+    finishedAt: string,
+  ): Promise<WorkflowJobRecord[]> {
+    const res = await this.pg.query(
+      `UPDATE workflow_jobs
+       SET status = 'cancelled', finished_at = $1::timestamptz, updated_at = $1::timestamptz,
+           lease_owner = NULL, lease_expires_at = NULL
+       WHERE parent_run_id = $2 AND status IN ('queued', 'running')
+       RETURNING *`,
+      [finishedAt, parentRunId],
+    );
+    return res.rows.map(mapWorkflowJobRow);
+  }
+
+  async addWorkflowWorkers(workers: WorkflowWorkerRecord[]): Promise<void> {
+    for (const worker of workers) {
+      await this.pg.query(
+        `INSERT INTO workflow_workers (id, job_id, parent_run_id, name, spec_json, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6::timestamptz)
+         ON CONFLICT (job_id, name) DO NOTHING`,
+        [
+          worker.id,
+          worker.jobId,
+          worker.parentRunId,
+          worker.name,
+          JSON.stringify(worker.spec),
+          worker.createdAt,
+        ],
+      );
+    }
+  }
+
+  async listWorkflowWorkers(jobId: string): Promise<WorkflowWorkerRecord[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM workflow_workers WHERE job_id = $1 ORDER BY created_at ASC, id ASC`,
+      [jobId],
+    );
+    return res.rows.map(mapWorkflowWorkerRow);
+  }
+
+  private async getWorkflowStepById(id: string): Promise<WorkflowStepRecord | null> {
+    const res = await this.pg.query(`SELECT * FROM workflow_steps WHERE id = $1 LIMIT 1`, [id]);
+    return res.rows[0] ? mapWorkflowStepRow(res.rows[0]) : null;
+  }
+
+  async upsertWorkflowStep(step: WorkflowStepRecord): Promise<WorkflowStepRecord> {
+    const res = await this.pg.query(
+      `INSERT INTO workflow_steps
+       (id, job_id, parent_run_id, ordinal, call_hash, worker_name, title, prompt, schema_json,
+        changes, child_run_id, status, result_json, error, usage_json, created_at, started_at, finished_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+               $16::timestamptz, $17::timestamptz, $18::timestamptz)
+       ON CONFLICT (job_id, ordinal) DO UPDATE SET
+         call_hash = EXCLUDED.call_hash,
+         worker_name = EXCLUDED.worker_name,
+         title = EXCLUDED.title,
+         prompt = EXCLUDED.prompt,
+         schema_json = EXCLUDED.schema_json,
+         changes = EXCLUDED.changes,
+         child_run_id = EXCLUDED.child_run_id,
+         status = EXCLUDED.status,
+         result_json = EXCLUDED.result_json,
+         error = EXCLUDED.error,
+         usage_json = EXCLUDED.usage_json,
+         started_at = EXCLUDED.started_at,
+         finished_at = EXCLUDED.finished_at
+       RETURNING *`,
+      [
+        step.id,
+        step.jobId,
+        step.parentRunId,
+        step.ordinal,
+        step.callHash,
+        step.workerName,
+        step.title ?? null,
+        step.prompt,
+        step.schema !== undefined ? JSON.stringify(step.schema) : null,
+        step.changes,
+        step.childRunId ?? null,
+        step.status,
+        step.result !== undefined ? JSON.stringify(step.result) : null,
+        step.error ?? null,
+        step.usage !== undefined ? JSON.stringify(step.usage) : null,
+        step.createdAt,
+        step.startedAt ?? null,
+        step.finishedAt ?? null,
+      ],
+    );
+    return mapWorkflowStepRow(res.rows[0]!);
+  }
+
+  async getWorkflowStepByOrdinal(
+    jobId: string,
+    ordinal: number,
+  ): Promise<WorkflowStepRecord | null> {
+    const res = await this.pg.query(
+      `SELECT * FROM workflow_steps WHERE job_id = $1 AND ordinal = $2 LIMIT 1`,
+      [jobId, ordinal],
+    );
+    return res.rows[0] ? mapWorkflowStepRow(res.rows[0]) : null;
+  }
+
+  async listWorkflowSteps(jobId: string): Promise<WorkflowStepRecord[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM workflow_steps WHERE job_id = $1 ORDER BY ordinal ASC`,
+      [jobId],
+    );
+    return res.rows.map(mapWorkflowStepRow);
+  }
+
+  async updateWorkflowStep(
+    id: string,
+    patch: WorkflowStepPatch,
+  ): Promise<WorkflowStepRecord | null> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const add = (column: string, value: unknown, cast = "") => {
+      params.push(value);
+      sets.push(`${column} = $${params.length}${cast}`);
+    };
+    if (patch.callHash !== undefined) add("call_hash", patch.callHash);
+    if (patch.workerName !== undefined) add("worker_name", patch.workerName);
+    if (patch.title !== undefined) add("title", patch.title);
+    if (patch.prompt !== undefined) add("prompt", patch.prompt);
+    if (patch.schema !== undefined) {
+      add("schema_json", patch.schema === null ? null : JSON.stringify(patch.schema));
+    }
+    if (patch.changes !== undefined) add("changes", patch.changes);
+    if (patch.childRunId !== undefined) add("child_run_id", patch.childRunId);
+    if (patch.status !== undefined) add("status", patch.status);
+    if (patch.result !== undefined) add("result_json", JSON.stringify(patch.result));
+    if (patch.error !== undefined) add("error", patch.error);
+    if (patch.usage !== undefined) {
+      add("usage_json", patch.usage === null ? null : JSON.stringify(patch.usage));
+    }
+    if (patch.startedAt !== undefined) add("started_at", patch.startedAt, "::timestamptz");
+    if (patch.finishedAt !== undefined) add("finished_at", patch.finishedAt, "::timestamptz");
+    if (sets.length === 0) return this.getWorkflowStepById(id);
+    params.push(id);
+    const res = await this.pg.query(
+      `UPDATE workflow_steps SET ${sets.join(", ")} WHERE id = $${params.length} RETURNING *`,
+      params,
+    );
+    return res.rows[0] ? mapWorkflowStepRow(res.rows[0]) : null;
+  }
+
+  async deleteWorkflowStepsAfterOrdinal(jobId: string, ordinal: number): Promise<number> {
+    const res = await this.pg.query(
+      `DELETE FROM workflow_steps WHERE job_id = $1 AND ordinal > $2`,
+      [jobId, ordinal],
+    );
+    return res.rowCount ?? res.rows.length;
   }
 
   async createNotificationSubscription(

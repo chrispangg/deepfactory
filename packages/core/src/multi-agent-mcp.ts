@@ -3,7 +3,10 @@ import type {
   RunMailboxKind,
   RunRecord,
   StateStore,
+  UsageMetrics,
   UserQuestionRecord,
+  WorkflowJobRecord,
+  WorkflowStepRecord,
 } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import type { SecretRedactor } from "./auth-guardrails.ts";
@@ -28,6 +31,14 @@ import {
   DYNAMIC_WORKER_FORBIDDEN_TOOLS,
   isDynamicWorkerRun,
 } from "./dynamic-workers.ts";
+import {
+  resolveWorkflowConfig,
+  validateWorkflowPlan,
+  workerSpecForPlan,
+  type ResolvedWorkflowConfig,
+  type RuntimeWorkflowConfig,
+} from "./workflow-types.ts";
+import { cancelWorkflowJob } from "./workflow-executor.ts";
 
 export const MULTI_AGENT_MCP_PATH = "/api/v1/mcp/multi-agent";
 export const MULTI_AGENT_MCP_SERVER_NAME = "deepfactory-agents";
@@ -317,6 +328,77 @@ export const FOREMAN_MESSAGE_TOOLS: MultiAgentMcpToolDef[] = [
 ];
 
 export const FOREMAN_MESSAGE_TOOL_NAMES = new Set(FOREMAN_MESSAGE_TOOLS.map((tool) => tool.name));
+
+/** Foreman-only tools for dynamic workflows (root standalone Agent Run whose worker is foreman). */
+export const WORKFLOW_MCP_TOOLS: MultiAgentMcpToolDef[] = [
+  {
+    name: "run_workflow",
+    description:
+      "Start a durable dynamic workflow job: the server runs your JavaScript strategy and dispatches each agent() call as a separate child Cloud Agent Run staffed by a run-scoped dynamic worker. Only a root foreman Agent Run can call this. Returns immediately after validation/enqueue; poll with wait_for_workflow. Plan: { workers, code, args?, limits? }. Each worker spec has name, systemPrompt, optional description/role ('implement'|'review'|'verify'|'research')/harness/model/reasoningLevel/skills/applyChanges (default false; no secrets/networkPolicy/mcpServers/hooks/runner/spawnableBy/requiredRepos; never 'foreman'). Script API (async function body, top-level await/return allowed): globals args (deep-frozen JSON), await agent({ worker, prompt, title?, schema?, changes?: 'apply'|'none', timeoutSec? }), await parallel(tasks), await pipeline(items, fn), phase(title), log(message). Returns parsed JSON when schema (JSON Schema draft 2020-12, <=16 KiB) is given, else the child's final summary. No import/require/process/fetch/fs/network/shell/timers/console/Date/Math.random (replay deterministic). Patterns: fan-out read-only reviewers then synthesize; classify-and-act; adversarial verification; loop-until-check-passes; use changes:'apply' (or applyChanges:true) only for steps that edit the root workspace (applies are serialized by ordinal; conflicts fail the step). Caps: maxWorkersPerPlan/maxStepsPerPlan/maxAgentsPerRun/maxPlansPerRun/maxParallel; dynamic workers cannot spawn children or workflows.",
+    inputSchema: {
+      type: "object",
+      required: ["workers", "code"],
+      properties: {
+        workers: {
+          type: "array",
+          description: "1..maxWorkersPerPlan dynamic worker specs; unique names, never 'foreman'.",
+          items: { type: "object" },
+        },
+        code: {
+          type: "string",
+          description: "JavaScript async-function body executed in the isolated workflow runtime.",
+        },
+        args: {
+          description: "Optional JSON value exposed as the deep-frozen `args` global (default {}).",
+        },
+        limits: {
+          type: "object",
+          description: "Optional per-job caps: { maxAgents?, maxParallel? } (clamped to server limits).",
+          properties: {
+            maxAgents: { type: "number" },
+            maxParallel: { type: "number" },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "wait_for_workflow",
+    description:
+      "Wait up to min(110s, timeoutSec default 60) for a workflow job to reach a terminal status, then return its status/result/error, clamped step summaries (ordinal, worker, title, status, childRunId, result/error, usage) and recent workflow logs. While waiting, your worker concurrency slot is lent to the job's child runs so they can start even at worker.concurrency 1. Does not create or duplicate work.",
+    inputSchema: {
+      type: "object",
+      required: ["jobId"],
+      properties: {
+        jobId: { type: "string", description: "The workflow job id returned by run_workflow." },
+        timeoutSec: {
+          type: "number",
+          description: `Maximum seconds to wait (1 to ${MAX_WAIT_SEC}, default 60).`,
+        },
+      },
+    },
+  },
+  {
+    name: "list_workflow_jobs",
+    description:
+      "List this root run's workflow jobs with status, planRevision, worker names, step count, clamped result/error summary, timestamps and usage. Excludes scripts and prompts.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "cancel_workflow",
+    description:
+      "Cancel one workflow job owned by this root run and its running/queued child runs. The root run keeps going.",
+    inputSchema: {
+      type: "object",
+      required: ["jobId"],
+      properties: {
+        jobId: { type: "string", description: "The workflow job id to cancel." },
+      },
+    },
+  },
+];
+
+export const WORKFLOW_TOOL_NAMES = new Set(WORKFLOW_MCP_TOOLS.map((tool) => tool.name));
 
 export const MULTI_AGENT_MCP_TOOLS: MultiAgentMcpToolDef[] = [
   {
@@ -696,6 +778,67 @@ function isTerminalStatus(status: RunRecord["status"]): boolean {
   return status === "succeeded" || status === "failed" || status === "cancelled";
 }
 
+function clampWorkflowText(value: string, maxChars: number): string {
+  return value.length > maxChars ? `${value.slice(0, maxChars - 1)}…` : value;
+}
+
+function clampWorkflowValue(value: unknown, maxChars: number): unknown {
+  if (typeof value === "string") {
+    return value.length <= maxChars ? value : { truncated: true, preview: value.slice(0, maxChars) };
+  }
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    serialized = undefined;
+  }
+  if (serialized === undefined) return null;
+  if (serialized.length <= maxChars) return value;
+  return { truncated: true, preview: serialized.slice(0, maxChars) };
+}
+
+function summarizeWorkflowValue(value: unknown, maxChars: number): string {
+  if (typeof value === "string") return clampWorkflowText(value, maxChars);
+  try {
+    const text = JSON.stringify(value);
+    return text === undefined ? String(value) : clampWorkflowText(text, maxChars);
+  } catch {
+    return String(value).slice(0, maxChars);
+  }
+}
+
+function aggregateStepUsage(steps: WorkflowStepRecord[]): UsageMetrics | undefined {
+  let found = false;
+  const total: UsageMetrics = { inputTokens: 0, outputTokens: 0 };
+  for (const step of steps) {
+    if (!step.usage) continue;
+    found = true;
+    total.inputTokens += step.usage.inputTokens;
+    total.outputTokens += step.usage.outputTokens;
+    if (step.usage.cachedInputTokens) {
+      total.cachedInputTokens = (total.cachedInputTokens ?? 0) + step.usage.cachedInputTokens;
+    }
+    if (step.usage.costUsd !== undefined) {
+      total.costUsd = (total.costUsd ?? 0) + step.usage.costUsd;
+    }
+  }
+  return found ? total : undefined;
+}
+
+function presentWorkflowStep(step: WorkflowStepRecord): Record<string, unknown> {
+  return {
+    ordinal: step.ordinal,
+    stepId: step.id,
+    worker: step.workerName,
+    title: step.title ?? null,
+    status: step.status,
+    childRunId: step.childRunId ?? null,
+    ...(step.result !== undefined ? { result: clampWorkflowValue(step.result, 4000) } : {}),
+    ...(step.error ? { error: clampWorkflowText(step.error, 2000) } : {}),
+    ...(step.usage ? { usage: step.usage } : {}),
+  };
+}
+
 export interface MultiAgentMcpServerOptions {
   stateStore: StateStore;
   runEngine: CloudAgentRunEngine;
@@ -728,6 +871,10 @@ export interface MultiAgentMcpServerOptions {
   maxWaitMs?: number;
   /** Called when an agent asks the user a question, so the UI can refresh. */
   onUserQuestionOpened?: (question: UserQuestionRecord) => void | Promise<void>;
+  /** Server dynamic workflow limits (defaults from spec §4.6). */
+  workflowConfig?: RuntimeWorkflowConfig | ResolvedWorkflowConfig;
+  /** Called after run_workflow persists a queued job, to wake the workflow executor. */
+  onWorkflowJobQueued?: () => void;
 }
 
 /**
@@ -755,6 +902,8 @@ export class MultiAgentMcpServer {
   private readonly pollIntervalMs: number;
   private readonly maxWaitMs: number;
   private readonly onUserQuestionOpened?: (question: UserQuestionRecord) => void | Promise<void>;
+  private readonly workflowConfig: ResolvedWorkflowConfig;
+  private readonly onWorkflowJobQueued?: () => void;
 
   constructor(options: MultiAgentMcpServerOptions) {
     this.stateStore = options.stateStore;
@@ -772,6 +921,8 @@ export class MultiAgentMcpServer {
     this.pollIntervalMs = options.pollIntervalMs ?? 200;
     this.maxWaitMs = options.maxWaitMs ?? MAX_WAIT_SEC * 1000;
     this.onUserQuestionOpened = options.onUserQuestionOpened;
+    this.workflowConfig = resolveWorkflowConfig(options.workflowConfig);
+    this.onWorkflowJobQueued = options.onWorkflowJobQueued;
   }
 
   private async assertRelatedRun(callerRun: RunRecord, targetRunId: string): Promise<RunRecord> {
@@ -906,15 +1057,19 @@ export class MultiAgentMcpServer {
       const isForeman = callerRun ? await this.isForemanCaller(callerRun) : false;
       const isBlueprintWorker = callerRun && !isForeman ? await this.isBlueprintWorkerCaller(callerRun) : false;
       const dynamicWorker = callerRun ? isDynamicWorkerRun(callerRun) : false;
+      const workflowForeman = callerRun ? await this.isWorkflowForemanCaller(callerRun) : false;
       const visibleWorkerTools = dynamicWorker
         ? workerTools.filter((tool) => !DYNAMIC_WORKER_FORBIDDEN_TOOLS.has(tool.name))
         : workerTools;
+      const withWorkflow = workflowForeman && !dynamicWorker
+        ? [...visibleWorkerTools, ...WORKFLOW_MCP_TOOLS]
+        : visibleWorkerTools;
       return jsonRpcOk(rpc.id, {
         tools: isForeman
-          ? [...visibleWorkerTools, ...FOREMAN_MCP_TOOLS]
+          ? [...withWorkflow, ...FOREMAN_MCP_TOOLS]
           : isBlueprintWorker
-            ? [...visibleWorkerTools, ...FOREMAN_MESSAGE_TOOLS]
-            : visibleWorkerTools,
+            ? [...withWorkflow, ...FOREMAN_MESSAGE_TOOLS]
+            : withWorkflow,
       });
     }
 
@@ -937,7 +1092,14 @@ export class MultiAgentMcpServer {
           );
         }
         let result: unknown;
-        if (isCoordinator) {
+        if (WORKFLOW_TOOL_NAMES.has(toolName)) {
+          if (isCoordinator || !callerRun || !(await this.isWorkflowForemanCaller(callerRun))) {
+            throw new Error(
+              `Tool '${toolName}' is only available to a root standalone foreman Agent Run.`,
+            );
+          }
+          result = await this.invokeWorkflowTool(callerRun, toolName, args);
+        } else if (isCoordinator) {
           result = await this.invokeCoordinatorTool(
             coordinatorWorkspace!,
             verified.runId,
@@ -1006,6 +1168,231 @@ export class MultiAgentMcpServer {
     if (!callerRun.blueprintRunId) return false;
     const root = findRootSession(await this.stateStore.listSessionsForBlueprintRun(callerRun.blueprintRunId));
     return Boolean(root?.primaryRunId && root.primaryRunId !== callerRun.id);
+  }
+
+  /** Only a root standalone Agent Run whose resolved worker role is foreman may run workflows. */
+  private async isWorkflowForemanCaller(callerRun: RunRecord): Promise<boolean> {
+    if (callerRun.parentRunId || callerRun.blueprintRunId) return false;
+    if (isDynamicWorkerRun(callerRun)) return false;
+    const engine = this.runEngine as unknown as {
+      resolveRunFactory?: (run: RunRecord) => Promise<CompiledFactory | undefined>;
+    };
+    if (typeof engine.resolveRunFactory !== "function") return false;
+    const factory = await engine.resolveRunFactory(callerRun);
+    if (!factory) return false;
+    const worker = factory.workers[callerRun.workerName];
+    return worker?.role === "foreman";
+  }
+
+  private async invokeWorkflowTool(
+    callerRun: RunRecord,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (toolName === "run_workflow") return this.runWorkflowTool(callerRun, args);
+    if (toolName === "wait_for_workflow") return this.waitWorkflowTool(callerRun, args);
+    if (toolName === "list_workflow_jobs") return this.listWorkflowJobsTool(callerRun);
+    if (toolName === "cancel_workflow") return this.cancelWorkflowTool(callerRun, args);
+    throw new Error(`Unknown workflow tool '${toolName}'.`);
+  }
+
+  private redactWorkflowText(text: string): string {
+    return this.secretRedactor ? this.secretRedactor.redactString(text) : text;
+  }
+
+  private redactWorkflowValue(value: unknown): unknown {
+    return this.secretRedactor ? this.secretRedactor.redactUnknown(value) : value;
+  }
+
+  private async runWorkflowTool(
+    callerRun: RunRecord,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    const engine = this.runEngine as unknown as {
+      resolveRunFactory?: (run: RunRecord) => Promise<CompiledFactory | undefined>;
+      getHarnesses?: () => Record<string, unknown>;
+    };
+    const factory =
+      typeof engine.resolveRunFactory === "function"
+        ? await engine.resolveRunFactory(callerRun)
+        : undefined;
+    const jobs = await this.stateStore.listWorkflowJobsForRun(callerRun.id);
+    let existingAgentCount = 0;
+    for (const job of jobs) {
+      const steps = await this.stateStore.listWorkflowSteps(job.id);
+      existingAgentCount += steps.filter((step) => step.childRunId !== undefined).length;
+    }
+    const validation = validateWorkflowPlan(args, {
+      config: this.workflowConfig,
+      ...(factory ? { factory } : {}),
+      ...(typeof engine.getHarnesses === "function" ? { harnesses: engine.getHarnesses() } : {}),
+      parentRun: callerRun,
+      existingJobCount: jobs.length,
+      existingAgentCount,
+    });
+    if (!validation.ok) {
+      throw new Error(
+        `Workflow plan rejected:\n- ${validation.problems.join("\n- ")}`,
+      );
+    }
+    const plan = validation.plan;
+    const planRevision = jobs.reduce((max, job) => Math.max(max, job.planRevision), 0) + 1;
+    const jobId = `wfj_${randomUUID().replaceAll("-", "").slice(0, 8)}`;
+    const createdAt = new Date().toISOString();
+    const safeScript = this.redactWorkflowText(plan.code);
+    const safeArgs = this.redactWorkflowValue(plan.args ?? {});
+    const safeSpecs = plan.workers.map((worker) => {
+      const spec = workerSpecForPlan(worker);
+      return this.redactWorkflowValue(spec) as Record<string, unknown>;
+    });
+    const job = await this.stateStore.createWorkflowJob({
+      id: jobId,
+      parentRunId: callerRun.id,
+      ...(callerRun.factoryId ? { factoryId: callerRun.factoryId } : {}),
+      planRevision,
+      status: "queued",
+      script: safeScript,
+      args: safeArgs,
+      limits: plan.limits,
+      createdAt,
+      updatedAt: createdAt,
+    });
+    await this.stateStore.addWorkflowWorkers(
+      plan.workers.map((worker, index) => ({
+        id: `wfw_${randomUUID().replaceAll("-", "").slice(0, 8)}`,
+        jobId,
+        parentRunId: callerRun.id,
+        name: worker.name,
+        spec: safeSpecs[index]!,
+        createdAt,
+      })),
+    );
+    try {
+      this.onWorkflowJobQueued?.();
+    } catch {
+      // Waking the executor is best-effort; the poll loop picks the job up.
+    }
+    return {
+      jobId: job.id,
+      status: job.status,
+      planRevision: job.planRevision,
+      workers: plan.workers.map((worker) => worker.name),
+      limits: plan.limits,
+    };
+  }
+
+  private async waitWorkflowTool(
+    callerRun: RunRecord,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    const jobId = typeof args.jobId === "string" ? args.jobId.trim() : "";
+    if (!jobId) throw new Error("Tool argument 'jobId' is required.");
+    const owned = await this.stateStore.getWorkflowJob(jobId);
+    if (!owned) throw new Error(`Workflow job '${jobId}' not found.`);
+    if (owned.parentRunId !== callerRun.id) {
+      throw new Error(`Access denied: workflow job '${jobId}' is not owned by this run.`);
+    }
+    const requested =
+      typeof args.timeoutSec === "number" && Number.isFinite(args.timeoutSec)
+        ? args.timeoutSec
+        : 60;
+    const timeoutSec = Math.min(
+      MAX_WAIT_SEC,
+      Math.max(1, Math.min(requested, Math.floor(this.maxWaitMs / 1000))),
+    );
+    const deadline = Date.now() + timeoutSec * 1000;
+    const finalJob = await this.runEngine.whileWaiting(callerRun.id, async () => {
+      let current = owned;
+      while (Date.now() < deadline) {
+        current = (await this.stateStore.getWorkflowJob(jobId)) ?? current;
+        if (current.status !== "queued" && current.status !== "running") return current;
+        await Bun.sleep(this.pollIntervalMs);
+      }
+      return (await this.stateStore.getWorkflowJob(jobId)) ?? current;
+    });
+    const steps = await this.stateStore.listWorkflowSteps(jobId);
+    const events = await this.stateStore.listEvents({ runId: callerRun.id });
+    const logs = events
+      .filter(
+        (record) =>
+          record.event.kind === "workflow_log" && record.event.jobId === jobId,
+      )
+      .slice(-20)
+      .map((record) =>
+        record.event.kind === "workflow_log"
+          ? this.redactWorkflowText(clampWorkflowText(record.event.message, 1000))
+          : "",
+      );
+    const usage = aggregateStepUsage(steps);
+    const terminal = finalJob.status !== "queued" && finalJob.status !== "running";
+    return {
+      jobId: finalJob.id,
+      status: finalJob.status,
+      planRevision: finalJob.planRevision,
+      completed: terminal,
+      timedOut: !terminal,
+      ...(finalJob.result !== undefined
+        ? { result: clampWorkflowValue(finalJob.result, 4000) }
+        : {}),
+      ...(finalJob.error ? { error: clampWorkflowText(finalJob.error, 2000) } : {}),
+      steps: steps.map((step) => presentWorkflowStep(step)),
+      ...(logs.length > 0 ? { logs } : {}),
+      ...(usage ? { usage } : {}),
+    };
+  }
+
+  private async listWorkflowJobsTool(callerRun: RunRecord): Promise<unknown> {
+    const jobs = await this.stateStore.listWorkflowJobsForRun(callerRun.id);
+    const presented: Record<string, unknown>[] = [];
+    for (const job of jobs) {
+      const [workers, steps] = await Promise.all([
+        this.stateStore.listWorkflowWorkers(job.id),
+        this.stateStore.listWorkflowSteps(job.id),
+      ]);
+      const usage = aggregateStepUsage(steps);
+      presented.push({
+        jobId: job.id,
+        planRevision: job.planRevision,
+        status: job.status,
+        workers: workers.map((worker) => worker.name),
+        stepCount: steps.length,
+        resultSummary:
+          job.result !== undefined
+            ? summarizeWorkflowValue(job.result, 500)
+            : null,
+        errorSummary: job.error ? clampWorkflowText(job.error, 500) : null,
+        createdAt: job.createdAt,
+        startedAt: job.startedAt ?? null,
+        finishedAt: job.finishedAt ?? null,
+        updatedAt: job.updatedAt,
+        ...(usage ? { usage } : {}),
+      });
+    }
+    return { parentRunId: callerRun.id, jobs: presented };
+  }
+
+  private async cancelWorkflowTool(
+    callerRun: RunRecord,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    const jobId = typeof args.jobId === "string" ? args.jobId.trim() : "";
+    if (!jobId) throw new Error("Tool argument 'jobId' is required.");
+    const job = await this.stateStore.getWorkflowJob(jobId);
+    if (!job) throw new Error(`Workflow job '${jobId}' not found.`);
+    if (job.parentRunId !== callerRun.id) {
+      throw new Error(`Access denied: workflow job '${jobId}' is not owned by this run.`);
+    }
+    const cancelled = await cancelWorkflowJob({
+      stateStore: this.stateStore,
+      runEngine: this.runEngine,
+      jobId,
+      reason: "Cancelled by the foreman.",
+    });
+    return {
+      jobId,
+      status: cancelled?.status ?? job.status,
+      cancelled: true,
+    };
   }
 
   /** A Blueprint worker sends a message or question to its task's long-lived foreman run. */

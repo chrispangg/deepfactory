@@ -1279,6 +1279,27 @@ export class SecretRedactor {
           prompt: this.redactString(event.prompt),
           ...(event.title !== undefined ? { title: this.redactString(event.title) } : {}),
         };
+      case "workflow_phase":
+        return { ...event, title: this.redactString(event.title) };
+      case "workflow_log":
+        return { ...event, message: this.redactString(event.message) };
+      case "workflow_step_started":
+        return {
+          ...event,
+          worker: this.redactString(event.worker),
+          ...(event.title !== undefined ? { title: this.redactString(event.title) } : {}),
+        };
+      case "workflow_step_completed":
+        return {
+          ...event,
+          worker: this.redactString(event.worker),
+          ...(event.error !== undefined ? { error: this.redactString(event.error) } : {}),
+        };
+      case "workflow_job_completed":
+        return {
+          ...event,
+          ...(event.error !== undefined ? { error: this.redactString(event.error) } : {}),
+        };
       case "subagent_event":
         return {
           ...event,

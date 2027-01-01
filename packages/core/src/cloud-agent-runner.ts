@@ -818,6 +818,32 @@ export class CloudAgentRunEngine {
     return this.factoryLibrary;
   }
 
+  /** The harness adapters configured on this server (validation uses their names). */
+  getHarnesses(): Record<string, HarnessAdapter> {
+    return this.harnesses;
+  }
+
+  /** The factory a run started with (pinned snapshot), or the server's current one. */
+  async resolveRunFactory(run: RunRecord): Promise<CompiledFactory | undefined> {
+    return (await this.findFactoryVersion(run))?.compiledIr ?? this.factory;
+  }
+
+  /** Whether this server holds the run's live workspace (needed to merge child changes). */
+  hasActiveWorkspace(runId: string): boolean {
+    return this.activeWorkspaces.has(runId);
+  }
+
+  /** Redacts a value with the run's active secret redactor (when it has one). */
+  redactForRun(runId: string, value: unknown): unknown {
+    const redactor = this.activeRedactors.get(runId);
+    return redactor ? redactor.redactUnknown(value) : value;
+  }
+
+  /** Appends and broadcasts an event on a run through the same path as run events. */
+  async emitRunEvent(runId: string, event: NormalizedEvent): Promise<void> {
+    await this.emit(runId, event);
+  }
+
   setTaskUpdatedCallback(fn: TaskUpdatedCallback | undefined): void {
     this.onTaskUpdated = fn;
   }
@@ -1244,7 +1270,59 @@ export class CloudAgentRunEngine {
     }
 
     await this.haltRun(updated);
+    await this.cancelWorkflowJobsForRoot(runId, now);
     return updated;
+  }
+
+  /**
+   * Cancels every queued/running workflow job of a root run and its non-terminal step children.
+   * Emits workflow step/job completion events so SSE viewers see the cascade.
+   */
+  private async cancelWorkflowJobsForRoot(runId: string, at: string): Promise<void> {
+    const jobs = await this.stateStore.cancelWorkflowJobsForRun(runId, at);
+    for (const job of jobs) {
+      const steps = await this.stateStore.listWorkflowSteps(job.id);
+      for (const step of steps) {
+        if (step.status === "running" || step.status === "pending") {
+          await this.stateStore.updateWorkflowStep(step.id, {
+            status: "cancelled",
+            finishedAt: at,
+            error: "The root run was cancelled.",
+          });
+          await this.emit(runId, {
+            kind: "workflow_step_completed",
+            jobId: job.id,
+            stepId: step.id,
+            ordinal: step.ordinal,
+            worker: step.workerName,
+            status: "cancelled",
+            ...(step.childRunId ? { childRunId: step.childRunId } : {}),
+            error: "The root run was cancelled.",
+          });
+        }
+        if (step.childRunId) {
+          const child = await this.stateStore.getRun(step.childRunId);
+          if (
+            child &&
+            (child.status === "queued" ||
+              child.status === "running" ||
+              child.status === "paused_on_gate")
+          ) {
+            try {
+              await this.cancelRun(step.childRunId);
+            } catch {
+              // The child may have finished between reading it and cancelling it.
+            }
+          }
+        }
+      }
+      await this.emit(runId, {
+        kind: "workflow_job_completed",
+        jobId: job.id,
+        status: "cancelled",
+        error: "The root run was cancelled.",
+      });
+    }
   }
 
   /** Tells the app about a run that was changed elsewhere. */

@@ -78,6 +78,13 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 | `DEEPFACTORY_INLINE_SUBAGENT_MAX_PER_RUN` | `24` | Maximum inline subagents one parent run may start over its lifetime. Overrides `inlineSubagents.maxPerRun` |
 | `DEEPFACTORY_INLINE_SUBAGENT_TIMEOUT_MS` | `600000` | Wall-clock timeout in milliseconds for one inline subagent. Overrides `inlineSubagents.timeoutMs` |
 | `DEEPFACTORY_INLINE_SUBAGENT_MAX_SUMMARY_CHARS` | `4000` | Maximum characters of an inline subagent's summary kept in its record and returned to the parent. Overrides `inlineSubagents.maxSummaryChars` |
+| `DEEPFACTORY_WORKFLOW_MAX_AGENTS_PER_RUN` | `50` | Maximum workflow child runs per root run across its jobs. Overrides `workflow.maxAgentsPerRun` |
+| `DEEPFACTORY_WORKFLOW_MAX_PLANS` | `8` | Maximum accepted `run_workflow` jobs per root run. Overrides `workflow.maxPlansPerRun` |
+| `DEEPFACTORY_WORKFLOW_MAX_WORKERS` | `12` | Maximum dynamic workers per workflow job. Overrides `workflow.maxWorkersPerPlan` |
+| `DEEPFACTORY_WORKFLOW_MAX_PARALLEL` | `4` | Maximum concurrent workflow child runs per job. Overrides `workflow.maxParallel` |
+| `DEEPFACTORY_WORKFLOW_MAX_STEPS` | `50` | Maximum `agent()` calls per workflow job. Overrides `workflow.maxStepsPerPlan` |
+| `DEEPFACTORY_WORKFLOW_MAX_SCRIPT_BYTES` | `65536` | Maximum workflow strategy script size in bytes. Overrides `workflow.maxScriptBytes` |
+| `DEEPFACTORY_WORKFLOW_SCHEMA_MAX_RETRIES` | `2` | Structured-output validation retries for workflow child runs (`RESPONSE_SCHEMA_INVALID` after exhaustion). Overrides `workflow.schemaMaxRetries` |
 
 ## Provider Credentials (Optional Fallbacks)
 

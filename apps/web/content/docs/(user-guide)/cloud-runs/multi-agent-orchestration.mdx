@@ -48,6 +48,57 @@ When a child run has `inputs.responseSchema`, the schema (JSON Schema draft 2020
 - **Invalid:** the engine automatically follows up the same child run with the validation error and a "Return only JSON" instruction, up to `schemaMaxRetries` retries (default **2**). If the reply is still invalid after retries, the run fails with `errorCode: "RESPONSE_SCHEMA_INVALID"` and a safe error message; no raw content is leaked.
 - A schema that AJV cannot compile, or that exceeds 16 KiB, is rejected before any run or job is created.
 
+## Dynamic Workflows
+
+A **root standalone Agent Run** whose resolved worker role is `foreman` can plan and run a **Dynamic Workflow** through the `deepfactory-agents` MCP bridge. The foreman writes a plan (`workers`, a JavaScript strategy `code`, optional `args` and `limits`); the server validates and persists it as a durable **workflow job**, then an isolated server-side workflow executor runs the script and dispatches every `agent()` call as a **separate child Cloud Agent Run** with its own sandbox, a **run-scoped dynamic worker spec** (see [Run-Scoped Dynamic Workers](#run-scoped-dynamic-workers)) and an optional `responseSchema`. The root run stays the single PR surface.
+
+Only a root standalone Agent Run (no `parentRunId`, not a Blueprint run) with worker role `foreman` receives the workflow tools. Blueprint foreman/stage runs, non-foreman workers, dynamic child runs and coordinator tokens neither see them in `tools/list` nor may call them.
+
+| MCP Tool | Arguments | Purpose |
+| --- | --- | --- |
+| `run_workflow` | `workers`, `code`, `args?`, `limits?` (`maxAgents?`, `maxParallel?`) | Validate and confine the plan, persist the job/workers and enqueue it. Returns immediately with `{ jobId, status, planRevision, workers, limits }`; validation failures throw a readable list of problems and create nothing |
+| `wait_for_workflow` | `jobId`, `timeoutSec?` (`1`–`110`, default `60`) | Wait for the job to reach a terminal status and return status/result/error, clamped step summaries and recent logs. While waiting the foreman **lends its worker concurrency slot** (like `wait_for_children`), so child runs start even at `worker.concurrency: 1`. It never creates or duplicates work |
+| `list_workflow_jobs` | — | List this root run's jobs with status, `planRevision`, worker names, step count, clamped result/error summary, timestamps and usage (no scripts or prompts) |
+| `cancel_workflow` | `jobId` | Cancel one job owned by this root run and its queued/running child runs; the root run continues |
+
+### Plan and Script Contract
+
+```ts
+// run_workflow input (validated before anything is persisted)
+{
+  workers: DynamicWorkerSpec[],   // 1..maxWorkersPerPlan; unique names; never "foreman"
+  code: string,                   // async-function body, 1..maxScriptBytes
+  args?: unknown,                 // JSON value (default {}), <= 64 KiB serialized
+  limits?: { maxAgents?: number, maxParallel?: number } // positive ints, clamped to server caps
+}
+```
+
+Worker specs follow [Run-Scoped Dynamic Workers](#run-scoped-dynamic-workers): `name`, `systemPrompt`, optional `description`/`role` (`implement | review | verify | research`)/`harness`/`model`/`reasoningLevel`/`skills`/`applyChanges` (default `false`). They can never add `secrets`, `networkPolicy`, `mcpServers`, `hooks`, `runner`, `spawnableBy`, `requiredRepos`, unknown keys or the `foreman` role; skills must exist in the root run's pinned factory snapshot.
+
+The script runs in an isolated **QuickJS/WASM** runtime as an async function body (top-level `await` and `return` allowed; the JSON-serializable return value is stored as the job result, default `null`):
+
+| Global | Semantics |
+| --- | --- |
+| `args` | Deep-frozen copy of the plan's `args` |
+| `await agent({ worker, prompt, title?, schema?, changes?, timeoutSec? })` | Dispatch one child Agent Run; resolves to parsed JSON when `schema` is given, else the child's final summary. Throws on validation failure, child failure/cancellation, schema retry exhaustion or apply conflict |
+| `await parallel(tasks)` | `Promise.all` helper for `agent()` promises or zero-arg functions; resolves in input order, rejects on first rejection |
+| `await pipeline(items, fn)` | Runs `fn(item, index)` with bounded concurrency (`limits.maxParallel`), preserves input order, rejects on first rejection |
+| `phase(title)` | Records a phase marker (≤ 120 chars) on the job events |
+| `log(message)` | Records a log line (≤ 2,000 chars) on the job events |
+
+`import()`, `require`, `process`, `fetch`, filesystem, network, shell, timers, `Date`/`new Date()`/`Date.now()`, `Math.random` and `console` are unavailable and throw; only bridge APIs cross the runtime boundary, with JSON-serializable values only. QuickJS memory, stack, per-slice CPU and total CPU limits interrupt runaway scripts without pinning the server; waiting on child runs is not CPU time. `agent()` ordinals are assigned in invocation order and each step's `call_hash` is the SHA-256 of `{ ordinal, worker, prompt, title, schema, changes }`.
+
+`changes: "apply"` (or the worker's `applyChanges: true` default) merges the child's changes into the root workspace through `getChildChanges`/`applyChildChanges(rootRunId, childRunId, { allowConflicts: false })`. Applies are serialized by step ordinal, so parallel apply steps wait for earlier ordinals; conflicts fail the step with the conflicting file list and are never force-resolved. Read-only steps never touch the root workspace. If the root workspace is no longer active when an apply is needed, the step/job fail and remaining children are cancelled.
+
+### Durable Steps, Resume and Cancellation
+
+- **Step cache:** steps are persisted in `workflow_steps` (and workers in `workflow_workers`, jobs in `workflow_jobs`) in both SQLite and PostgreSQL (migration `0032`). After a restart or lease expiry a second pass replays the script from the start: a completed step with the same ordinal and `call_hash` returns its saved result without spawning a child; a running step adopts its existing `child_run_id` (or the child run tagged with the same `externalRef`); a changed hash starts a new child and invalidates later cached ordinals. Completed work is never duplicated.
+- **Caps and budgets:** server `runtime.yaml` `workflow:` limits bound workers/plan, script bytes, `agent()` calls (`maxStepsPerPlan`), concurrent child runs (`maxParallel`), plans per root run (`maxPlansPerRun`) and total workflow child runs per root run (`maxAgentsPerRun`). Child runs also go through existing usage/budget limits (`findReachedLimit`) and repo-factory child caps with their existing clear errors; a reached budget refuses new children but doesn't kill running ones.
+- **Cancellation:** cancelling the root run marks its queued/running workflow jobs `cancelled`, cancels their non-terminal child runs and stops the script; `cancel_workflow` does the same for one job only. Job terminal statuses are `completed`, `failed` and `cancelled`.
+- **No recursion:** child runs have `inputs.dynamicWorker` pinned and `triggerSource: workflow:<jobId>`; they are leaves and cannot spawn children, subagents or workflows.
+- **Events and audit:** workflow progress is persisted and streamed on the root run as `workflow_job_started`, `workflow_phase`, `workflow_log`, `workflow_step_started`, `workflow_step_completed` and `workflow_job_completed` (all redacted, old clients ignore unknown kinds). `GET /api/v1/runs/:id` exposes bounded `workflowJobs` with script, worker specs, steps, result/error and timestamps; `[]` when the run has none.
+- **Structured output:** `schema` on an `agent()` call is validated as JSON Schema draft 2020-12 (≤ 16 KiB) and uses the same [validated structured output](#validated-structured-output-responseschema) retry path (`workflow.schemaMaxRetries`, default 2), failing the step with `RESPONSE_SCHEMA_INVALID` when retries are exhausted.
+
 ## In-Sandbox Subagents (Shared Workspace)
 
 For delegation that should work **inside the parent's own sandbox**, DeepFactory provides first-class inline subagents through the same `deepfactory-agents` MCP bridge (`spawn_subagent`, `list_subagents`, `wait_for_subagents`). Unlike `spawn_child_run`, an inline subagent:
@@ -158,6 +209,10 @@ A token stops working when its run ends, and after 24 hours at most. A follow-up
 | `message_foreman` | `text`, `question?` | Blueprint worker runs only: send a message or question to the task's Factory Foreman conversation |
 | `AskUserQuestion` | `questions` (each with `question`, `options`, optional `header`/`multiSelect`) | Ask the user up to 4 multiple-choice questions with 2–4 options each, then wait for their answers. Every question always has exactly one recommended option labelled `... (Recommended)`; the first option is marked automatically if the agent didn't mark one. The user can click an option or write their own answer in the run's chat |
 | `wait_for_user_answer` | `questionId`, `timeoutSec?` | Keep waiting for the user to answer an `AskUserQuestion` call that timed out (up to 110 seconds per call) |
+| `run_workflow` | `workers`, `code`, `args?`, `limits?` | Root foreman only: validate/enqueue a dynamic workflow job (see [Dynamic Workflows](#dynamic-workflows)) |
+| `wait_for_workflow` | `jobId`, `timeoutSec?` | Root foreman only: wait for a workflow job while lending the foreman's worker slot |
+| `list_workflow_jobs` | — | Root foreman only: list this root run's workflow jobs |
+| `cancel_workflow` | `jobId` | Root foreman only: cancel one job and its running children |
 
 The `AskUserQuestion` tool is available to every sandboxed agent run (standalone runs, Blueprint workers, and the Factory Foreman). Questions are stored by the Control Plane and shown above the chat composer as clickable option cards, with the recommended option preselected and marked `(Recommended)` (for example `Option 1 (Recommended)`). The agent's tool call stays open until the user sends an answer, so no follow-up message is needed. Each question record is also returned in run, task, and workspace detail responses and can be answered over [`POST /api/questions/:id/answer`](/docs/reference/rest-api#factory-blueprints-gates-scores).
 

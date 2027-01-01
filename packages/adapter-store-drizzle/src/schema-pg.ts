@@ -813,6 +813,76 @@ export const pgFactorySchedules = pgTable(
   ],
 );
 
+export const pgWorkflowJobs = pgTable(
+  "workflow_jobs",
+  {
+    id: text("id").primaryKey(),
+    parentRunId: text("parent_run_id").notNull(),
+    factoryId: text("factory_id"),
+    planRevision: integer("plan_revision").notNull(),
+    status: text("status").notNull(),
+    script: text("script").notNull(),
+    argsJson: text("args_json").notNull().default("{}"),
+    limitsJson: text("limits_json").notNull().default("{}"),
+    resultJson: text("result_json"),
+    error: text("error"),
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_workflow_jobs_parent").on(t.parentRunId, t.createdAt),
+    index("idx_workflow_jobs_status_lease").on(t.status, t.leaseExpiresAt),
+  ],
+);
+
+export const pgWorkflowWorkers = pgTable(
+  "workflow_workers",
+  {
+    id: text("id").primaryKey(),
+    jobId: text("job_id").notNull(),
+    parentRunId: text("parent_run_id").notNull(),
+    name: text("name").notNull(),
+    specJson: text("spec_json").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("idx_workflow_workers_job_name").on(t.jobId, t.name),
+    index("idx_workflow_workers_job").on(t.jobId),
+  ],
+);
+
+export const pgWorkflowSteps = pgTable(
+  "workflow_steps",
+  {
+    id: text("id").primaryKey(),
+    jobId: text("job_id").notNull(),
+    parentRunId: text("parent_run_id").notNull(),
+    ordinal: integer("ordinal").notNull(),
+    callHash: text("call_hash").notNull(),
+    workerName: text("worker_name").notNull(),
+    title: text("title"),
+    prompt: text("prompt").notNull(),
+    schemaJson: text("schema_json"),
+    changes: text("changes").notNull(),
+    childRunId: text("child_run_id"),
+    status: text("status").notNull(),
+    resultJson: text("result_json"),
+    error: text("error"),
+    usageJson: text("usage_json"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("idx_workflow_steps_job_ordinal").on(t.jobId, t.ordinal),
+    index("idx_workflow_steps_job").on(t.jobId),
+  ],
+);
+
 export const pgAuditEvents = pgTable(
   "audit_events",
   {

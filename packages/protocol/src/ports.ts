@@ -1215,6 +1215,111 @@ export interface RunMailboxMessage {
   createdAt: string;
 }
 
+// ---------------------------------------------------------------------------
+// Dynamic Workflows (jobs, run-scoped dynamic workers, durable steps)
+// ---------------------------------------------------------------------------
+
+export type WorkflowJobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+export type WorkflowStepStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
+export type WorkflowStepChanges = "apply" | "none";
+
+export interface WorkflowJobLimits {
+  /** Most agent() calls (child runs) this job may start. */
+  maxAgents?: number;
+  /** Most child runs this job may run at once. */
+  maxParallel?: number;
+}
+
+export interface WorkflowJobRecord {
+  id: string;
+  parentRunId: string;
+  factoryId?: string;
+  planRevision: number;
+  status: WorkflowJobStatus;
+  script: string;
+  args: unknown;
+  limits: WorkflowJobLimits;
+  result?: unknown;
+  error?: string;
+  leaseOwner?: string;
+  leaseExpiresAt?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  updatedAt: string;
+}
+
+export interface WorkflowJobInput {
+  id: string;
+  parentRunId: string;
+  factoryId?: string;
+  planRevision: number;
+  status?: WorkflowJobStatus;
+  script: string;
+  args?: unknown;
+  limits?: WorkflowJobLimits;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface WorkflowJobPatch {
+  status?: WorkflowJobStatus;
+  result?: unknown;
+  error?: string | null;
+  leaseOwner?: string | null;
+  leaseExpiresAt?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  updatedAt?: string;
+}
+
+export interface WorkflowWorkerRecord {
+  id: string;
+  jobId: string;
+  parentRunId: string;
+  name: string;
+  /** The validated DynamicWorkerSpec pinned for this job. */
+  spec: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface WorkflowStepRecord {
+  id: string;
+  jobId: string;
+  parentRunId: string;
+  ordinal: number;
+  callHash: string;
+  workerName: string;
+  title?: string;
+  prompt: string;
+  schema?: Record<string, unknown>;
+  changes: WorkflowStepChanges;
+  childRunId?: string;
+  status: WorkflowStepStatus;
+  result?: unknown;
+  error?: string;
+  usage?: UsageMetrics;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface WorkflowStepPatch {
+  callHash?: string;
+  workerName?: string;
+  title?: string | null;
+  prompt?: string;
+  schema?: Record<string, unknown> | null;
+  changes?: WorkflowStepChanges;
+  childRunId?: string | null;
+  status?: WorkflowStepStatus;
+  result?: unknown;
+  error?: string | null;
+  usage?: UsageMetrics | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+}
+
 export type BenchmarkRunStatus = "running" | "completed" | "failed";
 
 export interface BenchmarkRunRecord {
@@ -2025,6 +2130,25 @@ export interface StateStore {
   // Durable append-only security audit log (SQLite and PostgreSQL stores implement these).
   appendAuditEvent(input: AuditEventInput): Promise<AuditEventRecord>;
   listAuditEvents(filter?: AuditEventListFilter): Promise<AuditEventRecord[]>;
+
+  // Dynamic Workflows (durable jobs, job-scoped workers, steps).
+  createWorkflowJob(input: WorkflowJobInput): Promise<WorkflowJobRecord>;
+  getWorkflowJob(id: string): Promise<WorkflowJobRecord | null>;
+  listWorkflowJobsForRun(parentRunId: string): Promise<WorkflowJobRecord[]>;
+  /** Claims the oldest queued job, or a running job whose lease expired. */
+  claimNextWorkflowJob(leaseOwner: string, leaseTtlMs: number): Promise<WorkflowJobRecord | null>;
+  renewWorkflowJobLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
+  updateWorkflowJob(id: string, patch: WorkflowJobPatch): Promise<WorkflowJobRecord | null>;
+  /** Marks every queued/running workflow job of a root run cancelled and returns the affected jobs. */
+  cancelWorkflowJobsForRun(parentRunId: string, finishedAt: string): Promise<WorkflowJobRecord[]>;
+  addWorkflowWorkers(workers: WorkflowWorkerRecord[]): Promise<void>;
+  listWorkflowWorkers(jobId: string): Promise<WorkflowWorkerRecord[]>;
+  upsertWorkflowStep(step: WorkflowStepRecord): Promise<WorkflowStepRecord>;
+  getWorkflowStepByOrdinal(jobId: string, ordinal: number): Promise<WorkflowStepRecord | null>;
+  listWorkflowSteps(jobId: string): Promise<WorkflowStepRecord[]>;
+  updateWorkflowStep(id: string, patch: WorkflowStepPatch): Promise<WorkflowStepRecord | null>;
+  /** Deletes cached steps after an ordinal (a changed earlier call invalidates later replay cache). */
+  deleteWorkflowStepsAfterOrdinal(jobId: string, ordinal: number): Promise<number>;
 
   createFactory(
     factory: Omit<FactoryRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },

@@ -1,0 +1,133 @@
+$ bun test packages/adapter-store-drizzle/test/workflow-store.test.ts packages/core/test/workflow-plan.test.ts packages/core/test/workflow-runtime.test.ts packages/core/test/workflow-executor.test.ts apps/cli/test/workflow-config.test.ts
+bun test v1.5.0 (9749a871a)
+
+apps/cli/test/workflow-config.test.ts:
+(pass) workflow runtime config and env overrides > defaults match spec §4.6 when unset [7.21ms]
+(pass) workflow runtime config and env overrides > runtime.yaml workflow block parses and env overrides every key [3.44ms]
+(pass) workflow runtime config and env overrides > rejects unknown workflow keys and invalid env values [10.82ms]
+(pass) workflow runtime config and env overrides > bootstrapRuntime exposes resolved workflow config for the engine, MCP tools and executor [38.41ms]
+
+packages/adapter-store-drizzle/test/workflow-store.test.ts:
+(pass) workflow storage (sqlite) > creates, lists, updates jobs and workers idempotently [35.68ms]
+(pass) workflow storage (sqlite) > upserts steps by ordinal, updates them and invalidates later cached ordinals [37.82ms]
+(pass) workflow storage (sqlite) > claims queued jobs, renews leases, reclaims expired leases and cancels for a run [38.87ms]
+
+packages/core/test/workflow-plan.test.ts:
+(pass) workflow config parsing and defaults > defaults match spec §4.6 [0.03ms]
+(pass) workflow config parsing and defaults > strict runtime.yaml parsing rejects unknown keys and invalid values [0.07ms]
+(pass) validateWorkflowPlan > accepts a valid plan and applies clamped defaults [0.58ms]
+(pass) validateWorkflowPlan > clamps per-plan limits to server caps and remaining root-run budget [0.10ms]
+(pass) validateWorkflowPlan > rejects malformed plans with readable problems [0.36ms]
+(pass) validateWorkflowPlan > rejects args that are not JSON-serializable or over 64 KiB [0.27ms]
+(pass) validateWorkflowPlan > enforces per-root-run job and total agent caps [0.05ms]
+(pass) validateWorkflowAgentCall and call hash > normalizes defaults and applies worker applyChanges [0.19ms]
+(pass) validateWorkflowAgentCall and call hash > rejects invalid calls [10.39ms]
+(pass) validateWorkflowAgentCall and call hash > computes a stable call hash that changes with every field [0.35ms]
+
+packages/core/test/workflow-executor.test.ts:
+(pass) workflow executor integration > foreman run_workflow fans out separate child runs, persists steps, emits events and exposes workflowJobs [387.13ms]
+(pass) workflow executor integration > wait_for_workflow lends the foreman's slot at worker concurrency 1 [319.55ms]
+(pass) workflow executor integration > sequential apply merges child changes into the root workspace [315.42ms]
+(pass) workflow executor integration > parallel applies are serialized by ordinal and a conflict fails the step with the file list [721.75ms]
+(pass) workflow executor integration > loop-until-check-passes starts a new child run per attempt and returns the passing result [311.11ms]
+(pass) workflow executor integration > responseSchema retries the same child run then succeeds with structuredOutput [331.19ms]
+[cloud-agent-run] run_failure {"runId":"run-0da275f3","errorCode":"RESPONSE_SCHEMA_INVALID","classification":"fatal","code":"RESPONSE_SCHEMA_INVALID","attempts":1,"maxAttempts":3,"harnessType":"workflow-script","sandboxId":"local-run-0da275f3-1798812498330","reason":"The final reply didn't match the required JSON response schema after 2 attempts: final reply is not valid JSON (JSON Parse error: Unexpected identifier \"still\")"}
+(pass) workflow executor integration > responseSchema exhaustion fails the child with RESPONSE_SCHEMA_INVALID and the step/job fail [313.15ms]
+(pass) workflow executor integration > caps maxParallel, maxStepsPerPlan, plan maxAgents and maxAgentsPerRun [1850.90ms]
+(pass) workflow executor integration > budget limits refuse new children with the existing clear error [79.65ms]
+(pass) workflow executor integration > root cancellation cancels its workflow job, running step child and emits events [69.42ms]
+(pass) workflow executor integration > cancel_workflow cancels one job and its children while the root run and other jobs continue [71.32ms]
+(pass) workflow executor integration > lease expiry resumes a running job, adopts its child and reuses completed steps without duplicates [103.01ms]
+(pass) workflow executor integration > a changed earlier call hash invalidates later cached steps on replay [121.67ms]
+(pass) workflow executor integration > MCP workflow tools are foreman-only, validate plans, list/cancel owned jobs and clamp results [1073.02ms]
+(pass) workflow executor integration > run detail exposes an empty workflowJobs array when a run has no workflow jobs [57.05ms]
+
+packages/core/test/workflow-runtime.test.ts:
+(pass) workflow script runtime contract > supports top-level await/return and JSON result, immutably exposing args [3.84ms]
+(pass) workflow script runtime contract > agent() assigns ordinals in invocation order and parallel/pipeline keep input order [36.93ms]
+(pass) workflow script runtime contract > phase() and log() reach the host and are clamped [1.14ms]
+(pass) workflow script runtime contract > agent() errors reject into the script and can be caught [2.08ms]
+(pass) workflow script runtime contract > enforces maxSteps on extra agent() calls [1.13ms]
+(pass) workflow script runtime contract > only JSON values cross the host bridge [2.62ms]
+(pass) workflow script determinism and sandbox > rejects Date.now() [0.81ms]
+(pass) workflow script determinism and sandbox > rejects new Date() [0.65ms]
+(pass) workflow script determinism and sandbox > rejects Math.random() [0.67ms]
+(pass) workflow script determinism and sandbox > rejects console.log('x') [0.65ms]
+(pass) workflow script determinism and sandbox > rejects process.env [0.63ms]
+(pass) workflow script determinism and sandbox > rejects fetch('https://example.com') [0.63ms]
+(pass) workflow script determinism and sandbox > rejects setTimeout(() => {}, 1) [0.57ms]
+(pass) workflow script determinism and sandbox > rejects require('node:fs') [0.97ms]
+(pass) workflow script determinism and sandbox > rejects import('node:fs') [0.81ms]
+(pass) workflow script determinism and sandbox > rejects Bun.version [0.79ms]
+(pass) workflow script determinism and sandbox > syntax and runtime errors fail cleanly with a clear message [2.10ms]
+(pass) workflow script determinism and sandbox > interrupts infinite loops and enforces memory limits [2940.79ms]
+(pass) workflow script determinism and sandbox > honours cancellation while waiting on a host call [1.31ms]
+
+ 51 pass
+ 0 fail
+ 336 expect() calls
+Ran 51 tests across 5 files. [9.62s]
+
+$ bun run typecheck
+$ bun scripts/typecheck.ts
+✓ root (12.66s)
+✓ demo (1.81s)
+✓ site (2.76s)
+✓ web:typegen (0.22s)
+✓ web:app (2.87s)
+✓ web:test (4.28s)
+
+$ bun /tmp/evidence.ts   # real server GET /api/v1/runs/:id (full body in api-run-detail.json)
+GET /api/v1/runs/run-workflow-evidence -> 200
+{
+  "workflowJobs": [
+    {
+      "id": "wfj_evid0001",
+      "planRevision": 1,
+      "status": "completed",
+      "script": "phase(\"review\");\nconst reviews = await parallel([agent({ worker: \"reviewer\", prompt: \"Review auth.ts\", title: \"Review auth.ts\" }), agent({ worker: \"reviewer\", prompt: \"Review pool.ts\", title: \"Review pool.ts\" })]);\nreturn { reviews };",
+      "args": {},
+      "limits": {
+        "maxAgents": 2,
+        "maxParallel": 2
+      },
+      "workers": [
+        {
+          "name": "reviewer",
+          "systemPrompt": "Review the diff carefully.",
+          "role": "review",
+          "skills": [],
+          "applyChanges": false
+        }
+      ],
+      "steps": [
+        {
+          "id": "wfs_evid0001",
+          "ordinal": 0,
+          "callHash": "hash0",
+          "workerName": "reviewer",
+          "title": "Review auth.ts",
+          "prompt": "Review auth.ts",
+          "changes": "none",
+          "childRunId": "run-evidence-child1",
+          "status": "succeeded",
+          "result": "Looks good",
+          "usage": {
+            "inputTokens": 120,
+            "outputTokens": 30,
+            "costUsd": 0.002
+          },
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "startedAt": "2026-01-01T00:00:00.000Z",
+          "finishedAt": "2026-01-01T00:00:20.000Z"
+        }
+      ],
+      "result": {
+        "reviews": [
+          "Looks good"
+        ]
+      },
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "startedAt": "2026-01-01T00:00:00.000Z",
+      "finishedAt": "2026-01-01T00:00:30.000Z",
+      "updatedAt":

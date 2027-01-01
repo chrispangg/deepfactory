@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="940" viewBox="0 0 1200 940" font-family="Geist, IBM Plex Mono, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#737373"/>
+    </marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="940" fill="#0a0a0a"/>
+  <text x="48" y="56" fill="#f5f5f5" font-size="28" font-weight="600">Ticket 02 — Dynamic workflow runtime, durable jobs/steps &amp; foreman MCP tools</text>
+  <text x="48" y="86" fill="#a3a3a3" font-size="15">Root foreman run_workflow → validated plan → QuickJS strategy → separate child Agent Runs → durable steps → root-run apply → events / REST</text>
+
+  <!-- Row 1: Foreman -> MCP tool -> validation -> store -->
+  <rect x="48" y="122" width="236" height="138" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="68" y="152" fill="#ff4b2b" font-size="12" letter-spacing="1.4">ROOT STANDALONE AGENT RUN</text>
+  <text x="68" y="180" fill="#f5f5f5" font-size="16" font-weight="600">Foreman (worker role = foreman)</text>
+  <text x="68" y="204" fill="#a3a3a3" font-size="12">• no parentRunId / not Blueprint</text>
+  <text x="68" y="222" fill="#a3a3a3" font-size="12">• run_workflow / wait_for_workflow</text>
+  <text x="68" y="240" fill="#a3a3a3" font-size="12">• list_workflow_jobs / cancel_workflow</text>
+
+  <rect x="330" y="122" width="270" height="138" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="350" y="152" fill="#ff4b2b" font-size="12" letter-spacing="1.4">PLAN VALIDATION · workflow-types.ts</text>
+  <text x="350" y="180" fill="#f5f5f5" font-size="16" font-weight="600">validateWorkflowPlan(input, ctx)</text>
+  <text x="350" y="204" fill="#a3a3a3" font-size="12">• dynamic worker specs via Ticket 01</text>
+  <text x="350" y="222" fill="#a3a3a3" font-size="12">• caps: workers / steps / script / args</text>
+  <text x="350" y="240" fill="#a3a3a3" font-size="12">• per-run: maxPlansPerRun / maxAgentsPerRun</text>
+
+  <rect x="646" y="122" width="256" height="138" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="666" y="152" fill="#ff4b2b" font-size="12" letter-spacing="1.4">PERSISTENCE · migration 0032</text>
+  <text x="666" y="180" fill="#f5f5f5" font-size="16" font-weight="600">SQLite + PostgreSQL</text>
+  <text x="666" y="204" fill="#a3a3a3" font-size="12">workflow_jobs (queued → running → terminal)</text>
+  <text x="666" y="222" fill="#a3a3a3" font-size="12">workflow_workers (job-scoped specs)</text>
+  <text x="666" y="240" fill="#a3a3a3" font-size="12">workflow_steps (ordinal · call_hash · result)</text>
+
+  <rect x="948" y="122" width="204" height="138" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="968" y="152" fill="#ff4b2b" font-size="12" letter-spacing="1.4">RETURN TO FOREMAN</text>
+  <text x="968" y="180" fill="#f5f5f5" font-size="16" font-weight="600">Immediate ack</text>
+  <text x="968" y="204" fill="#a3a3a3" font-size="12">{ jobId, status, planRevision,</text>
+  <text x="968" y="222" fill="#a3a3a3" font-size="12">  workers, limits }</text>
+  <text x="968" y="240" fill="#10b981" font-size="12">wait lends worker slot</text>
+
+  <path d="M288 190 H322" stroke="#737373" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M604 190 H638" stroke="#737373" stroke-width="2" marker-end="url(#a)"/>
+
+  <!-- Row 2: Executor loop -->
+  <rect x="48" y="312" width="604" height="246" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="68" y="344" fill="#ff4b2b" font-size="12" letter-spacing="1.4">WORKFLOW EXECUTOR · workflow-executor.ts (started beside RunWorkerPool)</text>
+  <text x="68" y="374" fill="#f5f5f5" font-size="18" font-weight="600">Durable job loop · lease_owner / lease_expires_at heartbeat</text>
+  <text x="68" y="404" fill="#a3a3a3" font-size="13">1. claimNextWorkflowJob (queued, or running with expired lease) → replay script</text>
+  <text x="68" y="428" fill="#a3a3a3" font-size="13">2. agent() ordinal + call_hash → completed cache hit returns saved result</text>
+  <text x="68" y="452" fill="#a3a3a3" font-size="13">3. running / adoptable step attaches to child_run_id or externalRef child (no duplicate)</text>
+  <text x="68" y="476" fill="#a3a3a3" font-size="13">4. changed hash invalidates later ordinals → replay from there</text>
+  <text x="68" y="500" fill="#a3a3a3" font-size="13">5. cap checks: limits.maxAgents · maxParallel · maxAgentsPerRun · maxStepsPerPlan</text>
+  <text x="68" y="524" fill="#a3a3a3" font-size="13">6. budget / repo-factory child cap enforced by existing spawnChildRun errors</text>
+  <text x="68" y="548" fill="#a3a3a3" font-size="13">7. cancellation monitor → abort QuickJS, cancel children, terminal job status</text>
+
+  <rect x="690" y="312" width="462" height="246" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="710" y="344" fill="#ff4b2b" font-size="12" letter-spacing="1.4">ISOLATED SCRIPT RUNTIME · workflow-runtime.ts (QuickJS/WASM)</text>
+  <text x="710" y="374" fill="#f5f5f5" font-size="18" font-weight="600">async function body · top-level await / return</text>
+  <text x="710" y="404" fill="#a3a3a3" font-size="13">globals: args (deep-frozen) · agent · parallel · pipeline · phase · log</text>
+  <text x="710" y="428" fill="#a3a3a3" font-size="13">bounded concurrency queue: limits.maxParallel child runs at once</text>
+  <text x="710" y="452" fill="#a3a3a3" font-size="13">JSON-only bridge; no fs / network / shell / timers / Date / Math.random / console</text>
+  <text x="710" y="476" fill="#a3a3a3" font-size="13">memory + stack + per-slice CPU + total CPU interrupt; waiting ≠ CPU</text>
+  <text x="710" y="500" fill="#a3a3a3" font-size="13">syntax / runtime errors fail the job cleanly with clamped context</text>
+  <text x="710" y="524" fill="#a3a3a3" font-size="13">host calls: spawn step child, record phase/log, persist step result/usage</text>
+  <text x="710" y="548" fill="#a3a3a3" font-size="13">script return value JSON-serialized into job.result_json (default null)</text>
+
+  <path d="M652 435 H682" stroke="#737373" stroke-width="2" marker-end="url(#a)"/>
+
+  <!-- Row 3: child runs and apply -->
+  <rect x="48" y="610" width="360" height="196" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="68" y="642" fill="#ff4b2b" font-size="12" letter-spacing="1.4">SEPARATE CHILD AGENT RUN PER agent()</text>
+  <text x="68" y="672" fill="#f5f5f5" font-size="17" font-weight="600">spawnChildRun(rootRunId, …)</text>
+  <text x="68" y="698" fill="#a3a3a3" font-size="13">parentRunId = rootRunId · triggerSource = workflow:&lt;jobId&gt;</text>
+  <text x="68" y="720" fill="#a3a3a3" font-size="13">dynamicWorker pinned spec + optional responseSchema</text>
+  <text x="68" y="742" fill="#a3a3a3" font-size="13">own sandbox · copy of root files at spawn · no push/PR</text>
+  <text x="68" y="764" fill="#a3a3a3" font-size="13">leaf run: no spawn_child_run / subagent / workflow tools</text>
+  <text x="68" y="786" fill="#10b981" font-size="13">schema retry → outputs.structuredOutput</text>
+
+  <rect x="460" y="610" width="352" height="196" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="480" y="642" fill="#ff4b2b" font-size="12" letter-spacing="1.4">APPLY · changes = "apply" ?</text>
+  <text x="480" y="672" fill="#f5f5f5" font-size="17" font-weight="600">Serialized by ordinal into root workspace</text>
+  <text x="480" y="698" fill="#a3a3a3" font-size="13">earlier ordinal's apply finishes before a later one</text>
+  <text x="480" y="720" fill="#a3a3a3" font-size="13">applyChildChanges(rootRunId, childRunId,</text>
+  <text x="480" y="740" fill="#a3a3a3" font-size="13">  { allowConflicts: false })</text>
+  <text x="480" y="764" fill="#a3a3a3" font-size="13">conflict → step fails with file list, never forced</text>
+  <text x="480" y="786" fill="#f87171" font-size="13">root workspace inactive → fatal job failure</text>
+
+  <rect x="864" y="610" width="288" height="196" rx="10" fill="#141414" stroke="#1e3a2f"/>
+  <text x="884" y="642" fill="#10b981" font-size="12" letter-spacing="1.4">ROOT RUN EVENTS · persisted + SSE</text>
+  <text x="884" y="670" fill="#a3a3a3" font-size="13">workflow_job_started</text>
+  <text x="884" y="692" fill="#a3a3a3" font-size="13">workflow_phase · workflow_log</text>
+  <text x="884" y="714" fill="#a3a3a3" font-size="13">workflow_step_started</text>
+  <text x="884" y="736" fill="#a3a3a3" font-size="13">workflow_step_completed</text>
+  <text x="884" y="758" fill="#a3a3a3" font-size="13">workflow_job_completed</text>
+  <text x="884" y="786" fill="#10b981" font-size="13">GET /api/v1/runs/:id → workflowJobs</text>
+
+  <path d="M652 558 C652 590 228 590 228 602" stroke="#737373" stroke-width="2" fill="none" marker-end="url(#a)"/>
+  <path d="M408 708 H452" stroke="#737373" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M812 708 C840 708 840 408 830 380" stroke="#737373" stroke-width="2" fill="none" stroke-dasharray="5 5" marker-end="url(#a)"/>
+  <path d="M228 806 V872 H1008 V814" stroke="#10b981" stroke-width="2" fill="none" stroke-dasharray="4 4" marker-end="url(#g)"/>
+
+  <!-- Footer legend -->
+  <text x="48" y="904" fill="#737373" font-size="12">Confinement: dynamic workers cannot add secrets / networkPolicy / MCP / hooks / runner / spawnableBy / requiredRepos or role: foreman · plans, workers, steps and results pass SecretRedactor</text>
+</svg>

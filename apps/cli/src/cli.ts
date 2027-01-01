@@ -26,6 +26,7 @@ import {
   resolveEnvironmentAuth,
   resolveWorkerModel,
   RunWorkerPool,
+  WorkflowExecutor,
   stageHarnessFiles,
   setUpSignIn,
   type SignIn,
@@ -355,6 +356,7 @@ function createOrchestrator(rt: Runtime, onEvent: (event: NormalizedEvent) => vo
       budgets: rt.profile.budgets,
       modelPrices: rt.profile.modelPrices,
       inlineSubagents: rt.inlineSubagents,
+      schemaMaxRetries: rt.workflow.schemaMaxRetries,
       onRunEvent: (_runId, event) => onEvent(event),
     }),
     maxSteps: rt.maxBlueprintSteps,
@@ -1259,8 +1261,9 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
 
       try {
         const engine = new CloudAgentRunEngine({
-          limits: rt.profile.limits,
+limits: rt.profile.limits,
           inlineSubagents: rt.inlineSubagents,
+          schemaMaxRetries: rt.workflow.schemaMaxRetries,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -1462,8 +1465,9 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       }
       try {
         const engine = new CloudAgentRunEngine({
-          limits: rt.profile.limits,
+limits: rt.profile.limits,
           inlineSubagents: rt.inlineSubagents,
+          schemaMaxRetries: rt.workflow.schemaMaxRetries,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
@@ -1545,8 +1549,9 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       }
       try {
         const engine = new CloudAgentRunEngine({
-          limits: rt.profile.limits,
+limits: rt.profile.limits,
           inlineSubagents: rt.inlineSubagents,
+          schemaMaxRetries: rt.workflow.schemaMaxRetries,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -1618,8 +1623,9 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       }
       try {
         const engine = new CloudAgentRunEngine({
-          limits: rt.profile.limits,
+limits: rt.profile.limits,
           inlineSubagents: rt.inlineSubagents,
+          schemaMaxRetries: rt.workflow.schemaMaxRetries,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
           sandboxProvider: rt.sandboxProvider,
@@ -1758,8 +1764,9 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       }
       try {
         const engine = new CloudAgentRunEngine({
-          limits: rt.profile.limits,
+limits: rt.profile.limits,
           inlineSubagents: rt.inlineSubagents,
+          schemaMaxRetries: rt.workflow.schemaMaxRetries,
           factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -1922,8 +1929,9 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       }
       try {
         const runEngine = new CloudAgentRunEngine({
-          limits: rt.profile.limits,
+limits: rt.profile.limits,
           inlineSubagents: rt.inlineSubagents,
+          schemaMaxRetries: rt.workflow.schemaMaxRetries,
           factory: compiled.factory,
           stateStore: rt.stateStore,
           artifactStore: rt.artifactStore,
@@ -2681,8 +2689,9 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
 
     const eventBus = new ControlPlaneEventBus();
     const runEngine = new CloudAgentRunEngine({
-      limits: rt.profile.limits,
+limits: rt.profile.limits,
       inlineSubagents: rt.inlineSubagents,
+      schemaMaxRetries: rt.workflow.schemaMaxRetries,
       factory: compiled.factory,
       stateStore: rt.stateStore,
       artifactStore: rt.artifactStore,
@@ -2755,6 +2764,14 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
     const workerPool = new RunWorkerPool({
       engine: runEngine,
       stateStore: rt.stateStore,
+      leaseTtlMs: rt.workerConfig.leaseTtlMs,
+      pollIntervalMs: rt.workerConfig.pollIntervalMs,
+    });
+
+    const workflowExecutor = new WorkflowExecutor({
+      stateStore: rt.stateStore,
+      runEngine,
+      config: rt.workflow,
       leaseTtlMs: rt.workerConfig.leaseTtlMs,
       pollIntervalMs: rt.workerConfig.pollIntervalMs,
     });
@@ -2912,6 +2929,8 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       scorerEngine: rt.scorerEngine,
       benchmarkEngine,
       workerPool,
+      workflowExecutor,
+      workflowConfig: rt.workflow,
       coordinatorLoop,
       enableWorker,
       enableCoordinator,

@@ -12,6 +12,7 @@
     "@deepagentsdk/factory-spec": "workspace:*",
     "ajv": "^8.17.1",
     "better-auth": "^1.7.32",
+    "quickjs-emscripten": "0.32.0",
     "yaml": "^2.7.0"
   }
 }

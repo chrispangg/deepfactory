@@ -103,6 +103,50 @@ export type NormalizedEvent =
       event: NormalizedEvent;
     }
   | {
+      /** A workflow job started (or resumed after a restart) on the root run. */
+      kind: "workflow_job_started";
+      jobId: string;
+      planRevision: number;
+      workers: string[];
+    }
+  | {
+      kind: "workflow_phase";
+      jobId: string;
+      title: string;
+      atOrdinal?: number;
+    }
+  | {
+      kind: "workflow_log";
+      jobId: string;
+      message: string;
+    }
+  | {
+      kind: "workflow_step_started";
+      jobId: string;
+      stepId: string;
+      ordinal: number;
+      worker: string;
+      title?: string;
+      childRunId?: string;
+    }
+  | {
+      kind: "workflow_step_completed";
+      jobId: string;
+      stepId: string;
+      ordinal: number;
+      worker: string;
+      status: "succeeded" | "failed" | "cancelled";
+      childRunId?: string;
+      error?: string;
+      usage?: UsageMetrics;
+    }
+  | {
+      kind: "workflow_job_completed";
+      jobId: string;
+      status: "completed" | "failed" | "cancelled";
+      error?: string;
+    }
+  | {
       kind: "subagent_completed";
       subagentId: string;
       parentRunId: string;

@@ -112,6 +112,8 @@ import {
   verifyAndHandleTeamsWebhook,
 } from "./interactive-triggers.ts";
 import { MULTI_AGENT_MCP_PATH, MultiAgentMcpServer } from "./multi-agent-mcp.ts";
+import type { WorkflowExecutor } from "./workflow-executor.ts";
+import type { ResolvedWorkflowConfig, RuntimeWorkflowConfig } from "./workflow-types.ts";
 import { parseUserQuestionAnswers, UserQuestionValidationError } from "./user-questions.ts";
 import { TaskConflictError, type BlueprintOrchestrator, type RunTaskOutcome } from "./orchestrator.ts";
 import { getMergeName } from "./parallel-stages.ts";
@@ -847,6 +849,10 @@ export interface ControlPlaneDeps {
   benchmarkEngine?: BenchmarkEngine;
   /** Optional background RunWorkerPool managed by startControlPlaneServer. */
   workerPool?: RunWorkerPool;
+  /** Optional background WorkflowExecutor managed by startControlPlaneServer. */
+  workflowExecutor?: WorkflowExecutor;
+  /** Dynamic workflow server limits (defaults from spec §4.6). */
+  workflowConfig?: RuntimeWorkflowConfig | ResolvedWorkflowConfig;
   /** Optional background CoordinatorLoop managed by startControlPlaneServer. */
   coordinatorLoop?: CoordinatorLoop;
   /**
@@ -1976,6 +1982,91 @@ export interface ControlPlaneHandler {
     schedule: FactoryScheduleRecord,
     opts?: { manual?: boolean; now?: Date },
   ): Promise<{ kind: RunKind; run: RunRecord | BlueprintRunRecord }>;
+}
+
+const WORKFLOW_DETAIL_MAX_STEPS = 200;
+
+function clampWorkflowDetailText(value: string, maxChars: number): string {
+  return value.length > maxChars ? `${value.slice(0, maxChars - 1)}…` : value;
+}
+
+/** Builds the bounded `workflowJobs` field on Agent Run detail (redacted when a redactor is set). */
+async function buildWorkflowJobsForRun(
+  stateStore: StateStore,
+  runId: string,
+  redactor?: SecretRedactor,
+): Promise<Record<string, unknown>[]> {
+  const jobs = await stateStore.listWorkflowJobsForRun(runId);
+  if (jobs.length === 0) return [];
+  const redact = (value: unknown): unknown =>
+    redactor ? redactor.redactUnknown(value) : value;
+  const out: Record<string, unknown>[] = [];
+  for (const job of jobs.slice(0, 50)) {
+    const [workers, steps] = await Promise.all([
+      stateStore.listWorkflowWorkers(job.id),
+      stateStore.listWorkflowSteps(job.id),
+    ]);
+    const safeSteps = steps.slice(0, WORKFLOW_DETAIL_MAX_STEPS).map((step) => ({
+      id: step.id,
+      ordinal: step.ordinal,
+      callHash: step.callHash,
+      workerName: step.workerName,
+      ...(step.title ? { title: step.title } : {}),
+      prompt: step.prompt,
+      ...(step.schema !== undefined ? { schema: step.schema } : {}),
+      changes: step.changes,
+      ...(step.childRunId ? { childRunId: step.childRunId } : {}),
+      status: step.status,
+      ...(step.result !== undefined
+        ? {
+            result:
+              typeof step.result === "string"
+                ? clampWorkflowDetailText(step.result, 4000)
+                : step.result,
+          }
+        : {}),
+      ...(step.error
+        ? { error: clampWorkflowDetailText(step.error, 4000) }
+        : {}),
+      ...(step.usage ? { usage: step.usage } : {}),
+      createdAt: step.createdAt,
+      ...(step.startedAt ? { startedAt: step.startedAt } : {}),
+      ...(step.finishedAt ? { finishedAt: step.finishedAt } : {}),
+    }));
+    let usage: { inputTokens: number; outputTokens: number; cachedInputTokens?: number; costUsd?: number } | undefined;
+    for (const step of steps) {
+      if (!step.usage) continue;
+      usage ??= { inputTokens: 0, outputTokens: 0 };
+      usage.inputTokens += step.usage.inputTokens;
+      usage.outputTokens += step.usage.outputTokens;
+      if (step.usage.cachedInputTokens) {
+        usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + step.usage.cachedInputTokens;
+      }
+      if (step.usage.costUsd !== undefined) {
+        usage.costUsd = (usage.costUsd ?? 0) + step.usage.costUsd;
+      }
+    }
+    out.push(
+      redact({
+        id: job.id,
+        planRevision: job.planRevision,
+        status: job.status,
+        script: job.script,
+        args: job.args,
+        limits: job.limits,
+        workers: workers.map((worker) => worker.spec),
+        steps: safeSteps,
+        ...(job.result !== undefined ? { result: job.result } : {}),
+        ...(job.error ? { error: clampWorkflowDetailText(job.error, 4000) } : {}),
+        createdAt: job.createdAt,
+        ...(job.startedAt ? { startedAt: job.startedAt } : {}),
+        ...(job.finishedAt ? { finishedAt: job.finishedAt } : {}),
+        updatedAt: job.updatedAt,
+        ...(usage ? { usage } : {}),
+      }) as Record<string, unknown>,
+    );
+  }
+  return out;
 }
 
 export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneHandler {
@@ -3547,6 +3638,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
             payload: question,
           });
         },
+        workflowConfig: deps.workflowConfig,
+        onWorkflowJobQueued: () => deps.workflowExecutor?.wake(),
         tokenSecret: mcpTokenSecret,
       })
     : null;
@@ -10788,7 +10881,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         return jsonResponse({ kind: "blueprint", ...detail });
       }
       const run = target.run;
-      const [messages, events, scores, missingScores, children, mailbox, questions, subagents] =
+      const [messages, events, scores, missingScores, children, mailbox, questions, subagents, workflowJobs] =
         await Promise.all([
           deps.stateStore.listRunMessages(runId),
           deps.stateStore.listEvents({ runId }),
@@ -10800,6 +10893,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
           deps.runEngine
             ? deps.runEngine.listInlineSubagents(runId)
             : Promise.resolve(readInlineSubagentRecords(run.outputs)),
+          buildWorkflowJobsForRun(deps.stateStore, runId, deps.secretRedactor),
         ]);
       const runPayload =
         subagents.length > 0
@@ -10816,6 +10910,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         subagents,
         mailbox,
         questions,
+        workflowJobs,
       });
     }
 
@@ -12070,6 +12165,10 @@ export function startControlPlaneServer(options: StartServerOptions) {
   if (workerPool && options.enableWorker !== false) {
     workerPool.start();
   }
+  const workflowExecutor = options.workflowExecutor;
+  if (workflowExecutor && options.enableWorker !== false) {
+    workflowExecutor.start();
+  }
 
   const taskRecovery = new TaskRecoveryLoop({
     orchestrator: options.orchestrator,
@@ -12132,6 +12231,7 @@ export function startControlPlaneServer(options: StartServerOptions) {
     if (notificationTimer) clearInterval(notificationTimer);
     notificationTimer = null;
     workerPool?.stop();
+    workflowExecutor?.stop();
     taskRecovery.stop();
     options.runEngine?.setTaskUpdatedCallback(undefined);
     options.runEngine?.setProjectDocumentUpdatedCallback(undefined);

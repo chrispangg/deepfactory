@@ -70,6 +70,13 @@ import type {
   FactoryScheduleRecord,
   FactoryScheduleInput,
   FactorySchedulePatch,
+  WorkflowJobRecord,
+  WorkflowJobInput,
+  WorkflowJobPatch,
+  WorkflowWorkerRecord,
+  WorkflowStepRecord,
+  WorkflowStepPatch,
+  WorkflowJobLimits,
   AuditEventRecord,
   AuditEventInput,
   AuditEventListFilter,
@@ -678,6 +685,61 @@ CREATE TABLE IF NOT EXISTS factory_schedules (
 );
 CREATE INDEX IF NOT EXISTS idx_factory_schedules_factory ON factory_schedules (factory_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_factory_schedules_enabled ON factory_schedules (enabled);
+
+CREATE TABLE IF NOT EXISTS workflow_jobs (
+  id TEXT PRIMARY KEY,
+  parent_run_id TEXT NOT NULL,
+  factory_id TEXT,
+  plan_revision INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  script TEXT NOT NULL,
+  args_json TEXT NOT NULL DEFAULT '{}',
+  limits_json TEXT NOT NULL DEFAULT '{}',
+  result_json TEXT,
+  error TEXT,
+  lease_owner TEXT,
+  lease_expires_at TEXT,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_jobs_parent ON workflow_jobs (parent_run_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_workflow_jobs_status_lease ON workflow_jobs (status, lease_expires_at);
+
+CREATE TABLE IF NOT EXISTS workflow_workers (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  parent_run_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  spec_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (job_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_workers_job ON workflow_workers (job_id);
+
+CREATE TABLE IF NOT EXISTS workflow_steps (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  parent_run_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  call_hash TEXT NOT NULL,
+  worker_name TEXT NOT NULL,
+  title TEXT,
+  prompt TEXT NOT NULL,
+  schema_json TEXT,
+  changes TEXT NOT NULL,
+  child_run_id TEXT,
+  status TEXT NOT NULL,
+  result_json TEXT,
+  error TEXT,
+  usage_json TEXT,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT,
+  UNIQUE (job_id, ordinal)
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_steps_job_ordinal ON workflow_steps (job_id, ordinal);
 
 CREATE TABLE IF NOT EXISTS notification_subscriptions (
   id TEXT PRIMARY KEY,
@@ -2159,6 +2221,63 @@ function mapFactoryScheduleRow(row: Record<string, unknown>): FactoryScheduleRec
     ...(row.created_by != null ? { createdBy: String(row.created_by) } : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
+  };
+}
+
+function mapWorkflowJobRow(row: Record<string, unknown>): WorkflowJobRecord {
+  return {
+    id: String(row.id),
+    parentRunId: String(row.parent_run_id),
+    ...(row.factory_id != null ? { factoryId: String(row.factory_id) } : {}),
+    planRevision: Number(row.plan_revision),
+    status: String(row.status) as WorkflowJobRecord["status"],
+    script: String(row.script),
+    args: JSON.parse(String(row.args_json ?? "{}")),
+    limits: JSON.parse(String(row.limits_json ?? "{}")) as WorkflowJobLimits,
+    ...(row.result_json != null ? { result: JSON.parse(String(row.result_json)) } : {}),
+    ...(row.error != null ? { error: String(row.error) } : {}),
+    ...(row.lease_owner != null ? { leaseOwner: String(row.lease_owner) } : {}),
+    ...(row.lease_expires_at != null ? { leaseExpiresAt: String(row.lease_expires_at) } : {}),
+    createdAt: String(row.created_at),
+    ...(row.started_at != null ? { startedAt: String(row.started_at) } : {}),
+    ...(row.finished_at != null ? { finishedAt: String(row.finished_at) } : {}),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapWorkflowWorkerRow(row: Record<string, unknown>): WorkflowWorkerRecord {
+  return {
+    id: String(row.id),
+    jobId: String(row.job_id),
+    parentRunId: String(row.parent_run_id),
+    name: String(row.name),
+    spec: JSON.parse(String(row.spec_json ?? "{}")) as Record<string, unknown>,
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapWorkflowStepRow(row: Record<string, unknown>): WorkflowStepRecord {
+  return {
+    id: String(row.id),
+    jobId: String(row.job_id),
+    parentRunId: String(row.parent_run_id),
+    ordinal: Number(row.ordinal),
+    callHash: String(row.call_hash),
+    workerName: String(row.worker_name),
+    ...(row.title != null ? { title: String(row.title) } : {}),
+    prompt: String(row.prompt),
+    ...(row.schema_json != null
+      ? { schema: JSON.parse(String(row.schema_json)) as Record<string, unknown> }
+      : {}),
+    changes: String(row.changes) === "apply" ? "apply" : "none",
+    ...(row.child_run_id != null ? { childRunId: String(row.child_run_id) } : {}),
+    status: String(row.status) as WorkflowStepRecord["status"],
+    ...(row.result_json != null ? { result: JSON.parse(String(row.result_json)) } : {}),
+    ...(row.error != null ? { error: String(row.error) } : {}),
+    ...(row.usage_json != null ? { usage: JSON.parse(String(row.usage_json)) } : {}),
+    createdAt: String(row.created_at),
+    ...(row.started_at != null ? { startedAt: String(row.started_at) } : {}),
+    ...(row.finished_at != null ? { finishedAt: String(row.finished_at) } : {}),
   };
 }
 
@@ -5358,6 +5477,316 @@ export class SqliteStateStore implements StateStore {
       .query(`DELETE FROM factory_schedules WHERE id = ?`)
       .run(id);
     return res.changes > 0;
+  }
+
+  // -------------------------------------------------------------------------
+  // Dynamic Workflows
+  // -------------------------------------------------------------------------
+
+  async createWorkflowJob(input: WorkflowJobInput): Promise<WorkflowJobRecord> {
+    const createdAt = normalizeIso(input.createdAt);
+    const updatedAt = normalizeIso(input.updatedAt ?? input.createdAt);
+    this.sqlite
+      .query(
+        `INSERT INTO workflow_jobs
+         (id, parent_run_id, factory_id, plan_revision, status, script, args_json, limits_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.parentRunId,
+        input.factoryId ?? null,
+        input.planRevision,
+        input.status ?? "queued",
+        input.script,
+        JSON.stringify(input.args ?? {}),
+        JSON.stringify(input.limits ?? {}),
+        createdAt,
+        updatedAt,
+      );
+    return (await this.getWorkflowJob(input.id))!;
+  }
+
+  async getWorkflowJob(id: string): Promise<WorkflowJobRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string]>(
+        `SELECT * FROM workflow_jobs WHERE id = ? LIMIT 1`,
+      )
+      .get(id);
+    return row ? mapWorkflowJobRow(row) : null;
+  }
+
+  async listWorkflowJobsForRun(parentRunId: string): Promise<WorkflowJobRecord[]> {
+    const rows = this.sqlite
+      .query<Record<string, unknown>, [string]>(
+        `SELECT * FROM workflow_jobs WHERE parent_run_id = ? ORDER BY created_at ASC, id ASC`,
+      )
+      .all(parentRunId);
+    return rows.map(mapWorkflowJobRow);
+  }
+
+  async claimNextWorkflowJob(
+    leaseOwner: string,
+    leaseTtlMs: number,
+  ): Promise<WorkflowJobRecord | null> {
+    const now = Date.now();
+    const nowIso = normalizeIso(new Date(now).toISOString());
+    const expiresIso = normalizeIso(new Date(now + leaseTtlMs).toISOString());
+    const claim = this.sqlite.transaction((): string | null => {
+      const row = this.sqlite
+        .query<{ id: string }, [string, string]>(
+          `SELECT id FROM workflow_jobs
+           WHERE ((status = 'queued' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))
+             OR (status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= ?)))
+           ORDER BY created_at ASC, id ASC
+           LIMIT 1`,
+        )
+        .get(nowIso, nowIso);
+      if (!row) return null;
+      this.sqlite
+        .query(
+          `UPDATE workflow_jobs
+           SET status = 'running', lease_owner = ?, lease_expires_at = ?,
+               started_at = COALESCE(started_at, ?), updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(leaseOwner, expiresIso, nowIso, nowIso, row.id);
+      return row.id;
+    });
+    const id = claim();
+    return id ? this.getWorkflowJob(id) : null;
+  }
+
+  async renewWorkflowJobLease(
+    id: string,
+    leaseOwner: string,
+    leaseTtlMs: number,
+  ): Promise<boolean> {
+    const now = Date.now();
+    const expiresIso = normalizeIso(new Date(now + leaseTtlMs).toISOString());
+    const nowIso = normalizeIso(new Date(now).toISOString());
+    const res = this.sqlite
+      .query(
+        `UPDATE workflow_jobs SET lease_expires_at = ?, updated_at = ?
+         WHERE id = ? AND lease_owner = ? AND status = 'running'`,
+      )
+      .run(expiresIso, nowIso, id, leaseOwner);
+    return res.changes > 0;
+  }
+
+  async updateWorkflowJob(
+    id: string,
+    patch: WorkflowJobPatch,
+  ): Promise<WorkflowJobRecord | null> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const add = (column: string, value: unknown) => {
+      sets.push(`${column} = ?`);
+      params.push(value);
+    };
+    if (patch.status !== undefined) add("status", patch.status);
+    if (patch.result !== undefined) add("result_json", JSON.stringify(patch.result));
+    if (patch.error !== undefined) add("error", patch.error);
+    if (patch.leaseOwner !== undefined) add("lease_owner", patch.leaseOwner);
+    if (patch.leaseExpiresAt !== undefined) {
+      add("lease_expires_at", patch.leaseExpiresAt === null ? null : normalizeIso(patch.leaseExpiresAt));
+    }
+    if (patch.startedAt !== undefined) {
+      add("started_at", patch.startedAt === null ? null : normalizeIso(patch.startedAt));
+    }
+    if (patch.finishedAt !== undefined) {
+      add("finished_at", patch.finishedAt === null ? null : normalizeIso(patch.finishedAt));
+    }
+    if (patch.updatedAt !== undefined) add("updated_at", normalizeIso(patch.updatedAt));
+    if (sets.length === 0) return this.getWorkflowJob(id);
+    params.push(id);
+    const res = this.sqlite
+      .query(`UPDATE workflow_jobs SET ${sets.join(", ")} WHERE id = ?`)
+      .run(...(params as never[]));
+    if (res.changes === 0) return null;
+    return this.getWorkflowJob(id);
+  }
+
+  async cancelWorkflowJobsForRun(
+    parentRunId: string,
+    finishedAt: string,
+  ): Promise<WorkflowJobRecord[]> {
+    const at = normalizeIso(finishedAt);
+    const tx = this.sqlite.transaction((): string[] => {
+      const rows = this.sqlite
+        .query<{ id: string }, [string]>(
+          `SELECT id FROM workflow_jobs
+           WHERE parent_run_id = ? AND status IN ('queued', 'running')
+           ORDER BY created_at ASC, id ASC`,
+        )
+        .all(parentRunId);
+      if (rows.length === 0) return [];
+      this.sqlite
+        .query(
+          `UPDATE workflow_jobs
+           SET status = 'cancelled', finished_at = ?, updated_at = ?,
+               lease_owner = NULL, lease_expires_at = NULL
+           WHERE parent_run_id = ? AND status IN ('queued', 'running')`,
+        )
+        .run(at, at, parentRunId);
+      return rows.map((row) => row.id);
+    });
+    const ids = tx();
+    const jobs: WorkflowJobRecord[] = [];
+    for (const id of ids) {
+      const job = await this.getWorkflowJob(id);
+      if (job) jobs.push(job);
+    }
+    return jobs;
+  }
+
+  async addWorkflowWorkers(workers: WorkflowWorkerRecord[]): Promise<void> {
+    const stmt = this.sqlite.query(
+      `INSERT OR IGNORE INTO workflow_workers
+       (id, job_id, parent_run_id, name, spec_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    for (const worker of workers) {
+      stmt.run(
+        worker.id,
+        worker.jobId,
+        worker.parentRunId,
+        worker.name,
+        JSON.stringify(worker.spec),
+        normalizeIso(worker.createdAt),
+      );
+    }
+  }
+
+  async listWorkflowWorkers(jobId: string): Promise<WorkflowWorkerRecord[]> {
+    const rows = this.sqlite
+      .query<Record<string, unknown>, [string]>(
+        `SELECT * FROM workflow_workers WHERE job_id = ? ORDER BY created_at ASC, id ASC`,
+      )
+      .all(jobId);
+    return rows.map(mapWorkflowWorkerRow);
+  }
+
+  private async getWorkflowStepById(id: string): Promise<WorkflowStepRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string]>(
+        `SELECT * FROM workflow_steps WHERE id = ? LIMIT 1`,
+      )
+      .get(id);
+    return row ? mapWorkflowStepRow(row) : null;
+  }
+
+  async upsertWorkflowStep(step: WorkflowStepRecord): Promise<WorkflowStepRecord> {
+    this.sqlite
+      .query(
+        `INSERT INTO workflow_steps
+         (id, job_id, parent_run_id, ordinal, call_hash, worker_name, title, prompt, schema_json,
+          changes, child_run_id, status, result_json, error, usage_json, created_at, started_at, finished_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(job_id, ordinal) DO UPDATE SET
+           call_hash = excluded.call_hash,
+           worker_name = excluded.worker_name,
+           title = excluded.title,
+           prompt = excluded.prompt,
+           schema_json = excluded.schema_json,
+           changes = excluded.changes,
+           child_run_id = excluded.child_run_id,
+           status = excluded.status,
+           result_json = excluded.result_json,
+           error = excluded.error,
+           usage_json = excluded.usage_json,
+           started_at = excluded.started_at,
+           finished_at = excluded.finished_at`,
+      )
+      .run(
+        step.id,
+        step.jobId,
+        step.parentRunId,
+        step.ordinal,
+        step.callHash,
+        step.workerName,
+        step.title ?? null,
+        step.prompt,
+        step.schema !== undefined ? JSON.stringify(step.schema) : null,
+        step.changes,
+        step.childRunId ?? null,
+        step.status,
+        step.result !== undefined ? JSON.stringify(step.result) : null,
+        step.error ?? null,
+        step.usage !== undefined ? JSON.stringify(step.usage) : null,
+        normalizeIso(step.createdAt),
+        step.startedAt ? normalizeIso(step.startedAt) : null,
+        step.finishedAt ? normalizeIso(step.finishedAt) : null,
+      );
+    return (await this.getWorkflowStepByOrdinal(step.jobId, step.ordinal))!;
+  }
+
+  async getWorkflowStepByOrdinal(
+    jobId: string,
+    ordinal: number,
+  ): Promise<WorkflowStepRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string, number]>(
+        `SELECT * FROM workflow_steps WHERE job_id = ? AND ordinal = ? LIMIT 1`,
+      )
+      .get(jobId, ordinal);
+    return row ? mapWorkflowStepRow(row) : null;
+  }
+
+  async listWorkflowSteps(jobId: string): Promise<WorkflowStepRecord[]> {
+    const rows = this.sqlite
+      .query<Record<string, unknown>, [string]>(
+        `SELECT * FROM workflow_steps WHERE job_id = ? ORDER BY ordinal ASC`,
+      )
+      .all(jobId);
+    return rows.map(mapWorkflowStepRow);
+  }
+
+  async updateWorkflowStep(
+    id: string,
+    patch: WorkflowStepPatch,
+  ): Promise<WorkflowStepRecord | null> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const add = (column: string, value: unknown) => {
+      sets.push(`${column} = ?`);
+      params.push(value);
+    };
+    if (patch.callHash !== undefined) add("call_hash", patch.callHash);
+    if (patch.workerName !== undefined) add("worker_name", patch.workerName);
+    if (patch.title !== undefined) add("title", patch.title);
+    if (patch.prompt !== undefined) add("prompt", patch.prompt);
+    if (patch.schema !== undefined) {
+      add("schema_json", patch.schema === null ? null : JSON.stringify(patch.schema));
+    }
+    if (patch.changes !== undefined) add("changes", patch.changes);
+    if (patch.childRunId !== undefined) add("child_run_id", patch.childRunId);
+    if (patch.status !== undefined) add("status", patch.status);
+    if (patch.result !== undefined) add("result_json", JSON.stringify(patch.result));
+    if (patch.error !== undefined) add("error", patch.error);
+    if (patch.usage !== undefined) {
+      add("usage_json", patch.usage === null ? null : JSON.stringify(patch.usage));
+    }
+    if (patch.startedAt !== undefined) {
+      add("started_at", patch.startedAt === null ? null : normalizeIso(patch.startedAt));
+    }
+    if (patch.finishedAt !== undefined) {
+      add("finished_at", patch.finishedAt === null ? null : normalizeIso(patch.finishedAt));
+    }
+    if (sets.length === 0) return this.getWorkflowStepById(id);
+    params.push(id);
+    const res = this.sqlite
+      .query(`UPDATE workflow_steps SET ${sets.join(", ")} WHERE id = ?`)
+      .run(...(params as never[]));
+    if (res.changes === 0) return null;
+    return this.getWorkflowStepById(id);
+  }
+
+  async deleteWorkflowStepsAfterOrdinal(jobId: string, ordinal: number): Promise<number> {
+    const res = this.sqlite
+      .query(`DELETE FROM workflow_steps WHERE job_id = ? AND ordinal > ?`)
+      .run(jobId, ordinal);
+    return res.changes;
   }
 
   async createNotificationSubscription(

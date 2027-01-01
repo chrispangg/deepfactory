@@ -14,6 +14,9 @@ import { parseRepoBudget, type RepoBudget } from "./repo-budget.ts";
 import { parseRunLimits } from "./run-limits.ts";
 import type { RepoFactorySettings } from "./repo-factory-limits.ts";
 import { parseTaskBudget } from "./task-limit.ts";
+import { parseWorkflowConfig, type RuntimeWorkflowConfig } from "./workflow-types.ts";
+export { parseWorkflowConfig } from "./workflow-types.ts";
+export type { RuntimeWorkflowConfig } from "./workflow-types.ts";
 
 export type RuntimeStateConfig =
   | { provider: "sqlite"; path?: string }
@@ -186,6 +189,8 @@ export interface RuntimeProfileConfig {
   worker?: RuntimeWorkerConfig;
   blueprint?: RuntimeBlueprintConfig;
   inlineSubagents?: RuntimeInlineSubagentsConfig;
+  /** Server-side dynamic workflow limits (spec §4.6). */
+  workflow?: RuntimeWorkflowConfig;
   coordinator?: RuntimeCoordinatorConfig;
   llm?: RuntimeLlmConfig;
   notifiers?: RuntimeNotifierConfig[];
@@ -326,6 +331,10 @@ function normalizeInterpolatedProfile(raw: Record<string, unknown>): RuntimeProf
 
   if (profile.inlineSubagents !== undefined) {
     profile.inlineSubagents = parseInlineSubagentsConfig(profile.inlineSubagents);
+  }
+
+  if (profile.workflow !== undefined) {
+    profile.workflow = parseWorkflowConfig(profile.workflow);
   }
 
   if (profile.blueprint && typeof profile.blueprint === "object") {

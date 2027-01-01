@@ -34,6 +34,18 @@ export function formatNormalizedEvent(event: NormalizedEvent): string {
       return `[user${event.author ? `:${event.author}` : ""}] ${event.content}`;
     case "run_status":
       return `[status:${event.status}]${event.reason ? ` ${event.reason}` : ""}`;
+    case "workflow_job_started":
+      return `[workflow:started] ${event.jobId} rev=${event.planRevision} workers=${event.workers.join(",")}`;
+    case "workflow_phase":
+      return `[workflow:phase] ${event.jobId} ${event.title}`;
+    case "workflow_log":
+      return `[workflow:log] ${event.jobId} ${event.message}`;
+    case "workflow_step_started":
+      return `[workflow:step:started] ${event.jobId} #${event.ordinal} ${event.worker}${event.title ? ` (${event.title})` : ""}`;
+    case "workflow_step_completed":
+      return `[workflow:step:${event.status}] ${event.jobId} #${event.ordinal} ${event.worker}${event.error ? ` ${event.error}` : ""}`;
+    case "workflow_job_completed":
+      return `[workflow:done:${event.status}] ${event.jobId}${event.error ? ` ${event.error}` : ""}`;
   }
 }
 
