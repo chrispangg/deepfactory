@@ -1034,6 +1034,47 @@ describe("pre-agent classifier and diagnostics helpers", () => {
     ).toMatchObject({ retryable: false, classification: "fatal" });
   });
 
+  test("classifies unresolved ComputeSDK sandbox creates as transient", () => {
+    expect(
+      classifyPreAgentError(
+        new Error(
+          "Sandbox create is unresolved; retry the same idempotency key (requestId: req-1)",
+        ),
+      ),
+    ).toMatchObject({
+      retryable: true,
+      classification: "transient",
+      code: "SANDBOX_TRANSIENT_ERROR",
+    });
+    expect(
+      classifyPreAgentError(
+        new Error("Sandbox create outcome unknown after 6 minutes (idempotencyKey: key-1)"),
+      ),
+    ).toMatchObject({
+      retryable: true,
+      classification: "transient",
+      code: "SANDBOX_TRANSIENT_ERROR",
+    });
+    expect(
+      classifyPreAgentError({ code: "create_outcome_unknown", message: "create_outcome_unknown" }),
+    ).toMatchObject({
+      retryable: true,
+      classification: "transient",
+      code: "SANDBOX_TRANSIENT_ERROR",
+    });
+    expect(
+      classifyPreAgentError(
+        new ComputeSdkSandboxError("computesdk.create-unresolved", "still unresolved", {
+          classification: "temporary",
+        }),
+      ),
+    ).toMatchObject({
+      retryable: true,
+      classification: "transient",
+      code: "computesdk.create-unresolved",
+    });
+  });
+
   test("treats a pre-activity HARNESS_REPORTED_FAILURE Pi connection error as transient", () => {
     const failure = Object.assign(
       new Error("Agent 'pi' failed: Connection error.: AggregateError (ECONNREFUSED)"),

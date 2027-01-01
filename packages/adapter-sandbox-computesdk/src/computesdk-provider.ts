@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createCompute, platform } from "computesdk";
 import {
   SandboxStagingError,
@@ -83,6 +84,15 @@ export interface ComputeSdkSandboxProviderOptions {
   /** Timeout for each runner setup command, in ms (default 30s). */
   setupCommandTimeoutMs?: number;
   /**
+   * How long to keep retrying an unresolved sandbox create with the same idempotency key, in ms
+   * (default 6 minutes — ComputeSDK's own sandbox create deadline).
+   */
+  createRetryDeadlineMs?: number;
+  /** Base backoff before retrying an unresolved create, in ms (default 2s). */
+  createRetryBaseDelayMs?: number;
+  /** Maximum backoff between unresolved-create retries, in ms (default 15s). */
+  createRetryMaxDelayMs?: number;
+  /**
    * Harness runtime-dir parent checked for writability during preflight (default "/run/factory").
    * When it is unwritable, preflight accepts the placement if the "/tmp/.deepfactory" fallback
    * root can be created and written.
@@ -91,6 +101,7 @@ export interface ComputeSdkSandboxProviderOptions {
 }
 
 export type ComputeSdkSandboxErrorCode =
+  | "computesdk.create-unresolved"
   | "computesdk.shell-missing"
   | "computesdk.workspace-not-empty"
   | "computesdk.workspace-missing"
@@ -141,6 +152,11 @@ const DEFAULT_RUNTIME_DIR_PARENT = "/run/factory";
 const FALLBACK_RUNTIME_DIR_ROOT = "/tmp/.deepfactory";
 const DEFAULT_PREFLIGHT_TIMEOUT_MS = 30_000;
 const DEFAULT_SETUP_COMMAND_TIMEOUT_MS = 30_000;
+/** Match ComputeSDK's own 6-minute create deadline. */
+const DEFAULT_CREATE_RETRY_DEADLINE_MS = 6 * 60 * 1000;
+const DEFAULT_CREATE_RETRY_BASE_DELAY_MS = 2_000;
+const DEFAULT_CREATE_RETRY_MAX_DELAY_MS = 15_000;
+const MAX_CREATE_ATTEMPTS = 30;
 /** The router's own limit for a sandbox name. */
 const MAX_SANDBOX_NAME = 200;
 
@@ -193,6 +209,10 @@ function positiveTimeout(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
+function nonNegativeTimeout(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -207,6 +227,25 @@ function looksLikeMissingShell(text: string): boolean {
 
 function looksLikeTimeout(text: string): boolean {
   return /timed?\s*out|timeout|exit 124/i.test(text);
+}
+
+/**
+ * The ComputeSDK router answers a retry with this while its upstream create is still pending:
+ * "Sandbox create is unresolved; retry the same idempotency key (requestId: …)".
+ */
+function isUnresolvedCreateError(error: unknown): boolean {
+  return /sandbox create (?:is )?unresolved|retry the same idempotency key/i.test(errorMessage(error));
+}
+
+function isRetryableCreateError(error: unknown): boolean {
+  if (isUnresolvedCreateError(error)) return true;
+  return isRecord(error) && error.retryable === true;
+}
+
+function retryAfterMsOf(error: unknown): number | undefined {
+  if (!isRecord(error)) return undefined;
+  const value = error.retryAfterMs;
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 /** Pull the actual provider/placement fields ComputeSDK's `getInfo()` reports. */
@@ -293,7 +332,12 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
   private readonly runtimeDirParent: string;
   private readonly preflightTimeoutMs: number;
   private readonly setupCommandTimeoutMs: number;
+  private readonly createRetryDeadlineMs: number;
+  private readonly createRetryBaseDelayMs: number;
+  private readonly createRetryMaxDelayMs: number;
   private readonly instances = new Map<string, ComputeSdkInstance>();
+  /** Idempotency keys of unresolved creates, kept so a retried allocate adopts the same create. */
+  private readonly pendingCreateKeys = new Map<string, string>();
   /** Built on first use so a missing API key only fails when a sandbox is actually needed. */
   private client?: ComputeSdkClient;
 
@@ -305,6 +349,18 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
     this.setupCommandTimeoutMs = positiveTimeout(
       options.setupCommandTimeoutMs,
       DEFAULT_SETUP_COMMAND_TIMEOUT_MS,
+    );
+    this.createRetryDeadlineMs = positiveTimeout(
+      options.createRetryDeadlineMs,
+      DEFAULT_CREATE_RETRY_DEADLINE_MS,
+    );
+    this.createRetryBaseDelayMs = nonNegativeTimeout(
+      options.createRetryBaseDelayMs,
+      DEFAULT_CREATE_RETRY_BASE_DELAY_MS,
+    );
+    this.createRetryMaxDelayMs = Math.max(
+      this.createRetryBaseDelayMs,
+      nonNegativeTimeout(options.createRetryMaxDelayMs, DEFAULT_CREATE_RETRY_MAX_DELAY_MS),
     );
     this.client = options.client;
   }
@@ -368,7 +424,7 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
       createOptions.timeout = Math.round(this.options.lifetimeMinutes * 60_000);
     }
 
-    const instance = await this.getClient().instances.create(createOptions);
+    const instance = await this.createInstance(req.runId, createOptions);
     this.instances.set(instance.instanceId, instance);
 
     const warnings: SandboxWarning[] = [];
@@ -768,7 +824,61 @@ export class ComputeSdkSandboxProvider implements SandboxProvider {
     }
   }
 
+  /**
+   * Create the sandbox with a per-allocation idempotency key. While the router's upstream create
+   * is pending it answers retries with "Sandbox create is unresolved; retry the same idempotency
+   * key"; retry with that same key until it resolves or the create deadline passes. The key stays
+   * pending so a later allocate() for the same run adopts the in-flight create instead of starting
+   * a second sandbox.
+   */
+  private async createInstance(
+    runId: string,
+    createOptions: Record<string, unknown>,
+  ): Promise<ComputeSdkInstance> {
+    const idempotencyKey = this.pendingCreateKeys.get(runId) ?? `deepfactory:${runId}:${randomUUID()}`;
+    this.pendingCreateKeys.set(runId, idempotencyKey);
+    const requestOptions = { ...createOptions, idempotencyKey };
+    const deadline = Date.now() + this.createRetryDeadlineMs;
+
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const instance = await this.getClient().instances.create(requestOptions);
+        // Resolved: a later allocate (e.g. after a failed preflight) must get a fresh sandbox.
+        this.pendingCreateKeys.delete(runId);
+        return instance;
+      } catch (error) {
+        if (!isRetryableCreateError(error)) {
+          this.pendingCreateKeys.delete(runId);
+          throw error;
+        }
+        const unresolved = isUnresolvedCreateError(error);
+        const now = Date.now();
+        const backoff = Math.min(
+          this.createRetryMaxDelayMs,
+          this.createRetryBaseDelayMs * 2 ** Math.max(0, attempt - 1),
+        );
+        const delay = Math.max(backoff, retryAfterMsOf(error) ?? 0);
+        if (attempt >= MAX_CREATE_ATTEMPTS || now >= deadline || now + delay >= deadline) {
+          if (unresolved) {
+            throw new ComputeSdkSandboxError(
+              "computesdk.create-unresolved",
+              `ComputeSDK sandbox create for run '${runId}' is still unresolved after ${attempt} attempt(s) (idempotencyKey: ${idempotencyKey}): ${errorMessage(error)}`,
+              {
+                classification: "temporary",
+                metadata: { runId, idempotencyKey, attempts: attempt },
+                cause: error,
+              },
+            );
+          }
+          throw error;
+        }
+        if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      }
+    }
+  }
+
   async release(handle: SandboxHandle): Promise<void> {
+    this.pendingCreateKeys.delete(handle.runId);
     const cached = this.instances.get(handle.sandboxId);
     this.instances.delete(handle.sandboxId);
     try {

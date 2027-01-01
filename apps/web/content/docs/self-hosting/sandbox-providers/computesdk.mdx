@@ -157,12 +157,22 @@ already includes Bun and a cached Playwright Chromium.
 
 1. `resolveRunner` refuses non-Linux runners and records the template / modules / size for the run.
 2. `allocate` calls the ComputeSDK platform API to create a sandbox named `deepfactory-<runId>` with
-   `template`, `modules`, `size`, `providerOrder`, `timeout` and the run's environment (`envs`). When
-   the sandbox exposes `getInfo()`, DeepFactory copies the actual placement (`provider`, `region`,
-   `image`, `placement`, `providerSandboxId`, `platformStatus`) into the handle metadata so a failed
-   run can say which ComputeSDK provider was used. It also records `sandboxUid` and a redacted
-   `preflight` report (mkdir, shell, workspace, runtime-dir, and uid) on the handle and on failure
-   metadata.
+   `template`, `modules`, `size`, `providerOrder`, `timeout` and the run's environment (`envs`). Each
+   create sends a per-allocation `idempotencyKey` (`deepfactory:<runId>:<uuid>`). While the router's
+   upstream create is still pending it can answer
+   `Sandbox create is unresolved; retry the same idempotency key`; `allocate` retries that (and
+   SDK-retryable HTTP errors) with the SAME key for up to 6 minutes (`createRetryDeadlineMs`,
+   matching ComputeSDK's own create deadline), using exponential backoff from 2s to 15s, honouring
+   `retryAfterMs`, and capped at 30 attempts. The pending key stays attached to the run so a
+   retried `allocate()` adopts the in-flight create instead of starting a second sandbox, and is
+   dropped as soon as the create resolves (so a fresh attempt after a failed preflight gets a new
+   sandbox) or the sandbox is released. If the create is still unresolved at the deadline,
+   `allocate` throws a temporary `computesdk.create-unresolved` error and keeps the key for the
+   next attempt. When the sandbox exposes `getInfo()`, DeepFactory copies the actual placement
+   (`provider`, `region`, `image`, `placement`, `providerSandboxId`, `platformStatus`) into the
+   handle metadata so a failed run can say which ComputeSDK provider was used. It also records
+   `sandboxUid` and a redacted `preflight` report (mkdir, shell, workspace, runtime-dir, and uid) on
+   the handle and on failure metadata.
 3. Before returning the handle, `allocate` runs readiness preflight probes with an explicit 30-second
    timeout each (configurable through the adapter's `preflightTimeoutMs` option):
    - create `workspaceDir` and check the command succeeded;
@@ -175,13 +185,15 @@ already includes Bun and a cached Playwright Chromium.
 
    If a probe fails, the sandbox is destroyed before `allocate` throws a typed
    `ComputeSdkSandboxError` with `code`, `classification` (`temporary` when a different placement may
-   work), `sandboxId` and the placement/preflight metadata. Codes include `computesdk.shell-missing`,
-   `computesdk.workspace-missing`, `computesdk.workspace-not-empty`,
-   `computesdk.runtime-dir-unwritable`, `computesdk.setup-command-failed`,
-   `computesdk.preflight-failed` and `computesdk.preflight-timeout`. The run engine retries
-   temporary preflight/placement failures, staging permission failures, transient clone/network
-   failures, and pre-activity model connection failures on a fresh sandbox (up to three attempts by
-   default) with non-fatal `PRE_AGENT_RETRY` diagnostics; fatal auth/branch/config errors do not retry.
+   work), `sandboxId` and the placement/preflight metadata. Codes include
+   `computesdk.create-unresolved`, `computesdk.shell-missing`, `computesdk.workspace-missing`,
+   `computesdk.workspace-not-empty`, `computesdk.runtime-dir-unwritable`,
+   `computesdk.setup-command-failed`, `computesdk.preflight-failed` and
+   `computesdk.preflight-timeout`. The run engine retries temporary preflight/placement failures
+   (including `computesdk.create-unresolved`), unresolved sandbox-create messages classified as
+   `SANDBOX_TRANSIENT_ERROR`, staging permission failures, transient clone/network failures, and
+   pre-activity model connection failures on a fresh sandbox (up to three attempts by default) with
+   non-fatal `PRE_AGENT_RETRY` diagnostics; fatal auth/branch/config errors do not retry.
 4. The runner's `setupCommands` run with an explicit 30-second timeout each (configurable through
    `setupCommandTimeoutMs`); a non-zero exit or timeout adds a `computesdk.setup-command-failed`
    warning and the run continues.
@@ -251,6 +263,7 @@ Capabilities reported by the provider: Linux only, live exec, one isolated sandb
 | `computesdk.workspace-not-empty` / `computesdk.workspace-missing` | The fresh sandbox's `workspaceDir` already contained files or wasn't created. Retry on another placement, or use a clean template / `workspaceDir`. |
 | `computesdk.runtime-dir-unwritable` | The placement runs as a user that can't create or write either `/run/factory` or the `/tmp/.deepfactory` fallback root for harness runtime staging. Pin a provider that runs as root, or configure a writable runtime dir for that placement. |
 | `computesdk.preflight-timeout` | A readiness probe did not finish within its 30-second timeout, so the sandbox was destroyed. Retry, or pin a provider placement. |
+| `Sandbox create is unresolved; retry the same idempotency key` (`computesdk.create-unresolved`) | The ComputeSDK router's upstream create was still pending when it answered DeepFactory's retry (creates genuinely taking longer than ~5 minutes hit this). DeepFactory retries with the same idempotency key for up to 6 minutes, preserves that key across pre-agent retries, and classifies the failure as temporary so the run retries instead of failing fatally. If it persists, check the ComputeSDK dashboard/status for that provider's capacity. |
 | `computesdk.setup-command-failed` warning | A `setupCommands` command exited non-zero or hit its 30-second timeout and the run continued. Make the command faster/idempotent, or move the tool into a template/module. |
 | `The agent '…' exited with code 127` | The sandbox doesn't have that agent's CLI — set a template that includes it (e.g. `claude-code`, `opencode`, `pi`) or add the module. |
 | `Cannot write /run/factory/... permission denied` / `HARNESS_RUNTIME_DIR_UNWRITABLE` | A non-root placement cannot create `/run/factory/<harness>`. The default path automatically falls back to `/tmp/.deepfactory/<harness>` (mode `0700`); if you explicitly set `harnesses.adapters.<harness>.runtimeDir`, point it at a writable absolute path outside `/workspace`. |
