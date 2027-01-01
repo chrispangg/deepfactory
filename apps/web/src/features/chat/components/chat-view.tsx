@@ -21,7 +21,6 @@ import { Composer, type ComposerTarget } from "@/components/composer";
 import { Markdown } from "@/components/markdown";
 import { type QuestionAnswerInput, QuestionList } from "@/components/question-list";
 import { StageOutline } from "@/components/stage-outline";
-import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { chatRoute, managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { formatAge, type RequestState } from "@/lib/requests";
@@ -706,7 +705,7 @@ export function ChatView({
                 onClick={onMoveToFactory}
               >
                 <FolderInput />
-                <span className="max-xl:sr-only">Move to factory</span>
+                <span className="sr-only">Move to factory</span>
               </Button>
             )}
             <Button
@@ -722,7 +721,6 @@ export function ChatView({
             >
               <Info />
             </Button>
-            <ThemeToggle className="lg:hidden" />
           </div>
         </header>
         <StageStrip

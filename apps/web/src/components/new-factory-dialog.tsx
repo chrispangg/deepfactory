@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -255,9 +254,6 @@ export function NewFactoryDialog({
           <DialogTitle className="font-display text-[28px] font-normal tracking-normal">
             New factory
           </DialogTitle>
-          <DialogDescription className="font-sans text-xs text-muted-foreground">
-            Factory Manager workspace · 0..N repos.
-          </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -280,19 +276,12 @@ export function NewFactoryDialog({
 
           <div
             data-testid="new-factory-privacy-cue"
-            className="flex items-start gap-2 rounded-md border border-border bg-muted/30 px-3 py-2"
+            className="flex items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2"
           >
-            <Lock className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-            <div className="space-y-0.5">
-              <p className="font-mono text-xs font-semibold text-foreground">
-                {organizationId || teamId ? "Shared with your organization/team" : "Private — only you"}
-              </p>
-              <p className="font-mono text-[10px] leading-snug text-muted-foreground">
-                {organizationId || teamId
-                  ? "You can still manage members and invitations after creating it."
-                  : "No organization or team is required. Add members, invitations, or an organization/team later to share it."}
-              </p>
-            </div>
+            <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <p className="font-mono text-xs font-semibold text-foreground">
+              {organizationId || teamId ? "Shared with your organization/team" : "Private — only you"}
+            </p>
           </div>
 
           {(organizations.length > 0 || teams.length > 0) && (
@@ -362,9 +351,7 @@ export function NewFactoryDialog({
               className={SELECT_CLASS}
             >
               <option value={PICKER_NONE}>
-                {repos.length === 0
-                  ? "None — docs, planning, or research factory"
-                  : "Add another repository from factory definition..."}
+                {repos.length === 0 ? "None" : "Add repository…"}
               </option>
               {(repos.length <= 1 ? knownRepos : availableFactoryRepos).map((repo) => (
                 <option
@@ -374,7 +361,7 @@ export function NewFactoryDialog({
                   {repo.owner}/{repo.name}
                 </option>
               ))}
-              <option value={PICKER_CUSTOM}>Custom repository (owner/repo or URL)...</option>
+              <option value={PICKER_CUSTOM}>Custom repository…</option>
             </select>
 
             {repos.length > 0 && (
@@ -453,7 +440,7 @@ export function NewFactoryDialog({
                 className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
               >
                 <Plus className="size-3" aria-hidden />
-                Attach custom or multiple repositories
+                Add custom repository
               </button>
             )}
           </div>
@@ -466,7 +453,7 @@ export function NewFactoryDialog({
             <Textarea
               id={goalInstructionsId}
               rows={4}
-              placeholder="What this factory is focused on, plus durable rules, testing expectations, or PR conventions for the Factory Manager and workers..."
+              placeholder="Focus, rules, testing expectations, PR conventions..."
               value={goalAndInstructions}
               onChange={(e) => setGoalAndInstructions(e.target.value)}
               disabled={submitting}

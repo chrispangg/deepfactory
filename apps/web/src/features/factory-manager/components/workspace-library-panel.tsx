@@ -1079,8 +1079,7 @@ export function WorkspaceLibraryPanel({
         <div className="min-w-0">
           <h2 className="font-mono text-xs font-semibold text-foreground">Factory Library</h2>
           <p className="text-[10px] text-muted-foreground">
-            Memory, docs, plans, and media · {documents.length}{" "}
-            {documents.length === 1 ? "file" : "files"}
+            {documents.length} {documents.length === 1 ? "file" : "files"}
           </p>
         </div>
         {canWrite && (
@@ -1219,9 +1218,7 @@ export function WorkspaceLibraryPanel({
               {isOpen && (
                 <div className="border-t border-border">
                   {folderDocs.length === 0 ? (
-                    <p className="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">
-                      Empty — {folder.description.toLowerCase()}.
-                    </p>
+                    <p className="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">Empty</p>
                   ) : (
                     <ul className="divide-y divide-border">
                       {folderDocs.map((doc) => {

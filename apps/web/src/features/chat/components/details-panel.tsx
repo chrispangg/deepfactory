@@ -406,11 +406,6 @@ export function DetailsPanel({
       {(children.length > 0 || canWrite) && (
         <Section title="Sub-agents">
           {children.length > 0 && (
-            <p className="font-mono text-[11px] text-muted-foreground">
-              Each child runs in a separate sandbox and its changes are applied with apply_child_changes.
-            </p>
-          )}
-          {children.length > 0 && (
             <>
               {childAgents?.differsBy !== "agent" && (
                 <p className="font-mono text-xs text-muted-foreground">{childAgents?.label}</p>

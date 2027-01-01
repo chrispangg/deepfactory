@@ -312,7 +312,7 @@ export function WorkspaceRunsPanel({
     return (
       <div className="p-4">
         <div className="rounded-md border border-dashed border-border p-4 font-mono text-xs text-muted-foreground">
-          No Agent or Blueprint Runs in this factory yet. Send a message to the Factory Manager to dispatch background work, or move an existing run here from its chat page.
+          No runs yet. Ask the Factory Manager to dispatch work, or move a run here.
         </div>
       </div>
     );
@@ -399,7 +399,7 @@ export function WorkspaceRunsPanel({
         !showSettled &&
         settled.length > 0 && (
           <p className="rounded-md border border-dashed border-border p-4 font-mono text-xs text-muted-foreground">
-            All factory requests are settled. Show settled to view them.
+            All runs are settled. Show settled to view them.
           </p>
         )}
       {working.length > 0 && (

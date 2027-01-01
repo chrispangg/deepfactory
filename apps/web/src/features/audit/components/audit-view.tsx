@@ -392,9 +392,6 @@ export function AuditView({
         ) : events.length === 0 ? (
           <section className="rounded-md border border-border bg-card p-6 text-center">
             <p className="font-mono text-sm text-foreground">No audit events</p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Security and configuration changes recorded for this scope appear here.
-            </p>
           </section>
         ) : (
           <ul className="space-y-2" aria-label="Audit events">

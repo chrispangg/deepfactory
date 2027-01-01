@@ -1573,8 +1573,8 @@ export function WorkspaceTasksPanel({
         {visibleTasks.length === 0 && !creating ? (
           <div className="rounded-md border border-dashed border-border p-5 text-center font-mono text-xs text-muted-foreground">
             {tasks.length === 0
-              ? "No tasks on the board yet. Create a task or ask the Factory Manager to break down your project."
-              : "All tasks are cancelled. Enable the Cancelled filter above to view them."}
+              ? "No tasks yet."
+              : "All tasks are cancelled."}
           </div>
         ) : viewMode === "kanban" ? (
           <div className="space-y-3">

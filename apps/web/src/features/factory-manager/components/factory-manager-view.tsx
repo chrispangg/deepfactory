@@ -1569,16 +1569,16 @@ export function FactoryManagerView({
           {headerStart && <div className="hidden lg:flex">{headerStart}</div>}
           <nav aria-label="Factory breadcrumb" className="flex min-w-0 items-center gap-1 truncate">
             {organizationName && (
-              <>
+              <span className="hidden items-center gap-1 sm:inline-flex">
                 <span className="truncate text-muted-foreground">{organizationName}</span>
                 <span className="text-muted-foreground">/</span>
-              </>
+              </span>
             )}
             {teamName && (
-              <>
+              <span className="hidden items-center gap-1 sm:inline-flex">
                 <span className="truncate text-muted-foreground">{teamName}</span>
                 <span className="text-muted-foreground">/</span>
-              </>
+              </span>
             )}
             <span className="inline-flex items-center gap-1 truncate font-semibold text-foreground">
               {workspace.kind === "private" ? (
@@ -1603,18 +1603,25 @@ export function FactoryManagerView({
                 {factoryRole}
               </span>
             )}
-            {detail.effectiveFactory && (
-              <span
-                data-testid="manager-effective-factory"
-                title={detail.effectiveFactory.reason}
-                className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-sm border border-border px-1 py-0.5 text-[10px] text-muted-foreground"
-              >
-                <span className="size-1.5 rounded-full bg-signal" aria-hidden />
-                {detail.effectiveFactory.factoryName}
-                <span className="text-muted-foreground/70">· {detail.effectiveFactory.source}</span>
-              </span>
-            )}
           </nav>
+          {detail.effectiveFactory && (
+            <span
+              data-testid="manager-effective-factory"
+              title={detail.effectiveFactory.reason}
+              className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border px-1 py-0.5 text-[10px] text-muted-foreground"
+            >
+              <span className="size-1.5 rounded-full bg-signal" aria-hidden />
+              {detail.effectiveFactory.factoryName}
+              <span className="text-muted-foreground/70">· {detail.effectiveFactory.source}</span>
+            </span>
+          )}
+          <span
+            data-testid="private-manager-context"
+            className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border px-1 py-0.5 text-[10px] text-muted-foreground"
+          >
+            <Lock className="size-3 text-signal-text" aria-hidden />
+            Private to you
+          </span>
           {accessHref && (
             <Link
               href={accessHref}
@@ -1642,14 +1649,6 @@ export function FactoryManagerView({
               No repos · Docs / research factory
             </span>
           )}
-          {workspace.goal && (
-            <span
-              className="hidden min-w-0 truncate text-muted-foreground md:inline"
-              title={workspace.goal}
-            >
-              {workspace.goal}
-            </span>
-          )}
           {!isSampleMode && (
             <span
               className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[10px] tracking-wider text-muted-foreground uppercase"
@@ -1664,20 +1663,6 @@ export function FactoryManagerView({
               {streamConnected ? "Live" : "Syncing"}
             </span>
           )}
-        </div>
-
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border bg-background px-3 py-1.5 font-mono text-[10px] text-muted-foreground">
-          <span data-testid="private-manager-context" className="inline-flex items-center gap-1.5 text-foreground">
-            <Lock className="size-3 text-signal-text" aria-hidden />
-            Factory Manager chat
-            <span className="rounded-sm border border-signal/45 bg-signal-surface px-1 py-0.5 text-[9px] font-semibold tracking-wider text-signal-text uppercase">
-              Private to you
-            </span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span>Shared:</span>
-            <span className="text-foreground">Tasks · Library · Repos · Runs</span>
-          </span>
         </div>
 
         <div className="relative min-h-0 flex-1">
