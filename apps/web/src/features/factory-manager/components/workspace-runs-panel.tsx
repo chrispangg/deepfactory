@@ -430,6 +430,10 @@ export function WorkspaceRunsPanel({
               canWrite={canWrite}
               onInspect={onInspect}
               onStop={onStop}
+              onSettle={() => {
+                settle(item);
+                setSettledNotice(item);
+              }}
             />
           ))}
         </RunGroup>

@@ -118,6 +118,10 @@ export function RequestsHome({
     [filtered, settledState],
   );
   const groups = useMemo(() => groupRequests(active, isOpened), [active, isOpened]);
+  const doneIds = useMemo(
+    () => new Set(groupRequests(filtered, isOpened).done.map((request) => request.id)),
+    [filtered, isOpened],
+  );
   const isEmpty = filtered.length === 0;
   const hasVisibleGroups =
     groups.needsYou.length + groups.working.length + groups.done.length > 0;
@@ -219,9 +223,7 @@ export function RequestsHome({
             role="status"
             className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/50 px-3 py-2 font-mono text-xs text-muted-foreground"
           >
-            <span className="min-w-0 truncate">
-              Settled “{settledNotice.title}”. It is hidden from Needs you.
-            </span>
+            <span className="min-w-0 truncate">Settled “{settledNotice.title}”.</span>
             <button
               type="button"
               onClick={() => handleUnsettle(settledNotice.id)}
@@ -258,7 +260,7 @@ export function RequestsHome({
         {showSettled && settled.length > 0 && (
           <Section title="Settled" count={settled.length}>
             {settled.map((r) =>
-              renderRow(r, false, {
+              renderRow(r, doneIds.has(r.id), {
                 isSettled: true,
                 onUnsettle: () => handleUnsettle(r.id),
               }),
@@ -285,7 +287,9 @@ export function RequestsHome({
               )
             }
           >
-            {groups.done.slice(0, doneLimit).map((r) => renderRow(r, true))}
+            {groups.done
+              .slice(0, doneLimit)
+              .map((r) => renderRow(r, true, { onSettle: () => handleSettle(r) }))}
           </Section>
         )}
       </div>
