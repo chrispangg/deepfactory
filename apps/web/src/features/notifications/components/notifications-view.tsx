@@ -573,6 +573,9 @@ export function NotificationsView({
         ) : visibleSubscriptions.length === 0 ? (
           <section className="rounded-md border border-border bg-card p-6 text-center">
             <p className="font-mono text-sm text-foreground">No destinations</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Send signed events to T3 Code, Teams, or any HTTPS endpoint.
+            </p>
             {canMutate && (
               <Button variant="signal" size="sm" className="mt-4" onClick={openCreate}>
                 <Plus className="h-3.5 w-3.5" aria-hidden />

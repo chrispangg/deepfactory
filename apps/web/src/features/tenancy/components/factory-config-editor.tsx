@@ -223,6 +223,7 @@ export function FactoryConfigEditor({
       {effectiveFactory && (
         <div
           data-testid={`${testId}-effective`}
+          title={effectiveFactory.reason}
           className="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs"
         >
           <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">

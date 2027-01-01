@@ -276,6 +276,11 @@ export function NewFactoryDialog({
 
           <div
             data-testid="new-factory-privacy-cue"
+            title={
+              organizationId || teamId
+                ? "You can still manage members and invitations after creating it."
+                : "No organization or team is required. Add members, invitations, or an organization/team later to share it."
+            }
             className="flex items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2"
           >
             <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -351,7 +356,7 @@ export function NewFactoryDialog({
               className={SELECT_CLASS}
             >
               <option value={PICKER_NONE}>
-                {repos.length === 0 ? "None" : "Add repository…"}
+                {repos.length === 0 ? "None — docs or research" : "Add repository…"}
               </option>
               {(repos.length <= 1 ? knownRepos : availableFactoryRepos).map((repo) => (
                 <option

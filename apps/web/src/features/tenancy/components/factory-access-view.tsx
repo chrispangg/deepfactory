@@ -1028,6 +1028,7 @@ export function FactoryAccessView({
                   {factoryEffective && (
                     <div
                       data-testid="factory-effective-factory"
+                      title={factoryEffective.reason}
                       className="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs"
                     >
                       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
@@ -1184,7 +1185,13 @@ export function FactoryAccessView({
             )}
             {factoryPanel}
             <section className="rounded-md border border-border bg-card p-5">
-              <h2 className="font-display text-xl text-foreground">Create an organization</h2>
+              <h2
+                title="Organizations group teams and shared Factories."
+                className="font-display text-xl text-foreground"
+              >
+                Create an organization
+                <span className="sr-only">Organizations group teams and shared Factories.</span>
+              </h2>
               {canCreateOrg && (
                 <form onSubmit={(e) => void handleCreateOrg(e)} className="mt-3 flex max-w-md gap-2">
                   <Input
@@ -1261,9 +1268,13 @@ export function FactoryAccessView({
 
               <section className="space-y-2 rounded-md border border-border bg-card p-3">
                 <div className="flex items-center justify-between">
-                  <h2 className="flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-wider text-foreground uppercase">
+                  <h2
+                    title="Team membership does not grant Factory access by itself."
+                    className="flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-wider text-foreground uppercase"
+                  >
                     <Users className="size-3.5 text-muted-foreground" aria-hidden />
                     Teams
+                    <span className="sr-only">Team membership does not grant Factory access by itself.</span>
                   </h2>
                   <span className="font-mono text-[10px] text-muted-foreground">{orgTeams.length}</span>
                 </div>
@@ -1388,6 +1399,12 @@ export function FactoryAccessView({
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <h2 className="font-display text-2xl text-foreground">{org.name}</h2>
+                      <details className="font-mono text-[10px] text-muted-foreground">
+                        <summary className="w-fit cursor-pointer outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal">
+                          Organization details
+                        </summary>
+                        <p className="mt-1">slug: {org.slug}</p>
+                      </details>
                     </div>
                     <Badge variant="outline" className="font-mono text-[10px]">
                       {organizationRoleLabel(orgRole) || (isInstanceAdmin ? "Instance admin" : "Member")}

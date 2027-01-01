@@ -63,6 +63,7 @@ test.describe("sample data", () => {
       await expect(status(page)).toHaveText(label);
       await expect(messageBox(page)).toHaveAttribute("placeholder", box);
       await expect(messageBox(page)).toBeInViewport();
+      await expect(page.getByRole("button", { name: "Terminal" })).toHaveCount(0);
       await expectNoSidewaysScroll(page);
     });
   }

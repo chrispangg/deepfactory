@@ -373,8 +373,17 @@ export function AccountView({
                 <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
                   For the <code className="font-mono">deepfactory</code> CLI or REST API
                   (<code className="font-mono">Authorization: Bearer &lt;key&gt;</code> or{" "}
-                  <code className="font-mono">X-API-Key</code>). Shown once; hashed at rest.
+                  <code className="font-mono">X-API-Key</code>).
                 </p>
+                <details className="mt-1 text-[11px] text-muted-foreground">
+                  <summary className="w-fit cursor-pointer outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal">
+                    Key details
+                  </summary>
+                  <p className="mt-1 max-w-2xl">
+                    Keys act as your own account and permissions. They are hashed at rest and shown
+                    only once when created.
+                  </p>
+                </details>
               </div>
 
               <Card className="border-border bg-card">

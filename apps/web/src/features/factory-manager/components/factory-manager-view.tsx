@@ -1617,6 +1617,7 @@ export function FactoryManagerView({
           )}
           <span
             data-testid="private-manager-context"
+            title="Your Factory Manager chat is private. Tasks, Library, Repos, and Runs are shared with Factory members."
             className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border px-1 py-0.5 text-[10px] text-muted-foreground"
           >
             <Lock className="size-3 text-signal-text" aria-hidden />

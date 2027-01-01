@@ -1218,7 +1218,12 @@ export function WorkspaceLibraryPanel({
               {isOpen && (
                 <div className="border-t border-border">
                   {folderDocs.length === 0 ? (
-                    <p className="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">Empty</p>
+                    <p
+                      title={`Empty — ${folder.description.toLowerCase()}.`}
+                      className="px-3 py-2.5 font-mono text-[11px] text-muted-foreground"
+                    >
+                      Empty
+                    </p>
                   ) : (
                     <ul className="divide-y divide-border">
                       {folderDocs.map((doc) => {
