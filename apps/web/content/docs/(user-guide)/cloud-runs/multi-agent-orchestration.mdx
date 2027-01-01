@@ -28,6 +28,26 @@ The workers, their `spawnableBy` lists and their `networkPolicy` come from [the 
 
 When [a repo brings its own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use), each task or request can start 10 child runs, and child runs can't start their own. A reply or a retry can start 10 more.
 
+## Run-Scoped Dynamic Workers
+
+The server-side dynamic workflow runtime staffs workflow steps with **run-scoped dynamic worker specs** instead of factory workers. A dynamic spec is validated once when the workflow plan is submitted and again when the child run starts, then pinned on that child run in `inputs.dynamicWorker` (authoritative for execution and audit). `workerName` on the run record is the dynamic worker's name, and `inputs.responseSchema` holds the step's optional JSON Schema.
+
+A dynamic worker spec has a lowercase name (`^[a-z][a-z0-9_-]{0,31}$`, never `foreman`), an optional description (≤ 500 chars), a `systemPrompt` (1–8000 chars), an optional `role` (`implement` \| `review` \| `verify` \| `research`, default `implement`), optional `harness` / `model` / `reasoningLevel`, optional `skills`, and `applyChanges` (default `false`). It cannot contain `secrets`, `networkPolicy`, `mcpServers`, `hooks`, `runner`, `spawnableBy`, `requiredRepos`, unknown keys, or the `foreman` role.
+
+- **Inheritance, not escalation:** a dynamic worker gets its parent/root run's scope for secrets, `networkPolicy`, repo spec, runner, repo-factory limits, budgets and image allowlist. Omitted harness/model/reasoning inherit the parent/root values; explicit values must pass the same run-start validation as any agent run. Skills must exist in the root run's pinned factory snapshot.
+- **Prompt and skills:** the child's base prompt is the spec's `systemPrompt` plus the standard run/MCP/workspace context; its staged skills are the spec's factory skills. `spawnableBy` does not apply to run-scoped dynamic workers.
+- **No recursion:** a run with `inputs.dynamicWorker` is a leaf. `spawn_child_run`, `spawn_subagent`, `run_workflow`, `wait_for_workflow`, `list_workflow_jobs` and `cancel_workflow` are omitted from its MCP tool list and rejected server-side (and the engine refuses child and inline-subagent starts), so dynamic workers cannot spawn children, subagents or more workflows. Other child-run capabilities (mailbox, status, diff, `AskUserQuestion`) remain available.
+- **Not a public run input:** `dynamicWorker` and `responseSchema` are internal engine fields. `POST /api/v1/runs` (and other public start surfaces) reject them with `400`; only the server-side workflow runtime can set them.
+- **Visibility:** `GET /api/v1/runs/:id` returns the child run's `inputs.dynamicWorker` (including `workerName`, `role`, `description`, `systemPrompt`, `skills`, `applyChanges`, and any harness/model overrides) and `inputs.responseSchema` for audit. MCP run summaries continue to expose child status and outputs.
+
+### Validated Structured Output (`responseSchema`)
+
+When a child run has `inputs.responseSchema`, the schema (JSON Schema draft 2020-12, serialized ≤ 16 KiB, compiled and validated with AJV up front) is appended to the worker prompt as a final-reply instruction. On run completion the engine strips a single surrounding ```` ```json ```` / ```` ``` ```` fence from the final summary, parses JSON, and validates it with AJV:
+
+- **Valid:** the parsed value is stored at `run.outputs.structuredOutput` (the raw final summary stays in `run.outputs.summary`), and MCP run summaries (`get_child_run`, `list_child_runs`, `spawn_child_run`, `wait_for_children`) include `structuredOutput`.
+- **Invalid:** the engine automatically follows up the same child run with the validation error and a "Return only JSON" instruction, up to `schemaMaxRetries` retries (default **2**). If the reply is still invalid after retries, the run fails with `errorCode: "RESPONSE_SCHEMA_INVALID"` and a safe error message; no raw content is leaked.
+- A schema that AJV cannot compile, or that exceeds 16 KiB, is rejected before any run or job is created.
+
 ## In-Sandbox Subagents (Shared Workspace)
 
 For delegation that should work **inside the parent's own sandbox**, DeepFactory provides first-class inline subagents through the same `deepfactory-agents` MCP bridge (`spawn_subagent`, `list_subagents`, `wait_for_subagents`). Unlike `spawn_child_run`, an inline subagent:
