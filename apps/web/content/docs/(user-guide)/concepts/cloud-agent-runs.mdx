@@ -96,7 +96,7 @@ New runs and tasks use [the factory in their repo](/docs/foundry-config/repo-fac
 These aren't part of the version:
 
 - **Secret values** — Only the names of secrets are saved. Each turn gets their current values. Anything you write into a factory file itself is saved, so refer to secrets by name there.
-- **A repo's limits** — Checked when a run starts. If you turn off factories from repos, or stop using Docker sandboxes, runs that use one fail with their next turn.
+- **A repo's limits** — Checked when a run starts. If you turn off factories from repos, or switch to a sandbox provider without strict network enforcement without setting `repoFactories.allowUnenforcedNetwork: true` / `DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK=true`, runs that use one fail with their next turn.
 - **Hook files** — They're read from the factory folder each time an agent starts, so a change reaches earlier runs too.
 
 ### One Limit per Server

@@ -23,12 +23,15 @@ A repo without this folder uses the server's factory.
 
 Repos can bring their own factory when all of these are true:
 
-- Agents run in [Docker sandboxes](/docs/foundry-config/runners-and-sandboxes), on the same machine as the server.
-- `sandbox.useInternalNetwork` isn't `false`. In the Docker Compose setup, that's `DEEPFACTORY_DOCKER_INTERNAL_NETWORK`.
+- The sandbox provider enforces its network policy (`capabilities.networkPolicyEnforcement` is `strict`). Today that's [Docker sandboxes](/docs/foundry-config/runners-and-sandboxes) on the same machine as the server, with `sandbox.useInternalNetwork` not `false` (in Docker Compose, `DEEPFACTORY_DOCKER_INTERNAL_NETWORK`). **Or** you explicitly accept the network risk with `repoFactories.allowUnenforcedNetwork: true` in [`runtime.yaml`](/docs/self-hosting/runtime-yaml#repofactories), or `DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK=true`.
 - [Sign-in](/docs/self-hosting/security-and-networking) is on.
 - `repoFactories.enabled` isn't `false` in [`runtime.yaml`](/docs/self-hosting/runtime-yaml#repofactories).
 
-The first two keep an agent off private network addresses, such as your other machines, databases and cloud metadata services. Nobody approves a repo's factory first, so a server that can't do that never runs one. That rules out `local` sandboxes, Azure and a Docker on another machine. [Docker-in-Docker with Docker Compose](/docs/self-hosting/docker-compose) works, because its sandboxes get the same closed networks.
+The strict-network requirement keeps an agent off private network addresses, such as your other machines, databases and cloud metadata services. Nobody approves a repo's factory first, so a server without that isolation refuses one by default. That rules out `local` sandboxes, Azure, ComputeSDK and a Docker on another machine or with `useInternalNetwork: false`. [Docker-in-Docker with Docker Compose](/docs/self-hosting/docker-compose) works, because its sandboxes get the same closed networks.
+
+<Callout type="warn" title="Opting out of network isolation">
+`repoFactories.allowUnenforcedNetwork: true` / `DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK=true` means the provider doesn't enforce `networkPolicy`: untrusted repo factory prompts and agents can reach arbitrary hosts and private network addresses, such as your other machines, databases and cloud metadata services. Leave it off unless you trust everyone who can push to the repos whose factories run here, and your network boundaries. `repoFactories.enabled: false` still turns repo factories off completely, and the other [repo-factory limits](/docs/self-hosting/security-and-networking#limits-on-a-repos-own-factory) still apply.
+</Callout>
 
 If your git host is itself on a private network, runs can't clone from it until you add it to [`DEEPFACTORY_SANDBOX_PRIVATE_HOSTS`](/docs/reference/environment-variables), or to `sandbox.privateHosts` in your own `runtime.yaml`.
 

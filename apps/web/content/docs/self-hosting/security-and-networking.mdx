@@ -256,7 +256,7 @@ The factory folder you give the server is trusted. A factory from a repo's `fact
 | Settings that start with `x-` | Safe declarative `x-deepfactory.coordinator` and `x-deepfactory.parallel` keys are validated and preserved; all other `x-*` and operator-cap keys are stripped, with a note |
 | Many or large files | Refused over 200 files, 1 MB, 100 stages or 10 scorers, or if reading it takes over 10 seconds |
 
-A server that can't keep sandboxes off private network addresses refuses every repo's own factory. That's the case with `local` and Azure sandboxes, with Docker on another machine, and with `useInternalNetwork: false`. No setting overrides it.
+By default a server that can't keep sandboxes off private network addresses refuses every repo's own factory. That's the case with `local`, Azure ACA and ComputeSDK sandboxes, with Docker on another machine, and with `useInternalNetwork: false`. To allow it anyway, set `repoFactories.allowUnenforcedNetwork: true` in [`runtime.yaml`](/docs/self-hosting/runtime-yaml#repofactories) or `DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK=true`. That is an explicit acknowledgement of the risk: the provider doesn't enforce `networkPolicy`, so untrusted repo factory prompts and agents can reach arbitrary hosts and private network addresses, such as your other machines, databases and cloud metadata services. `repoFactories.enabled: false` still turns repo factories off completely, and the other limits on this page still apply.
 
 You can [widen some of these](/docs/self-hosting/runtime-yaml#repofactories) in `runtime.yaml`, for every repo at once. The limits also apply to child runs, replies and retries.
 
@@ -289,7 +289,7 @@ The requests the server makes itself, for [scores](/docs/foundry-config/scorers-
 
 **Is your GitLab on a private network?** Add its host to `DEEPFACTORY_SANDBOX_PRIVATE_HOSTS` before its repos run their own factory. Otherwise their sandboxes can't reach it. The same goes for private package registries. Every repo's factory can then reach these hosts, so list only what all of them may use.
 
-The limits on the sandbox need Docker sandboxes with `useInternalNetwork: true`. With `false`, nothing keeps a sandbox from private networks. The `local` provider limits only time, places, child runs and model use. So does `azure-aca-sessions`, where the session pool sets the size and the network.
+The limits on the sandbox need Docker sandboxes with `useInternalNetwork: true`. With `false`, nothing keeps a sandbox from private networks, so repo factories there need the explicit `allowUnenforcedNetwork` opt-in above. The `local` provider limits only time, places, child runs and model use. So does `azure-aca-sessions`, where the session pool sets the size and the network.
 
 ## What Child Runs Can Reach
 

@@ -54,12 +54,14 @@ import {
   type ProviderCredentialStore,
   type ResolvedInlineSubagentsConfig,
   type RuntimeProfileConfig,
+  type RuntimeRepoFactoriesConfig,
 } from "@deepagentsdk/factory-core";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
   GateNotifier,
   HarnessAdapter,
+  SandboxCapabilities,
   SandboxProvider,
   SecretProvider,
   StateStore,
@@ -206,6 +208,21 @@ function applyInlineSubagentEnvOverrides(
   return next;
 }
 
+function applyRepoFactoriesEnvOverrides(
+  current: RuntimeRepoFactoriesConfig | undefined,
+  env: Record<string, string | undefined>,
+): RuntimeRepoFactoriesConfig | undefined {
+  const raw = env.DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK?.trim();
+  if (!raw) return current;
+  const normalized = raw.toLowerCase();
+  if (normalized !== "true" && normalized !== "false") {
+    throw new Error(
+      `DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK must be true or false, not '${raw}'.`,
+    );
+  }
+  return { ...(current ?? {}), allowUnenforcedNetwork: normalized === "true" };
+}
+
 export function resolveEffectiveRuntimeProfile(
   options: RuntimeBootstrapOptions,
 ): RuntimeProfileConfig {
@@ -321,6 +338,9 @@ export function resolveEffectiveRuntimeProfile(
     },
   };
 
+  const repoFactories = applyRepoFactoriesEnvOverrides(profile.repoFactories, env);
+  if (repoFactories !== profile.repoFactories) profile.repoFactories = repoFactories;
+
   const inlineSubagents = applyInlineSubagentEnvOverrides(profile.inlineSubagents, env);
   if (profile.inlineSubagents !== undefined || Object.keys(inlineSubagents).length > 0) {
     profile.inlineSubagents = inlineSubagents;
@@ -423,21 +443,39 @@ export function createCodeForges(
   };
 }
 
+/** Matches the providers' declared `capabilities.networkPolicyEnforcement`. */
+function defaultNetworkPolicyEnforcement(
+  provider: RuntimeProfileConfig["sandbox"]["provider"],
+): SandboxCapabilities["networkPolicyEnforcement"] {
+  if (provider === "docker") return "strict";
+  if (provider === "local") return "best-effort";
+  return "none";
+}
+
 /** What must hold before the server runs a factory whose author may be hostile. */
 function findRepoFactoriesOffReason(
   { repoFactories, sandbox }: RuntimeProfileConfig,
   env: Record<string, string | undefined>,
+  capabilities?: Pick<SandboxCapabilities, "networkPolicyEnforcement">,
 ): string | undefined {
   if (repoFactories?.enabled === false) return "Factories from repos are turned off in runtime.yaml.";
-  if (sandbox.provider !== "docker") {
-    return "Repos can only bring their own factory when agents run in Docker sandboxes, because DeepFactory can't keep other sandboxes off private network addresses.";
+  const optIn = repoFactories?.allowUnenforcedNetwork === true;
+  const enforcement =
+    capabilities?.networkPolicyEnforcement ?? defaultNetworkPolicyEnforcement(sandbox.provider);
+  if (enforcement !== "strict") {
+    if (optIn) return undefined;
+    return `Repos can bring their own factory only when the sandbox provider enforces network policy. The '${sandbox.provider}' provider reports networkPolicyEnforcement '${enforcement}', so a repo factory's prompts and agents could reach arbitrary hosts and private network addresses. To allow it anyway, set 'repoFactories.allowUnenforcedNetwork: true' in runtime.yaml or DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK=true.`;
   }
-  if (/^(tcp|ssh|https?):/i.test(env.DOCKER_HOST?.trim() ?? "")) {
-    return "Repos can only bring their own factory when Docker runs on the same machine as the server, because sandboxes on another one can't be kept off private network addresses.";
-  }
-  // Read the way the sandbox provider reads it, where 0 and an empty value also mean no.
-  if (!(sandbox.useInternalNetwork ?? true)) {
-    return "Repos can only bring their own factory when sandboxes are kept off private network addresses. Set DEEPFACTORY_DOCKER_INTERNAL_NETWORK, or 'sandbox.useInternalNetwork' in runtime.yaml, to true.";
+  if (sandbox.provider === "docker") {
+    if (/^(tcp|ssh|https?):/i.test(env.DOCKER_HOST?.trim() ?? "")) {
+      if (optIn) return undefined;
+      return "Repos can only bring their own factory when Docker runs on the same machine as the server, because sandboxes on another one can't be kept off private network addresses.";
+    }
+    // Read the way the sandbox provider reads it, where 0 and an empty value also mean no.
+    if (!(sandbox.useInternalNetwork ?? true)) {
+      if (optIn) return undefined;
+      return "Repos can only bring their own factory when sandboxes are kept off private network addresses. Set DEEPFACTORY_DOCKER_INTERNAL_NETWORK, or 'sandbox.useInternalNetwork' in runtime.yaml, to true.";
+    }
   }
   return undefined;
 }
@@ -453,6 +491,7 @@ export function createRepoFactories(
   factoryDir: string,
   env: Record<string, string | undefined>,
   forges: Record<string, CodeForgeAdapter>,
+  capabilities?: Pick<SandboxCapabilities, "networkPolicyEnforcement">,
 ): RepoFactories {
   return new RepoFactories({
     forges,
@@ -460,7 +499,7 @@ export function createRepoFactories(
     secrets: createRepoSecretStore(profile, factoryDir),
     settings: profile.repoFactories,
     size: profile.limits,
-    offReason: findRepoFactoriesOffReason(profile, env),
+    offReason: findRepoFactoriesOffReason(profile, env, capabilities),
   });
 }
 
@@ -657,7 +696,13 @@ export async function bootstrapRuntime(
     (env.DEEPFACTORY_PORT ? Number(env.DEEPFACTORY_PORT) : 4310);
 
   const codeForges = createCodeForges(secretProvider, env);
-  const repoFactories = createRepoFactories(profile, options.factoryDir, env, codeForges);
+  const repoFactories = createRepoFactories(
+    profile,
+    options.factoryDir,
+    env,
+    codeForges,
+    sandboxProvider.capabilities,
+  );
 
   // Wire LLM-backed BlueprintEvaluator & ScorerJudge when configured (or auto-detected outside mock mode)
   let llmClient: LlmCompletionClient | undefined;

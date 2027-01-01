@@ -66,7 +66,10 @@ or `<poolEndpoint>#<runnerHash>`).
 - **`maxSessionDurationSec: 3600`** — a session lives at most an hour.
 - **`networkPolicy` is not enforced.** A worker's `allowedHosts` has no effect; restrict the network on
   the session pool itself.
-- **No repo factories.** A repository's own `factory/` needs the Docker provider's egress network —
+- **Repo factories are opt-in.** `networkPolicy` isn't enforced, so a repository's own `factory/` is
+  refused by default. Set `repoFactories.allowUnenforcedNetwork: true` in `runtime.yaml` or
+  `DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK=true` to allow it. That explicitly accepts that
+  untrusted repo factory prompts and agents can reach arbitrary hosts and private network addresses —
   see [Repo Factories](/docs/foundry-config/repo-factories#what-the-server-needs).
 - **Model calls come from the sandbox** — a remote session can't reach the Control Plane's model
   gateway, so the agent calls its provider directly and the run shows a `MODEL_CALLED_BY_AGENT`

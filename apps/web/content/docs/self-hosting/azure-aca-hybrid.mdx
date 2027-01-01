@@ -33,7 +33,7 @@ sandbox:
   acrRegistry: ${AZURE_ACR_REGISTRY:-}
 ```
 
-Repos can't [bring their own factory](/docs/foundry-config/repo-factories#what-the-server-needs) with Azure sandboxes, in either mode, because DeepFactory can't keep these off private network addresses. Every run uses the server's factory.
+By default repos can't [bring their own factory](/docs/foundry-config/repo-factories#what-the-server-needs) with Azure sandboxes, in either mode, because DeepFactory can't keep these off private network addresses. Set `repoFactories.allowUnenforcedNetwork: true` in `runtime.yaml` or `DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK=true` to allow it anyway; that explicitly accepts that untrusted repo factory prompts and agents can reach arbitrary hosts and private network addresses. Otherwise every run uses the server's factory.
 
 ### Environment Variables
 

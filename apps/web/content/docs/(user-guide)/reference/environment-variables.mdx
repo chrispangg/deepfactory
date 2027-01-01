@@ -121,8 +121,9 @@ Stored keys are encrypted at rest; see [Security & Networking](/docs/self-hostin
 | `DEEPFACTORY_REPO_CACHE_DIR` | `/data/repo-cache` (Compose) | Bare Git mirror cache directory |
 | `DEEPFACTORY_CONTROL_PLANE_CONTAINER` | `auto` | Control Plane container ID or name, or `auto` to detect it. Sandboxes reach their proxy through its networks |
 | `DEEPFACTORY_DOCKER_PROXY_HOST` | `host.docker.internal` | Address of the Control Plane for containers, when it runs outside Docker or uses another Docker daemon |
-| `DEEPFACTORY_DOCKER_INTERNAL_NETWORK` | `true` | Give each sandbox a network that leads only to its own proxy. With `false`, sandboxes can reach the Docker host, so repos can't [bring their own factory](/docs/foundry-config/repo-factories#what-the-server-needs) |
+| `DEEPFACTORY_DOCKER_INTERNAL_NETWORK` | `true` | Give each sandbox a network that leads only to its own proxy. With `false`, sandboxes can reach the Docker host, so repos can't [bring their own factory](/docs/foundry-config/repo-factories#what-the-server-needs) unless `DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK=true` |
 | `DEEPFACTORY_SANDBOX_PRIVATE_HOSTS` | — | Hosts on your private network that Docker sandboxes may reach, separated by commas. The only way to open one to [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) |
+| `DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK` | — | `true` allows repo factories on sandbox providers without strict `networkPolicyEnforcement` (ComputeSDK, local, Azure ACA) or Docker without internal networks, overriding `repoFactories.allowUnenforcedNetwork` in `runtime.yaml`. Untrusted repo factory prompts and agents can then reach arbitrary hosts and private network addresses. `false` disables it; empty leaves the `runtime.yaml` setting |
 | `DOCKER_SOCKET_PATH` | `/var/run/docker.sock` | Host Docker socket path mounted in `docker-compose.yml` |
 | `DOCKER_HOST` | — | Another Docker daemon to run sandboxes on. A network address without TLS lets anyone who can reach it take over that machine |
 

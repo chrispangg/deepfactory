@@ -277,13 +277,16 @@ Set the limits for [factories that repos bring themselves](/docs/foundry-config/
 
 ```yaml title="runtime.yaml"
 repoFactories:
-  enabled: true # false: every run uses the server's factory
+  enabled: true # false: every run uses the server's factory, even with the opt-in below
+  allowUnenforcedNetwork: false # true: allow repo factories on providers without strict networkPolicyEnforcement
   secretsDir: /data/repo-secrets # default: .factory/repo-secrets in the factory folder
   hosts: [packages.example.com] # added to the hosts every repo's factory can use
   images: [registry.example.com/agents:3] # added to the images they can use
 ```
 
 `hosts` and `images` take exact names, without `*`. They apply to every repo, so only add what you'd let anyone who can push to one of them use. A misspelt setting stops the server from starting.
+
+`allowUnenforcedNetwork` defaults to `false`. Set it to `true` to let a repo's own factory run on a sandbox provider that doesn't enforce network policy (`computesdk` and `azure-aca-sessions` report `networkPolicyEnforcement: none`; `local` is `best-effort`), or on Docker without its same-machine internal network. [`DEEPFACTORY_REPO_FACTORIES_ALLOW_UNENFORCED_NETWORK`](/docs/reference/environment-variables#sandboxes-docker-networking) overrides it. This explicitly accepts that untrusted repo factory prompts and agents can reach arbitrary hosts and private network addresses, because the provider doesn't enforce `networkPolicy`. `enabled: false` still wins. See [Security & Networking](/docs/self-hosting/security-and-networking#limits-on-a-repos-own-factory).
 
 Keep `secretsDir` on a disk that survives a restart, and out of any repo.
 
