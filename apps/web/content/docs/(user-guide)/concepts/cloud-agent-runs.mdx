@@ -5,6 +5,17 @@ description: The foundational execution primitive for standalone agents, Bluepri
 
 A **Cloud Agent Run** is DeepFactory's unified execution primitive. Externally, top-level executions are **Runs** with a `kind` discriminator: a **Blueprint Run** is an execution of a Blueprint (`kind: "blueprint"`, ID `task-*`); an **Agent Run** is a single agent execution (`kind: "agent"`, ID `run-*`). Agent Runs and Blueprint Runs expose `factoryId`, `definitionSource`, and `definitionName`; agent stage runs also carry `blueprintRunId`, and sandbox working-tree terms (`workspaceDir`, `workspaceSnapshotKey`, `WorkspaceSnapshotBundle`) intentionally keep the "workspace" name. Legacy `/api/tasks` responses keep legacy `taskId` aliases. Both standalone Agent Runs (launched from the home page, `deepfactory agent run`, REST, Slack, Teams, or GitHub PR comments) and Blueprint stage runs execute on the same `CloudAgentRunEngine`. Board **Tasks** (`DF-N`, `ptask-*`) are decoupled from Runs: a Task links `0..N` top-level Runs through one `linkedRunIds` list (Blueprint stage runs are children of their Blueprint Run and are not separately linked), and its `prRefs` aggregates PRs from all linked Runs plus manual links (a Run currently produces at most one PR; multiple PRs come from multiple Runs or manual links).
 
+### Linked Task Status
+
+A Task's status follows the top-level Runs linked to it through one shared sync policy:
+
+- **Starting a Run** appends its ID to `linkedRunIds` and moves a `queued` Task to `in_progress`. Re-linking the same Run is a no-op.
+- **A PR is delivered** (by a standalone Run or at the end of a Blueprint Run) adds it to `prRefs` and moves the Task to `in_review`.
+- **A Run succeeds without a PR**, after a Blueprint finishes, the Task moves to `done` only when no other linked Run or Blueprint Run is still active; otherwise it waits for that work.
+- **A Run or Blueprint fails** moves the Task to `needs_you` only when no other linked Run or Blueprint Run is still active.
+- **A Blueprint gate opens** moves the Task to `needs_you`; answering its last open gate moves a `needs_you` Task back to `in_progress`.
+- A human-set `done` or `cancelled` Task is never overwritten, and a cancelled Run does not change Task status.
+
 ## Lifecycle
 
 Each run progresses through durable statuses persisted in `StateStore`:

@@ -192,6 +192,21 @@ function matchesLinkedTask(task: TaskRecord, id: string | undefined): boolean {
   return id !== undefined && (task.id === id || task.taskKey === id);
 }
 
+async function findLinkedTasks(
+  stateStore: StateStore,
+  factoryId: string,
+  runId: string,
+  explicitTaskId: string | undefined,
+  filter?: (task: TaskRecord) => boolean,
+): Promise<TaskRecord[]> {
+  const tasks = await stateStore.listTasks(factoryId, { limit: 200 });
+  return tasks.filter(
+    (task) =>
+      (!filter || filter(task)) &&
+      (task.linkedRunIds.includes(runId) || matchesLinkedTask(task, explicitTaskId)),
+  );
+}
+
 async function hasOtherActiveLinkedWork(
   stateStore: StateStore,
   task: TaskRecord,
@@ -207,6 +222,108 @@ async function hasOtherActiveLinkedWork(
   return false;
 }
 
+type LinkedTaskOutcome = "completed" | "failed";
+
+function outcomeFromRunStatus(status: RunRecord["status"]): LinkedTaskOutcome | undefined {
+  if (status === "succeeded") return "completed";
+  if (status === "failed") return "failed";
+  return undefined;
+}
+
+async function resolveLinkedTaskStatus(
+  stateStore: StateStore,
+  task: TaskRecord,
+  outcome: LinkedTaskOutcome | undefined,
+  hasPr: boolean,
+  exclude: { runId?: string; blueprintRunId?: string },
+): Promise<TaskStatus> {
+  if (!outcome || isHumanTerminalTaskStatus(task.status)) return task.status;
+  if (outcome === "failed") {
+    return (await hasOtherActiveLinkedWork(stateStore, task, exclude)) ? task.status : "needs_you";
+  }
+  if (hasPr) return "in_review";
+  return (await hasOtherActiveLinkedWork(stateStore, task, exclude)) ? task.status : "done";
+}
+
+interface TaskSyncChanges {
+  linkRunId?: string;
+  incomingPrRefs?: TaskPrRef[];
+  resolveStatus?: (state: {
+    task: TaskRecord;
+    prRefs: TaskPrRef[];
+  }) => TaskStatus | Promise<TaskStatus>;
+}
+
+async function applyTaskSync(
+  stateStore: StateStore,
+  factoryId: string,
+  task: TaskRecord,
+  changes: TaskSyncChanges,
+  onTaskUpdated?: TaskUpdatedCallback,
+): Promise<{ task: TaskRecord | null; changed: boolean }> {
+  const links = changes.linkRunId
+    ? appendUniqueId(task.linkedRunIds, changes.linkRunId)
+    : { next: task.linkedRunIds, changed: false };
+  const prs = mergePrRefs(task.prRefs, changes.incomingPrRefs ?? []);
+  const nextStatus = changes.resolveStatus
+    ? await changes.resolveStatus({ task, prRefs: prs.merged })
+    : task.status;
+  const statusChanged = nextStatus !== task.status;
+  if (!links.changed && !prs.changed && !statusChanged) return { task: null, changed: false };
+
+  const updated = await stateStore.updateTask(factoryId, task.id, {
+    ...(links.changed ? { linkedRunIds: links.next } : {}),
+    ...(prs.changed ? { prRefs: prs.merged } : {}),
+    ...(statusChanged ? { status: nextStatus } : {}),
+    updatedAt: new Date().toISOString(),
+  });
+  if (updated) onTaskUpdated?.(updated, "updated");
+  return { task: updated, changed: true };
+}
+
+async function applyTaskSyncToAll(
+  stateStore: StateStore,
+  factoryId: string,
+  tasks: TaskRecord[],
+  changesFor: (task: TaskRecord) => TaskSyncChanges,
+  onTaskUpdated?: TaskUpdatedCallback,
+): Promise<TaskRecord[]> {
+  const updatedList: TaskRecord[] = [];
+  for (const task of tasks) {
+    const { task: updated } = await applyTaskSync(
+      stateStore,
+      factoryId,
+      task,
+      changesFor(task),
+      onTaskUpdated,
+    );
+    if (updated) updatedList.push(updated);
+  }
+  return updatedList;
+}
+
+function mergeRunsById(runs: RunRecord[], freshRuns: RunRecord[]): RunRecord[] {
+  const allRuns = [...runs];
+  for (const run of freshRuns) {
+    const index = allRuns.findIndex((item) => item.id === run.id);
+    if (index === -1) allRuns.push(run);
+    else allRuns[index] = run;
+  }
+  return allRuns;
+}
+
+function collectIncomingPrRefs(task: BlueprintRunRecord, runs: RunRecord[]): TaskPrRef[] {
+  const incoming: TaskPrRef[] = [];
+  for (const run of runs) {
+    const ref = extractPrRefFromRun(run);
+    if (ref) incoming.push(ref);
+  }
+  for (const ref of collectBlueprintRunPrRefs(task, runs).prRefs) {
+    if (!incoming.some((item) => item.url === ref.url)) incoming.push(ref);
+  }
+  return incoming;
+}
+
 /**
  * Links a newly started top-level Agent Run or Blueprint Run onto a Task, appending its ID to
  * `linkedRunIds` and moving `queued` -> `in_progress` (never clobbering human terminal states).
@@ -220,22 +337,17 @@ export async function linkRunToTask(
 ): Promise<TaskRecord | null> {
   const existing = await stateStore.getTask(factoryId, taskIdOrKey);
   if (!existing) return null;
-
-  const { next: linkedRunIds, changed: linksChanged } = appendUniqueId(existing.linkedRunIds, runId);
-  const nextStatus: TaskStatus = existing.status === "queued" ? "in_progress" : existing.status;
-  const statusChanged = nextStatus !== existing.status;
-
-  if (!linksChanged && !statusChanged) return existing;
-
-  const updated = await stateStore.updateTask(factoryId, existing.id, {
-    ...(linksChanged ? { linkedRunIds } : {}),
-    ...(statusChanged ? { status: nextStatus } : {}),
-    updatedAt: new Date().toISOString(),
-  });
-  if (updated) {
-    onTaskUpdated?.(updated, "updated");
-  }
-  return updated;
+  const { task: updated, changed } = await applyTaskSync(
+    stateStore,
+    factoryId,
+    existing,
+    {
+      linkRunId: runId,
+      resolveStatus: ({ task }) => (task.status === "queued" ? "in_progress" : task.status),
+    },
+    onTaskUpdated,
+  );
+  return changed ? updated : existing;
 }
 
 /** Links a Blueprint Run onto a Task via the unified `linkedRunIds` list. */
@@ -259,51 +371,31 @@ export async function syncRunOutcomeToTasks(
   onTaskUpdated?: TaskUpdatedCallback,
 ): Promise<TaskRecord[]> {
   if (!run.factoryId || run.blueprintRunId) return [];
-  const tasks = await stateStore.listTasks(run.factoryId, { limit: 200 });
-  const explicitTaskId = readRunTaskLink(run.inputs);
-  const matched = tasks.filter(
-    (task) => task.linkedRunIds.includes(run.id) || matchesLinkedTask(task, explicitTaskId),
+  const matched = await findLinkedTasks(
+    stateStore,
+    run.factoryId,
+    run.id,
+    readRunTaskLink(run.inputs),
   );
   if (matched.length === 0) return [];
 
   const prRef = extractPrRefFromRun(run);
-  const updatedList: TaskRecord[] = [];
-
-  for (const task of matched) {
-    const { next: linkedRunIds, changed: linksChanged } = appendUniqueId(task.linkedRunIds, run.id);
-    const { merged: prRefs, changed: prsChanged } = mergePrRefs(task.prRefs, prRef ? [prRef] : []);
-
-    let nextStatus: TaskStatus = task.status;
-    if (!isHumanTerminalTaskStatus(task.status)) {
-      if (run.status === "succeeded") {
-        if (prRef || prRefs.length > 0) {
-          nextStatus = "in_review";
-        } else if (!(await hasOtherActiveLinkedWork(stateStore, task, { runId: run.id }))) {
-          nextStatus = "done";
-        }
-      } else if (run.status === "failed") {
-        if (!(await hasOtherActiveLinkedWork(stateStore, task, { runId: run.id }))) {
-          nextStatus = "needs_you";
-        }
-      }
-    }
-
-    const statusChanged = nextStatus !== task.status;
-    if (!linksChanged && !prsChanged && !statusChanged) continue;
-
-    const updated = await stateStore.updateTask(run.factoryId, task.id, {
-      ...(linksChanged ? { linkedRunIds } : {}),
-      ...(prsChanged ? { prRefs } : {}),
-      ...(statusChanged ? { status: nextStatus } : {}),
-      updatedAt: new Date().toISOString(),
-    });
-    if (updated) {
-      updatedList.push(updated);
-      onTaskUpdated?.(updated, "updated");
-    }
-  }
-
-  return updatedList;
+  const incomingPrRefs = prRef ? [prRef] : [];
+  const outcome = outcomeFromRunStatus(run.status);
+  return applyTaskSyncToAll(
+    stateStore,
+    run.factoryId,
+    matched,
+    () => ({
+      linkRunId: run.id,
+      incomingPrRefs,
+      resolveStatus: ({ task, prRefs }) =>
+        resolveLinkedTaskStatus(stateStore, task, outcome, prRefs.length > 0, {
+          runId: run.id,
+        }),
+    }),
+    onTaskUpdated,
+  );
 }
 
 /**
@@ -317,33 +409,23 @@ export async function syncBlueprintRunGateOpenedToTasks(
   onTaskUpdated?: TaskUpdatedCallback,
 ): Promise<TaskRecord[]> {
   if (!task.factoryId) return [];
-  const tasks = await stateStore.listTasks(task.factoryId, { limit: 200 });
-  const explicitId = readBlueprintRunTaskLink(task.triggerPayload);
-  const matched = tasks.filter(
-    (item) => item.linkedRunIds.includes(task.id) || matchesLinkedTask(item, explicitId),
+  const matched = await findLinkedTasks(
+    stateStore,
+    task.factoryId,
+    task.id,
+    readBlueprintRunTaskLink(task.triggerPayload),
   );
-  if (matched.length === 0) return [];
-
-  const updatedList: TaskRecord[] = [];
-  for (const item of matched) {
-    const { next: linkedRunIds, changed: linksChanged } = appendUniqueId(item.linkedRunIds, task.id);
-    const nextStatus: TaskStatus = isHumanTerminalTaskStatus(item.status)
-      ? item.status
-      : "needs_you";
-    const statusChanged = nextStatus !== item.status;
-    if (!linksChanged && !statusChanged) continue;
-
-    const updated = await stateStore.updateTask(task.factoryId, item.id, {
-      ...(linksChanged ? { linkedRunIds } : {}),
-      ...(statusChanged ? { status: nextStatus } : {}),
-      updatedAt: new Date().toISOString(),
-    });
-    if (updated) {
-      updatedList.push(updated);
-      onTaskUpdated?.(updated, "updated");
-    }
-  }
-  return updatedList;
+  return applyTaskSyncToAll(
+    stateStore,
+    task.factoryId,
+    matched,
+    () => ({
+      linkRunId: task.id,
+      resolveStatus: ({ task: item }) =>
+        isHumanTerminalTaskStatus(item.status) ? item.status : "needs_you",
+    }),
+    onTaskUpdated,
+  );
 }
 
 /**
@@ -359,27 +441,20 @@ export async function syncBlueprintRunGateAnsweredToTasks(
   const remainingGates = await stateStore.listGatesForBlueprintRun(task.id);
   if (remainingGates.some((g) => g.status === "open")) return [];
 
-  const tasks = await stateStore.listTasks(task.factoryId, { limit: 200 });
-  const explicitId = readBlueprintRunTaskLink(task.triggerPayload);
-  const matched = tasks.filter(
-    (item) =>
-      item.status === "needs_you" &&
-      (item.linkedRunIds.includes(task.id) || matchesLinkedTask(item, explicitId)),
+  const matched = await findLinkedTasks(
+    stateStore,
+    task.factoryId,
+    task.id,
+    readBlueprintRunTaskLink(task.triggerPayload),
+    (item) => item.status === "needs_you",
   );
-  if (matched.length === 0) return [];
-
-  const updatedList: TaskRecord[] = [];
-  for (const item of matched) {
-    const updated = await stateStore.updateTask(task.factoryId, item.id, {
-      status: "in_progress",
-      updatedAt: new Date().toISOString(),
-    });
-    if (updated) {
-      updatedList.push(updated);
-      onTaskUpdated?.(updated, "updated");
-    }
-  }
-  return updatedList;
+  return applyTaskSyncToAll(
+    stateStore,
+    task.factoryId,
+    matched,
+    () => ({ resolveStatus: () => "in_progress" }),
+    onTaskUpdated,
+  );
 }
 
 /**
@@ -394,69 +469,31 @@ export async function syncBlueprintRunFinishedToTasks(
   onTaskUpdated?: TaskUpdatedCallback,
 ): Promise<TaskRecord[]> {
   if (!task.factoryId) return [];
-  const tasks = await stateStore.listTasks(task.factoryId, { limit: 200 });
-  const explicitId = readBlueprintRunTaskLink(task.triggerPayload);
-  const matched = tasks.filter(
-    (item) => item.linkedRunIds.includes(task.id) || matchesLinkedTask(item, explicitId),
+  const matched = await findLinkedTasks(
+    stateStore,
+    task.factoryId,
+    task.id,
+    readBlueprintRunTaskLink(task.triggerPayload),
   );
   if (matched.length === 0) return [];
 
   const freshRuns = await stateStore
     .listRunsForBlueprintRun(task.id)
     .catch(() => [] as RunRecord[]);
-  const allRuns = [...runs];
-  for (const run of freshRuns) {
-    if (!allRuns.some((item) => item.id === run.id)) allRuns.push(run);
-    else {
-      const idx = allRuns.findIndex((item) => item.id === run.id);
-      allRuns[idx] = run;
-    }
-  }
-  const incomingPrRefs: TaskPrRef[] = [];
-  for (const run of allRuns) {
-    const ref = extractPrRefFromRun(run);
-    if (ref) incomingPrRefs.push(ref);
-  }
-  const derived = collectBlueprintRunPrRefs(task, allRuns);
-  for (const ref of derived.prRefs) {
-    if (!incomingPrRefs.some((item) => item.url === ref.url)) incomingPrRefs.push(ref);
-  }
-
-  const updatedList: TaskRecord[] = [];
-  for (const item of matched) {
-    const { next: linkedRunIds, changed: linksChanged } = appendUniqueId(item.linkedRunIds, task.id);
-    const { merged: prRefs, changed: prsChanged } = mergePrRefs(item.prRefs, incomingPrRefs);
-
-    let nextStatus: TaskStatus = item.status;
-    if (!isHumanTerminalTaskStatus(item.status)) {
-      if (status === "completed") {
-        if (incomingPrRefs.length > 0 || prRefs.length > 0) {
-          nextStatus = "in_review";
-        } else if (
-          !(await hasOtherActiveLinkedWork(stateStore, item, { blueprintRunId: task.id }))
-        ) {
-          nextStatus = "done";
-        }
-      } else if (status === "failed") {
-        if (!(await hasOtherActiveLinkedWork(stateStore, item, { blueprintRunId: task.id }))) {
-          nextStatus = "needs_you";
-        }
-      }
-    }
-
-    const statusChanged = nextStatus !== item.status;
-    if (!linksChanged && !prsChanged && !statusChanged) continue;
-
-    const updated = await stateStore.updateTask(task.factoryId, item.id, {
-      ...(linksChanged ? { linkedRunIds } : {}),
-      ...(prsChanged ? { prRefs } : {}),
-      ...(statusChanged ? { status: nextStatus } : {}),
-      updatedAt: new Date().toISOString(),
-    });
-    if (updated) {
-      updatedList.push(updated);
-      onTaskUpdated?.(updated, "updated");
-    }
-  }
-  return updatedList;
+  const incomingPrRefs = collectIncomingPrRefs(task, mergeRunsById(runs, freshRuns));
+  const outcome: LinkedTaskOutcome | undefined = status === "cancelled" ? undefined : status;
+  return applyTaskSyncToAll(
+    stateStore,
+    task.factoryId,
+    matched,
+    () => ({
+      linkRunId: task.id,
+      incomingPrRefs,
+      resolveStatus: ({ task: item, prRefs }) =>
+        resolveLinkedTaskStatus(stateStore, item, outcome, prRefs.length > 0, {
+          blueprintRunId: task.id,
+        }),
+    }),
+    onTaskUpdated,
+  );
 }
