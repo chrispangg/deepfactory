@@ -182,6 +182,617 @@ describe("event summaries and redaction", () => {
   });
 });
 
+describe("specific outbound event payloads", () => {
+  const redact = (text: string) => text.replaceAll("SECRET_TOKEN", "[REDACTED]");
+
+  test("run_updated includes transition, task/run identity, PR/diff/cost/timing, action and summary", () => {
+    const data = buildOutboundEventData(
+      "run_updated",
+      {
+        id: "run-de965619",
+        factoryId: "ws-acme",
+        blueprintRunId: "task-77",
+        taskKey: "DF-19",
+        status: "succeeded",
+        title: "fix(web): UI consistency SECRET_TOKEN",
+        workerName: "implementer",
+        stageName: "implement",
+        harnessType: "pi",
+        model: "deepseek/deepseek-flash",
+        startedAt: "2026-12-31T21:40:00.000Z",
+        finishedAt: "2026-12-31T21:55:00.000Z",
+        usage: { inputTokens: 12000, outputTokens: 3000, costUsd: 0.094 },
+        gitOutcome: {
+          prUrl: "https://github.com/acme/repo/pull/37?token=SECRET_TOKEN",
+          prNumber: 37,
+          headSha: "b048351",
+          branchName: "fix/ui-consistency",
+          filesChanged: 28,
+          insertions: 259,
+          deletions: 374,
+        },
+        inputs: { prompt: "SECRET_TOKEN PROMPT" },
+        outputs: { text: "SECRET_TOKEN OUTPUT" },
+      },
+      {
+        redactText: redact,
+        controlPlaneUrl: "https://factory.example.com",
+        context: { previousStatus: "running" },
+      },
+    );
+    expect(data).toMatchObject({
+      runId: "run-de965619",
+      kind: "blueprint",
+      taskId: "task-77",
+      blueprintRunId: "task-77",
+      taskKey: "DF-19",
+      status: "succeeded",
+      previousStatus: "running",
+      statusLabel: "Succeeded",
+      action: "run.completed",
+      summary:
+        "Run run-de965619 succeeded: fix(web): UI consistency [REDACTED] (PR #37, $0.094)",
+      workerName: "implementer",
+      stageName: "implement",
+      harness: "pi",
+      model: "deepseek/deepseek-flash",
+      prUrl: "https://github.com/acme/repo/pull/37?token=[REDACTED]",
+      prNumber: 37,
+      prTitle: "fix(web): UI consistency [REDACTED]",
+      prHeadSha: "b048351",
+      headSha: "b048351",
+      branchName: "fix/ui-consistency",
+      filesChanged: 28,
+      insertions: 259,
+      deletions: 374,
+      costUsd: 0.094,
+      tokens: 15000,
+      startedAt: "2026-12-31T21:40:00.000Z",
+      finishedAt: "2026-12-31T21:55:00.000Z",
+      durationMs: 900000,
+      url: "https://factory.example.com/chat?id=run-de965619",
+    });
+    expect(JSON.stringify(data)).not.toContain("SECRET_TOKEN");
+    expect(JSON.stringify(data)).not.toContain("SECRET_TOKEN PROMPT");
+    expect(JSON.stringify(data)).not.toContain("SECRET_TOKEN OUTPUT");
+  });
+
+  test("run_updated maps statuses to stable actions, labels, errors and bounded summaries", () => {
+    const expected: Array<[string, string, string]> = [
+      ["queued", "run.queued", "Queued"],
+      ["running", "run.started", "Running"],
+      ["paused_on_gate", "run.paused", "Paused on gate"],
+      ["cancelling", "run.cancelling", "Cancelling"],
+      ["succeeded", "run.completed", "Succeeded"],
+      ["failed", "run.failed", "Failed"],
+      ["cancelled", "run.cancelled", "Cancelled"],
+    ];
+    for (const [status, action, label] of expected) {
+      const data = buildOutboundEventData("run_updated", {
+        id: "run-1",
+        status,
+        title: "Build",
+      });
+      expect(data).toMatchObject({ status, action, statusLabel: label });
+      expect(typeof data.summary).toBe("string");
+    }
+    const failed = buildOutboundEventData(
+      "run_updated",
+      {
+        id: "run-long",
+        status: "failed",
+        title: `SECRET_TOKEN ${"x".repeat(500)}`,
+        errorCode: "AGENT_FAILED",
+        errorMessage: `SECRET_TOKEN ${"y".repeat(600)}\nsecond line`,
+      },
+      { redactText: redact },
+    );
+    expect(failed.action).toBe("run.failed");
+    expect(failed.errorCode).toBe("AGENT_FAILED");
+    expect(String(failed.errorSummary)).toMatch(/^AGENT_FAILED: \[REDACTED\] y+\.\.\.$/);
+    expect(String(failed.errorSummary).length).toBeLessThanOrEqual(200);
+    expect(String(failed.summary).length).toBeLessThanOrEqual(300);
+    expect(String(failed.summary)).toContain("[REDACTED]");
+    expect(JSON.stringify(failed)).not.toContain("SECRET_TOKEN");
+  });
+
+  test("task_updated emits created/status_changed/updated/deleted with previous status, tags, links and PRs", () => {
+    const created = buildOutboundEventData(
+      "task_updated",
+      {
+        id: "ptask-1",
+        factoryId: "ws-acme",
+        taskKey: "DF-19",
+        title: "UI consistency SECRET_TOKEN",
+        status: "in_progress",
+        priority: "high",
+        tags: ["ui", "SECRET_TOKEN"],
+        linkedRunIds: ["run-1", "run-2"],
+        prRefs: [
+          {
+            url: "https://github.com/acme/repo/pull/37",
+            number: 37,
+            title: "Fix SECRET_TOKEN",
+            state: "open",
+          },
+        ],
+        action: "updated",
+      },
+      {
+        redactText: redact,
+        controlPlaneUrl: "https://factory.example.com",
+        context: { previousStatus: "queued" },
+      },
+    );
+    expect(created).toMatchObject({
+      taskId: "ptask-1",
+      taskKey: "DF-19",
+      title: "UI consistency [REDACTED]",
+      status: "in_progress",
+      previousStatus: "queued",
+      transition: "queued->in_progress",
+      statusLabel: "In progress",
+      priority: "high",
+      tags: ["ui", "[REDACTED]"],
+      action: "task.status_changed",
+      summary: "Task DF-19 moved to in_progress",
+      linkedRunIds: ["run-1", "run-2"],
+      prRefs: [
+        {
+          url: "https://github.com/acme/repo/pull/37",
+          number: 37,
+          title: "Fix [REDACTED]",
+          state: "open",
+        },
+      ],
+      factoryId: "ws-acme",
+      url: "https://factory.example.com/?task=ptask-1",
+    });
+    expect(JSON.stringify(created)).not.toContain("SECRET_TOKEN");
+
+    const firstSeen = buildOutboundEventData(
+      "task_updated",
+      { id: "ptask-2", taskKey: "DF-20", title: "T", status: "queued", action: "updated" },
+      { redactText: redact },
+    );
+    expect(firstSeen).toMatchObject({
+      action: "task.created",
+      summary: "Task DF-20 created: T",
+    });
+
+    const explicitCreated = buildOutboundEventData(
+      "task_updated",
+      { id: "ptask-3", taskKey: "DF-21", title: "T2", status: "queued", action: "created" },
+      { redactText: redact },
+    );
+    expect(explicitCreated.action).toBe("task.created");
+
+    const unchanged = buildOutboundEventData(
+      "task_updated",
+      { id: "ptask-1", taskKey: "DF-19", status: "done", action: "updated" },
+      { redactText: redact, context: { previousStatus: "done" } },
+    );
+    expect(unchanged).toMatchObject({
+      action: "task.updated",
+      summary: "Task DF-19 updated (done)",
+    });
+
+    const deleted = buildOutboundEventData(
+      "task_updated",
+      { id: "ptask-1", taskKey: "DF-19", action: "deleted" },
+      { redactText: redact },
+    );
+    expect(deleted).toMatchObject({
+      action: "task.deleted",
+      summary: "Task DF-19 deleted",
+    });
+  });
+
+  test("gate_opened and gate_answered include gate, run, stage, redacted prompt/answer and summary", () => {
+    const opened = buildOutboundEventData(
+      "gate_opened",
+      {
+        id: "gate-1",
+        blueprintRunId: "task-77",
+        runId: "run-1",
+        stageName: "spec",
+        gateName: "Spec sign-off",
+        prompt: "Approve SECRET_TOKEN spec",
+        status: "open",
+      },
+      {
+        redactText: redact,
+        controlPlaneUrl: "https://factory.example.com",
+        context: { taskKey: "DF-19" },
+      },
+    );
+    expect(opened).toMatchObject({
+      gateId: "gate-1",
+      gateName: "Spec sign-off",
+      taskId: "task-77",
+      blueprintRunId: "task-77",
+      runId: "run-1",
+      taskKey: "DF-19",
+      stage: "spec",
+      question: "Approve [REDACTED] spec",
+      status: "open",
+      statusLabel: "Open",
+      action: "gate.opened",
+      summary:
+        'Gate approval "Spec sign-off" opened on Blueprint run task-77 (spec): Approve [REDACTED] spec',
+      url: "https://factory.example.com/?gate=gate-1",
+    });
+    expect(JSON.stringify(opened)).not.toContain("SECRET_TOKEN");
+
+    const answered = buildOutboundEventData(
+      "gate_answered",
+      {
+        id: "gate-1",
+        blueprintRunId: "task-77",
+        runId: "run-1",
+        stageName: "spec",
+        gateName: "Spec sign-off",
+        prompt: "Approve SECRET_TOKEN spec",
+        status: "answered",
+        answeredBy: "owner@example.com",
+        responseAnswer: "SECRET_TOKEN approved",
+      },
+      { redactText: redact },
+    );
+    expect(answered).toMatchObject({
+      gateId: "gate-1",
+      gateName: "Spec sign-off",
+      stage: "spec",
+      answeredBy: "owner@example.com",
+      responseAnswer: "[REDACTED] approved",
+      status: "answered",
+      statusLabel: "Answered",
+      action: "gate.answered",
+      summary: "Gate Spec sign-off answered by owner@example.com: [REDACTED] approved",
+    });
+    expect(JSON.stringify(answered)).not.toContain("SECRET_TOKEN");
+  });
+
+  test("question_opened and question_answered include question/answer text and summary", () => {
+    const opened = buildOutboundEventData(
+      "question_opened",
+      {
+        id: "q-1",
+        factoryId: "ws-acme",
+        runId: "run-1",
+        blueprintRunId: "task-77",
+        status: "open",
+        questions: [{ question: "Which SECRET_TOKEN?", options: [] }],
+      },
+      { redactText: redact, controlPlaneUrl: "https://factory.example.com" },
+    );
+    expect(opened).toMatchObject({
+      questionId: "q-1",
+      runId: "run-1",
+      blueprintRunId: "task-77",
+      taskId: "task-77",
+      text: "Which [REDACTED]?",
+      question: "Which [REDACTED]?",
+      status: "open",
+      statusLabel: "Open",
+      action: "question.opened",
+      summary: "Question opened on run run-1: Which [REDACTED]?",
+      url: "https://factory.example.com/chat?id=run-1",
+    });
+
+    const answered = buildOutboundEventData(
+      "question_answered",
+      {
+        id: "q-1",
+        factoryId: "ws-acme",
+        runId: "run-1",
+        status: "answered",
+        answeredBy: "manager@example.com",
+        questions: [{ question: "Which SECRET_TOKEN?", options: [] }],
+        answers: [{ text: "Option SECRET_TOKEN" }],
+      },
+      { redactText: redact },
+    );
+    expect(answered).toMatchObject({
+      questionId: "q-1",
+      runId: "run-1",
+      text: "Which [REDACTED]?",
+      question: "Which [REDACTED]?",
+      answer: "Option [REDACTED]",
+      answeredBy: "manager@example.com",
+      status: "answered",
+      statusLabel: "Answered",
+      action: "question.answered",
+      summary: "Question answered on run run-1: Option [REDACTED]",
+    });
+    expect(JSON.stringify(opened)).not.toContain("SECRET_TOKEN");
+    expect(JSON.stringify(answered)).not.toContain("SECRET_TOKEN");
+  });
+
+  test("blueprint_run_created and blueprint_run_updated include taskKey, status, version, action and summary", () => {
+    const created = buildOutboundEventData(
+      "blueprint_run_created",
+      { id: "task-77", status: "queued", version: 1 },
+      {
+        redactText: redact,
+        controlPlaneUrl: "https://factory.example.com",
+        context: { taskKey: "DF-19" },
+      },
+    );
+    expect(created).toMatchObject({
+      id: "task-77",
+      taskKey: "DF-19",
+      status: "queued",
+      statusLabel: "Queued",
+      version: 1,
+      action: "blueprint_run.created",
+      summary: "Blueprint run task-77 created for task DF-19 (queued)",
+      url: "https://factory.example.com/chat?id=task-77",
+    });
+
+    const updated = buildOutboundEventData(
+      "blueprint_run_updated",
+      { id: "task-77", status: "completed", version: 4 },
+      {
+        redactText: redact,
+        context: { taskKey: "DF-19", previousStatus: "running" },
+      },
+    );
+    expect(updated).toMatchObject({
+      id: "task-77",
+      taskKey: "DF-19",
+      status: "completed",
+      previousStatus: "running",
+      statusLabel: "Completed",
+      version: 4,
+      action: "blueprint_run.updated",
+      summary: "Blueprint run task-77 updated for task DF-19: running -> completed",
+    });
+  });
+
+  test("library_document_updated maps operations to actions and includes provenance and summary", () => {
+    const cases: Array<{
+      action: string;
+      version: number;
+      targetVersion?: number;
+      expectedAction: string;
+      expectedSummary: string;
+    }> = [
+      {
+        action: "created",
+        version: 1,
+        expectedAction: "library.created",
+        expectedSummary: "Library document docs/arch-[REDACTED].md created (v1)",
+      },
+      {
+        action: "updated",
+        version: 2,
+        expectedAction: "library.updated",
+        expectedSummary: "Library document docs/arch-[REDACTED].md updated to v2",
+      },
+      {
+        action: "rolled_back",
+        version: 3,
+        targetVersion: 1,
+        expectedAction: "library.rolled_back",
+        expectedSummary: "Library document docs/arch-[REDACTED].md rolled back to v1",
+      },
+      {
+        action: "deleted",
+        version: 3,
+        expectedAction: "library.deleted",
+        expectedSummary: "Library document docs/arch-[REDACTED].md deleted",
+      },
+    ];
+    for (const item of cases) {
+      const data = buildOutboundEventData(
+        "library_document_updated",
+        {
+          id: "doc-1",
+          factoryId: "ws-acme",
+          path: "docs/arch-SECRET_TOKEN.md",
+          version: item.version,
+          ...(item.targetVersion !== undefined ? { targetVersion: item.targetVersion } : {}),
+          action: item.action,
+          authorKind: "manager",
+          authorRunId: "run-1",
+        },
+        { redactText: redact },
+      );
+      expect(data).toMatchObject({
+        id: "doc-1",
+        path: "docs/arch-[REDACTED].md",
+        version: item.version,
+        operation: item.action,
+        action: item.expectedAction,
+        summary: item.expectedSummary,
+        authorKind: "manager",
+        authorRunId: "run-1",
+        factoryId: "ws-acme",
+      });
+      expect(JSON.stringify(data)).not.toContain("SECRET_TOKEN");
+    }
+  });
+
+  test("factory_updated, scores_updated and notification.test include action, summary and specifics", () => {
+    const factory = buildOutboundEventData(
+      "factory_updated",
+      {
+        id: "ws-acme",
+        factoryId: "ws-acme",
+        name: "Acme SECRET_TOKEN",
+        status: "active",
+        version: 4,
+      },
+      { redactText: redact },
+    );
+    expect(factory).toMatchObject({
+      id: "ws-acme",
+      factoryId: "ws-acme",
+      name: "Acme [REDACTED]",
+      status: "active",
+      statusLabel: "Active",
+      version: 4,
+      action: "factory.updated",
+      summary: "Factory Acme [REDACTED] updated (active) v4",
+    });
+
+    const scores = buildOutboundEventData(
+      "scores_updated",
+      [{ score: 1 }, { score: 2 }],
+      {
+        redactText: redact,
+        context: {
+          factoryId: "ws-acme",
+          runId: "run-1",
+          blueprintRunId: "task-77",
+          taskKey: "DF-19",
+        },
+      },
+    );
+    expect(scores).toMatchObject({
+      factoryId: "ws-acme",
+      count: 2,
+      runId: "run-1",
+      blueprintRunId: "task-77",
+      taskId: "task-77",
+      taskKey: "DF-19",
+      action: "scores.updated",
+      summary: "Scores updated: 2 scores recorded for run run-1",
+    });
+
+    const testEvent = buildOutboundEventData("notification.test", {
+      factoryId: "ws-acme",
+    });
+    expect(testEvent).toEqual({
+      message: "Test notification from DeepFactory",
+      action: "notification.test",
+      summary: "Test notification from DeepFactory",
+      factoryId: "ws-acme",
+    });
+  });
+
+  test("every event type carries action, summary and factoryId within bounds and redacted", () => {
+    const samples: Array<{
+      type: Parameters<typeof buildOutboundEventData>[0];
+      payload: unknown;
+    }> = [
+      { type: "run_updated", payload: { id: "run-1", status: "succeeded", title: "SECRET_TOKEN" } },
+      { type: "task_updated", payload: { id: "task-1", taskKey: "DF-1", title: "SECRET_TOKEN" } },
+      {
+        type: "gate_opened",
+        payload: { id: "gate-1", gateName: "Gate SECRET_TOKEN", prompt: "SECRET_TOKEN", status: "open" },
+      },
+      {
+        type: "gate_answered",
+        payload: {
+          id: "gate-1",
+          gateName: "Gate SECRET_TOKEN",
+          responseAnswer: "SECRET_TOKEN",
+          answeredBy: "SECRET_TOKEN",
+          status: "answered",
+        },
+      },
+      {
+        type: "question_opened",
+        payload: { id: "q-1", questions: [{ question: "SECRET_TOKEN", options: [] }] },
+      },
+      {
+        type: "question_answered",
+        payload: {
+          id: "q-1",
+          questions: [{ question: "SECRET_TOKEN", options: [] }],
+          answers: [{ text: "SECRET_TOKEN" }],
+        },
+      },
+      { type: "blueprint_run_created", payload: { id: "task-1", status: "queued", version: 1 } },
+      {
+        type: "blueprint_run_updated",
+        payload: { id: "task-1", status: "completed", version: 2 },
+      },
+      {
+        type: "library_document_updated",
+        payload: {
+          id: "doc-1",
+          path: "docs/SECRET_TOKEN.md",
+          version: 1,
+          action: "updated",
+          authorKind: "manager",
+          authorRunId: "run-1",
+        },
+      },
+      {
+        type: "factory_updated",
+        payload: { id: "ws-acme", name: "SECRET_TOKEN", status: "active", version: 1 },
+      },
+      { type: "scores_updated", payload: [{ score: 1 }] },
+      { type: "notification.test", payload: {} },
+    ];
+    for (const sample of samples) {
+      const data = buildOutboundEventData(sample.type, sample.payload, {
+        redactText: redact,
+        context: { factoryId: "ws-acme" },
+      });
+      expect(typeof data.action).toBe("string");
+      expect(String(data.action).length).toBeGreaterThan(0);
+      expect(typeof data.summary).toBe("string");
+      expect(String(data.summary).length).toBeGreaterThan(0);
+      expect(String(data.summary).length).toBeLessThanOrEqual(300);
+      expect(data.factoryId).toBe("ws-acme");
+      expect(JSON.stringify(data)).not.toContain("SECRET_TOKEN");
+    }
+  });
+
+  test("Teams Adaptive Card surfaces the summary, action and key specifics", () => {
+    const card = renderTeamsAdaptiveCard({
+      id: "evt_1",
+      type: "run_updated",
+      occurredAt: "2026-12-31T21:55:26.000Z",
+      factoryId: "ws-acme",
+      sequence: 1,
+      data: {
+        action: "run.completed",
+        summary: "Run run-1 succeeded: Fix build (PR #37, $0.094)",
+        runId: "run-1",
+        taskKey: "DF-19",
+        status: "succeeded",
+        statusLabel: "Succeeded",
+        previousStatus: "running",
+        workerName: "implementer",
+        stage: "implement",
+        harness: "pi",
+        model: "deepseek/deepseek-flash",
+        branchName: "fix/ui",
+        headSha: "abc123",
+        prUrl: "https://github.com/acme/repo/pull/37",
+        prNumber: 37,
+        filesChanged: 28,
+        insertions: 259,
+        deletions: 374,
+        costUsd: 0.094,
+        tokens: 15000,
+        url: "https://factory.example.com/chat?id=run-1",
+      },
+    });
+    const content = (
+      (card.attachments as Array<Record<string, unknown>>)[0]!.content as Record<string, unknown>
+    );
+    const rendered = JSON.stringify(content);
+    expect(rendered).toContain("Run run-1 succeeded: Fix build (PR #37, $0.094)");
+    expect(rendered).toContain('"Action"');
+    expect(rendered).toContain("run.completed");
+    expect(rendered).toContain("Succeeded");
+    expect(rendered).toContain("running");
+    expect(rendered).toContain("implementer");
+    expect(rendered).toContain("deepseek/deepseek-flash");
+    expect(rendered).toContain("fix/ui");
+    expect(rendered).toContain("abc123");
+    expect(rendered).toContain("PR #37 · https://github.com/acme/repo/pull/37");
+    expect(rendered).toContain("+259 / -374");
+    expect(rendered).toContain("DF-19");
+  });
+});
+
 describe("SSRF policy", () => {
   test("blocks loopback, RFC1918, link-local and IPv6 ULA/loopback by default", async () => {
     for (const addr of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "::1", "fc00::1", "fe80::1"]) {

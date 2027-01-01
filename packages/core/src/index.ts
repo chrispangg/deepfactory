@@ -311,6 +311,7 @@ export {
   type NotificationEnvelope,
   type NotificationUrlPolicy,
   type OutboundDataOptions,
+  type OutboundEventContext,
   type ResolvedNotificationUrl,
   type WebhookEventDispatcherOptions,
   type WebhookFetchLike,

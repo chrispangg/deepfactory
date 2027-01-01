@@ -635,6 +635,574 @@ describe("event capture and feature flag", () => {
     });
   });
 
+  test("captures specific task_updated payloads across create and status transitions", async () => {
+    const ctx = await buildServer();
+    const created = await ctx.call("/api/v1/factories/ws-notify-a/notifications", {
+      method: "POST",
+      key: OWNER_A,
+      body: {
+        kind: "generic",
+        name: "Tasks",
+        url: "https://hooks.example.com/tasks",
+        events: ["task_updated"],
+      },
+    });
+    const sid = created.json.subscription.id as string;
+
+    const createRes = await ctx.call("/api/v1/factories/ws-notify-a/tasks", {
+      method: "POST",
+      key: OWNER_A,
+      body: {
+        title: "UI consistency df_pat_1234567890abcdef",
+        priority: "high",
+        tags: ["ui", "df_pat_1234567890abcdef"],
+        linkedRunIds: ["run-1"],
+        prRefs: [
+          {
+            url: "https://github.com/acme/repo/pull/37",
+            number: 37,
+            title: "Fix UI",
+            state: "open",
+          },
+        ],
+      },
+    });
+    expect(createRes.status).toBe(201);
+    const task = createRes.json.task;
+    const createdDelivery = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 1 ? rows[0] : null;
+    });
+    const createdBody = JSON.parse(createdDelivery.payloadJson);
+    expect(createdBody.data).toMatchObject({
+      action: "task.created",
+      taskId: task.id,
+      taskKey: task.taskKey,
+      title: "UI consistency [REDACTED]",
+      status: "queued",
+      priority: "high",
+      tags: ["ui", "[REDACTED]"],
+      linkedRunIds: ["run-1"],
+      prRefs: [
+        {
+          url: "https://github.com/acme/repo/pull/37",
+          number: 37,
+          title: "Fix UI",
+          state: "open",
+        },
+      ],
+      summary: `Task ${task.taskKey} created: UI consistency [REDACTED]`,
+    });
+    expect(createdDelivery.payloadJson).not.toContain("df_pat_1234567890abcdef");
+
+    const patchRes = await ctx.call(`/api/v1/factories/ws-notify-a/tasks/${task.id}`, {
+      method: "PATCH",
+      key: OWNER_A,
+      body: { status: "in_progress" },
+    });
+    expect(patchRes.status).toBe(200);
+    const updatedDelivery = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 2 ? rows[0] : null;
+    });
+    const updatedBody = JSON.parse(updatedDelivery.payloadJson);
+    expect(updatedBody.data).toMatchObject({
+      action: "task.status_changed",
+      taskId: task.id,
+      taskKey: task.taskKey,
+      previousStatus: "queued",
+      transition: "queued->in_progress",
+      status: "in_progress",
+      statusLabel: "In progress",
+      summary: `Task ${task.taskKey} moved to in_progress`,
+    });
+  });
+
+  test("captures run transitions with previous status, task link, PR/diff/cost/timing and no prompt/output leakage", async () => {
+    const ctx = await buildServer();
+    const sub = await ctx.call("/api/v1/factories/ws-notify-a/notifications", {
+      method: "POST",
+      key: OWNER_A,
+      body: {
+        kind: "generic",
+        name: "Runs",
+        url: "https://hooks.example.com/runs",
+        events: ["run_updated"],
+      },
+    });
+    const sid = sub.json.subscription.id as string;
+
+    const taskRes = await ctx.call("/api/v1/factories/ws-notify-a/tasks", {
+      method: "POST",
+      key: OWNER_A,
+      body: { title: "UI consistency" },
+    });
+    const task = taskRes.json.task;
+
+    await ctx.stateStore.createRun({
+      id: "run-de965619",
+      factoryId: "ws-notify-a",
+      scopePath: [],
+      title: "fix(web): UI consistency df_pat_1234567890abcdef",
+      workerName: "implementer",
+      harnessType: "pi",
+      model: "deepseek/deepseek-flash",
+      status: "queued",
+      inputs: { prompt: "SECRET PROMPT TEXT", taskId: task.id },
+      outputs: { text: "SECRET OUTPUT TEXT" },
+      usage: { inputTokens: 12000, outputTokens: 3000, costUsd: 0.094 },
+      gitOutcome: {
+        prUrl: "https://github.com/acme/repo/pull/37",
+        prNumber: 37,
+        headSha: "b048351",
+        branchName: "fix/ui-consistency",
+        filesChanged: 28,
+        insertions: 259,
+        deletions: 374,
+      },
+      startedAt: "2026-12-31T21:40:00.000Z",
+      createdAt: "2026-12-31T21:40:00.000Z",
+      updatedAt: "2026-12-31T21:40:00.000Z",
+    });
+
+    // First queued observation is not a transition; the next running observation starts the run.
+    ctx.eventBus.publish({
+      type: "run_updated",
+      runId: "run-de965619",
+      factoryId: "ws-notify-a",
+      payload: { id: "run-de965619", factoryId: "ws-notify-a", status: "queued" },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((await ctx.stateStore.listNotificationDeliveries(sid)).length).toBe(0);
+
+    ctx.eventBus.publish({
+      type: "run_updated",
+      runId: "run-de965619",
+      factoryId: "ws-notify-a",
+      payload: { id: "run-de965619", factoryId: "ws-notify-a", status: "running" },
+    });
+    const runningDelivery = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 1 ? rows[0] : null;
+    });
+    expect(JSON.parse(runningDelivery.payloadJson).data).toMatchObject({
+      action: "run.started",
+      previousStatus: "queued",
+      status: "running",
+      statusLabel: "Running",
+      taskKey: task.taskKey,
+      workerName: "implementer",
+      harness: "pi",
+      model: "deepseek/deepseek-flash",
+    });
+
+    ctx.eventBus.publish({
+      type: "run_updated",
+      runId: "run-de965619",
+      factoryId: "ws-notify-a",
+      payload: {
+        id: "run-de965619",
+        factoryId: "ws-notify-a",
+        status: "succeeded",
+        finishedAt: "2026-12-31T21:55:00.000Z",
+      },
+    });
+    const completedDelivery = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 2 ? rows[0] : null;
+    });
+    const completedBody = JSON.parse(completedDelivery.payloadJson);
+    expect(completedBody.data).toMatchObject({
+      action: "run.completed",
+      previousStatus: "running",
+      status: "succeeded",
+      statusLabel: "Succeeded",
+      taskKey: task.taskKey,
+      workerName: "implementer",
+      harness: "pi",
+      model: "deepseek/deepseek-flash",
+      prUrl: "https://github.com/acme/repo/pull/37",
+      prNumber: 37,
+      prTitle: "fix(web): UI consistency [REDACTED]",
+      headSha: "b048351",
+      branchName: "fix/ui-consistency",
+      filesChanged: 28,
+      insertions: 259,
+      deletions: 374,
+      costUsd: 0.094,
+      tokens: 15000,
+      startedAt: "2026-12-31T21:40:00.000Z",
+      finishedAt: "2026-12-31T21:55:00.000Z",
+      durationMs: 900000,
+      summary:
+        "Run run-de965619 succeeded: fix(web): UI consistency [REDACTED] (PR #37, $0.094)",
+    });
+    expect(completedDelivery.payloadJson).not.toContain("SECRET PROMPT TEXT");
+    expect(completedDelivery.payloadJson).not.toContain("SECRET OUTPUT TEXT");
+    expect(completedDelivery.payloadJson).not.toContain("df_pat_1234567890abcdef");
+  });
+
+  test("captures gate and question specifics with blueprint/task links and redaction", async () => {
+    const ctx = await buildServer();
+    const sub = await ctx.call("/api/v1/factories/ws-notify-a/notifications", {
+      method: "POST",
+      key: OWNER_A,
+      body: {
+        kind: "generic",
+        name: "Gates",
+        url: "https://hooks.example.com/gates",
+        events: ["gate_opened", "gate_answered", "question_opened", "question_answered"],
+      },
+    });
+    const sid = sub.json.subscription.id as string;
+
+    const taskRes = await ctx.call("/api/v1/factories/ws-notify-a/tasks", {
+      method: "POST",
+      key: OWNER_A,
+      body: { title: "Gated work" },
+    });
+    const task = taskRes.json.task;
+    const compiled = compileFactory(SAMPLE_FACTORY);
+    if (!compiled.ok) throw new Error("Expected sample-factory to compile");
+    await ctx.stateStore.saveSnapshot({
+      id: "snap-notify-gates",
+      factoryName: compiled.factory.name,
+      compiledIr: compiled.factory,
+      createdAt: "2026-12-31T00:00:00.000Z",
+    });
+    await ctx.stateStore.createBlueprintRun({
+      id: "task-bp-gate",
+      snapshotId: "snap-notify-gates",
+      factoryId: "ws-notify-a",
+      triggerSource: "api",
+      triggerPayload: { _taskId: task.id },
+      prompt: "SECRET PROMPT TEXT",
+      status: "waiting_on_gate",
+      scopeStack: [],
+      createdAt: "2026-12-31T00:00:00.000Z",
+      updatedAt: "2026-12-31T00:00:00.000Z",
+    });
+
+    ctx.eventBus.publish({
+      type: "gate_opened",
+      blueprintRunId: "task-bp-gate",
+      factoryId: "ws-notify-a",
+      payload: {
+        id: "gate-1",
+        blueprintRunId: "task-bp-gate",
+        runId: "run-1",
+        stageName: "spec",
+        gateName: "Spec sign-off",
+        prompt: "Approve df_pat_1234567890abcdef spec",
+        expectedOutputs: "ok",
+        status: "open",
+        createdAt: "2026-12-31T00:00:00.000Z",
+      },
+    });
+    const opened = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 1 ? rows[0] : null;
+    });
+    expect(JSON.parse(opened.payloadJson).data).toMatchObject({
+      gateId: "gate-1",
+      gateName: "Spec sign-off",
+      blueprintRunId: "task-bp-gate",
+      taskId: "task-bp-gate",
+      taskKey: task.taskKey,
+      runId: "run-1",
+      stage: "spec",
+      question: "Approve [REDACTED] spec",
+      action: "gate.opened",
+      status: "open",
+      summary:
+        `Gate approval "Spec sign-off" opened on Blueprint run task-bp-gate (spec): Approve [REDACTED] spec`,
+    });
+    expect(opened.payloadJson).not.toContain("df_pat_1234567890abcdef");
+
+    ctx.eventBus.publish({
+      type: "gate_answered",
+      blueprintRunId: "task-bp-gate",
+      factoryId: "ws-notify-a",
+      payload: {
+        id: "gate-1",
+        blueprintRunId: "task-bp-gate",
+        runId: "run-1",
+        stageName: "spec",
+        gateName: "Spec sign-off",
+        prompt: "Approve df_pat_1234567890abcdef spec",
+        expectedOutputs: "ok",
+        status: "answered",
+        answeredBy: "owner-a",
+        responseAnswer: "df_pat_1234567890abcdef approved",
+        createdAt: "2026-12-31T00:00:00.000Z",
+        answeredAt: "2026-12-31T00:10:00.000Z",
+      },
+    });
+    const answered = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 2 ? rows[0] : null;
+    });
+    expect(JSON.parse(answered.payloadJson).data).toMatchObject({
+      gateId: "gate-1",
+      gateName: "Spec sign-off",
+      taskKey: task.taskKey,
+      answeredBy: "owner-a",
+      responseAnswer: "[REDACTED] approved",
+      action: "gate.answered",
+      status: "answered",
+      summary: "Gate Spec sign-off answered by owner-a: [REDACTED] approved",
+    });
+    expect(answered.payloadJson).not.toContain("df_pat_1234567890abcdef");
+
+    ctx.eventBus.publish({
+      type: "question_opened",
+      runId: "run-1",
+      blueprintRunId: "task-bp-gate",
+      factoryId: "ws-notify-a",
+      payload: {
+        id: "q-1",
+        runId: "run-1",
+        blueprintRunId: "task-bp-gate",
+        factoryId: "ws-notify-a",
+        status: "open",
+        questions: [
+          {
+            question: "Pick df_pat_1234567890abcdef?",
+            options: [],
+          },
+        ],
+        createdAt: "2026-12-31T00:00:00.000Z",
+      },
+    });
+    const questionOpened = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 3 ? rows[0] : null;
+    });
+    expect(JSON.parse(questionOpened.payloadJson).data).toMatchObject({
+      questionId: "q-1",
+      runId: "run-1",
+      blueprintRunId: "task-bp-gate",
+      taskId: "task-bp-gate",
+      taskKey: task.taskKey,
+      question: "Pick [REDACTED]?",
+      action: "question.opened",
+      status: "open",
+      summary: "Question opened on run run-1: Pick [REDACTED]?",
+    });
+    expect(questionOpened.payloadJson).not.toContain("df_pat_1234567890abcdef");
+
+    ctx.eventBus.publish({
+      type: "question_answered",
+      runId: "run-1",
+      blueprintRunId: "task-bp-gate",
+      factoryId: "ws-notify-a",
+      payload: {
+        id: "q-1",
+        runId: "run-1",
+        blueprintRunId: "task-bp-gate",
+        factoryId: "ws-notify-a",
+        status: "answered",
+        answeredBy: "owner-a",
+        questions: [{ question: "Pick df_pat_1234567890abcdef?", options: [] }],
+        answers: [{ text: "df_pat_1234567890abcdef chosen" }],
+        createdAt: "2026-12-31T00:00:00.000Z",
+        answeredAt: "2026-12-31T00:10:00.000Z",
+      },
+    });
+    const questionAnswered = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 4 ? rows[0] : null;
+    });
+    expect(JSON.parse(questionAnswered.payloadJson).data).toMatchObject({
+      questionId: "q-1",
+      runId: "run-1",
+      taskKey: task.taskKey,
+      answer: "[REDACTED] chosen",
+      action: "question.answered",
+      summary: "Question answered on run run-1: [REDACTED] chosen",
+    });
+    expect(questionAnswered.payloadJson).not.toContain("df_pat_1234567890abcdef");
+  });
+
+  test("captures blueprint, library, factory and score event specifics", async () => {
+    const ctx = await buildServer();
+    const sub = await ctx.call("/api/v1/factories/ws-notify-a/notifications", {
+      method: "POST",
+      key: OWNER_A,
+      body: {
+        kind: "generic",
+        name: "Everything",
+        url: "https://hooks.example.com/all",
+        events: [
+          "blueprint_run_created",
+          "blueprint_run_updated",
+          "library_document_updated",
+          "factory_updated",
+          "scores_updated",
+        ],
+      },
+    });
+    const sid = sub.json.subscription.id as string;
+
+    const taskRes = await ctx.call("/api/v1/factories/ws-notify-a/tasks", {
+      method: "POST",
+      key: OWNER_A,
+      body: { title: "Tracked work" },
+    });
+    const task = taskRes.json.task;
+    const compiled = compileFactory(SAMPLE_FACTORY);
+    if (!compiled.ok) throw new Error("Expected sample-factory to compile");
+    await ctx.stateStore.saveSnapshot({
+      id: "snap-notify-all",
+      factoryName: compiled.factory.name,
+      compiledIr: compiled.factory,
+      createdAt: "2026-12-31T00:00:00.000Z",
+    });
+    await ctx.stateStore.createBlueprintRun({
+      id: "task-bp-all",
+      snapshotId: "snap-notify-all",
+      factoryId: "ws-notify-a",
+      triggerSource: "api",
+      triggerPayload: { _taskId: task.id },
+      prompt: "SECRET PROMPT TEXT",
+      status: "running",
+      scopeStack: [],
+      createdAt: "2026-12-31T00:00:00.000Z",
+      updatedAt: "2026-12-31T00:00:00.000Z",
+    });
+
+    ctx.eventBus.publish({
+      type: "blueprint_run_created",
+      blueprintRunId: "task-bp-all",
+      factoryId: "ws-notify-a",
+      payload: {
+        id: "task-bp-all",
+        factoryId: "ws-notify-a",
+        status: "queued",
+        version: 1,
+        prompt: "SECRET PROMPT TEXT",
+      },
+    });
+    const bpCreated = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 1 ? rows[0] : null;
+    });
+    expect(JSON.parse(bpCreated.payloadJson).data).toMatchObject({
+      id: "task-bp-all",
+      taskKey: task.taskKey,
+      status: "queued",
+      statusLabel: "Queued",
+      version: 1,
+      action: "blueprint_run.created",
+      summary: `Blueprint run task-bp-all created for task ${task.taskKey} (queued)`,
+    });
+    expect(bpCreated.payloadJson).not.toContain("SECRET PROMPT TEXT");
+
+    ctx.eventBus.publish({
+      type: "blueprint_run_updated",
+      blueprintRunId: "task-bp-all",
+      factoryId: "ws-notify-a",
+      payload: {
+        id: "task-bp-all",
+        factoryId: "ws-notify-a",
+        status: "completed",
+        version: 2,
+        prompt: "SECRET PROMPT TEXT",
+      },
+    });
+    const bpUpdated = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 2 ? rows[0] : null;
+    });
+    expect(JSON.parse(bpUpdated.payloadJson).data).toMatchObject({
+      id: "task-bp-all",
+      taskKey: task.taskKey,
+      status: "completed",
+      statusLabel: "Completed",
+      version: 2,
+      action: "blueprint_run.updated",
+      summary: `Blueprint run task-bp-all updated for task ${task.taskKey}: completed`,
+    });
+    expect(bpUpdated.payloadJson).not.toContain("SECRET PROMPT TEXT");
+
+    ctx.eventBus.publish({
+      type: "library_document_updated",
+      factoryId: "ws-notify-a",
+      payload: {
+        action: "updated",
+        id: "doc-1",
+        path: "docs/notes-df_pat_1234567890abcdef.md",
+        version: 2,
+        etag: "etag-2",
+        sizeBytes: 42,
+        contentType: "text/markdown",
+        authorKind: "manager",
+        updatedAt: "2026-12-31T00:00:00.000Z",
+      },
+    });
+    const library = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 3 ? rows[0] : null;
+    });
+    expect(JSON.parse(library.payloadJson).data).toMatchObject({
+      id: "doc-1",
+      path: "docs/notes-[REDACTED].md",
+      version: 2,
+      operation: "updated",
+      action: "library.updated",
+      authorKind: "manager",
+      summary: "Library document docs/notes-[REDACTED].md updated to v2",
+    });
+    expect(library.payloadJson).not.toContain("df_pat_1234567890abcdef");
+
+    ctx.eventBus.publish({
+      type: "factory_updated",
+      factoryId: "ws-notify-a",
+      payload: {
+        id: "ws-notify-a",
+        factoryId: "ws-notify-a",
+        name: "Notify df_pat_1234567890abcdef",
+        status: "active",
+        version: 3,
+      },
+    });
+    const factory = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 4 ? rows[0] : null;
+    });
+    expect(JSON.parse(factory.payloadJson).data).toMatchObject({
+      id: "ws-notify-a",
+      factoryId: "ws-notify-a",
+      name: "Notify [REDACTED]",
+      status: "active",
+      statusLabel: "Active",
+      version: 3,
+      action: "factory.updated",
+      summary: "Factory Notify [REDACTED] updated (active) v3",
+    });
+    expect(factory.payloadJson).not.toContain("df_pat_1234567890abcdef");
+
+    ctx.eventBus.publish({
+      type: "scores_updated",
+      blueprintRunId: "task-bp-all",
+      factoryId: "ws-notify-a",
+      payload: [{ scorerName: "Quality", score: 0.9 }],
+    });
+    const scores = await waitFor(async () => {
+      const rows = await ctx.stateStore.listNotificationDeliveries(sid);
+      return rows.length === 5 ? rows[0] : null;
+    });
+    expect(JSON.parse(scores.payloadJson).data).toMatchObject({
+      factoryId: "ws-notify-a",
+      count: 1,
+      blueprintRunId: "task-bp-all",
+      taskId: "task-bp-all",
+      taskKey: task.taskKey,
+      action: "scores.updated",
+      summary: "Scores updated: 1 score recorded for Blueprint run task-bp-all",
+    });
+  });
+
   test("features.notifications is exposed and can be disabled via runtime.yaml notifications.enabled=false", async () => {
     const enabled = await buildServer();
     const v1 = await enabled.call("/api/version", { key: VIEWER_A });

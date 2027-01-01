@@ -396,7 +396,7 @@ With sign-in on, the `manageNotifications` capability is held by Factory `owner`
 
 ### Envelope, Headers & Signature
 
-`t3code` and `generic` destinations receive the canonical JSON envelope; `teams` receives a Microsoft Teams Adaptive Card message (`application/vnd.microsoft.card.adaptive`) with a `FactSet` and an `Open in DeepFactory` action when a `url` is present.
+`t3code` and `generic` destinations receive the canonical JSON envelope; `teams` receives a Microsoft Teams Adaptive Card message (`application/vnd.microsoft.card.adaptive`) whose headline is the event `summary`, with a `FactSet` of action/entity/status/PR/diff/cost details and an `Open in DeepFactory` action when a `url` is present.
 
 ```json
 {
@@ -405,11 +405,58 @@ With sign-in on, the `manageNotifications` capability is held by Factory `owner`
   "occurredAt": "2026-12-31T21:55:26.000Z",
   "factoryId": "ws-...",
   "sequence": 421,
-  "data": { "runId": "run-...", "kind": "agent", "status": "succeeded", "title": "Fix build" }
+  "data": {
+    "runId": "run-de965619",
+    "kind": "agent",
+    "action": "run.completed",
+    "summary": "Run run-de965619 succeeded: fix(web): UI consistency (PR #37, $0.094)",
+    "status": "succeeded",
+    "statusLabel": "Succeeded",
+    "previousStatus": "running",
+    "taskKey": "DF-19",
+    "workerName": "implementer",
+    "stageName": "implement",
+    "harness": "pi",
+    "model": "deepseek/deepseek-flash",
+    "prUrl": "https://github.com/acme/repo/pull/37",
+    "prNumber": 37,
+    "prTitle": "fix(web): UI consistency",
+    "prHeadSha": "b048351",
+    "branchName": "fix/ui-consistency",
+    "filesChanged": 28,
+    "insertions": 259,
+    "deletions": 374,
+    "costUsd": 0.094,
+    "tokens": 15000,
+    "startedAt": "2026-12-31T21:40:00.000Z",
+    "finishedAt": "2026-12-31T21:55:00.000Z",
+    "durationMs": 900000,
+    "url": "https://factory.example.com/chat?id=run-de965619"
+  }
 }
 ```
 
-`sequence` is a monotonic per-Factory event number. `data` is a compact, redacted summary — never prompts, full outputs, raw token text, or stack traces.
+`sequence` is a monotonic per-Factory event number. `data` is a compact, redacted summary — never prompts, full outputs, raw token text, or stack traces. Every event keeps the existing event type names and fields and adds:
+
+- `action` — stable machine-readable specific action (`run.completed`, `task.status_changed`, `gate.opened`, `library.updated`, `factory.updated`, `scores.updated`, `notification.test`, etc.).
+- `summary` — concise human-readable, redacted sentence describing what actually happened/completed, capped at 300 characters.
+- `statusLabel` — human label for `status` when the event has one.
+
+### Per-Event Actions & Fields
+
+| Event | `action` values | Event-specific fields (in addition to `action`, `summary`, `factoryId`, `url`) |
+| --- | --- | --- |
+| `run_updated` | `run.started`, `run.completed`, `run.failed`, `run.cancelled`, `run.paused`, `run.queued`, `run.cancelling`, `run.updated` | `runId`, `kind`, `title`, `status`, `statusLabel`, `previousStatus`, `taskId`/`blueprintRunId`, `taskKey`, `workerName`, `stageName`, `harness`, `model`, `prUrl`, `prNumber`, `prTitle`, `prHeadSha`/`headSha`, `branchName`/`prBranchName`, `prRefs`, `filesChanged`, `insertions`, `deletions`, `costUsd`, `tokens`, `startedAt`, `finishedAt`, `durationMs`, `errorCode`, `errorSummary` |
+| `task_updated` | `task.created`, `task.status_changed`, `task.updated`, `task.deleted` | `taskId`, `taskKey`, `title`, `status`, `statusLabel`, `previousStatus`, `transition` (`queued->in_progress`), `priority`, `tags`, `linkedRunIds`, `prRefs` (redacted url/number/title/state) |
+| `gate_opened` / `gate_answered` | `gate.opened`, `gate.answered` | `gateId`, `gateName`, `blueprintRunId`/`taskId`, `runId`, `taskKey`, `stage`, `kind`, `question` (redacted, bounded), `status`, `statusLabel`; answered adds `answeredBy`, `responseAnswer` (redacted, bounded) |
+| `question_opened` / `question_answered` | `question.opened`, `question.answered` | `questionId`, `runId`, `blueprintRunId`/`taskId`, `taskKey`, `text`/`question` (redacted, bounded), `status`, `statusLabel`; answered adds `answer` (redacted, bounded), `answeredBy` |
+| `blueprint_run_created` / `blueprint_run_updated` | `blueprint_run.created`, `blueprint_run.updated` | `id`, `taskKey`, `title`, `status`, `statusLabel`, `previousStatus`, `version` |
+| `library_document_updated` | `library.created`, `library.updated`, `library.rolled_back`, `library.deleted` | `id`, `path`, `version`, `operation` (`created`/`updated`/`rolled_back`/`deleted`), `targetVersion`, `authorKind`, `authorRunId` |
+| `factory_updated` | `factory.updated` | `id`, `name`, `status`, `statusLabel`, `version` |
+| `scores_updated` | `scores.updated` | `count`, `runId`, `blueprintRunId`/`taskId`, `taskKey` |
+| `notification.test` | `notification.test` | `message` — `"Test notification from DeepFactory"` (same `summary`) |
+
+All event-specific text fields are passed through the server's `SecretRedactor` and bounded before delivery; prompts, raw outputs, and token text are never included.
 
 | Header | Value |
 | --- | --- |
