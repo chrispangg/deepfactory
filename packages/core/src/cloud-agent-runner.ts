@@ -2734,6 +2734,16 @@ export class CloudAgentRunEngine {
       await this.emit(runId, { kind: "error", code: "SNAPSHOT_FILES_MISSING", message, fatal: false }, emitMeta);
     };
 
+    const reportRestoreWarnings = async (warnings: string[]) => {
+      for (const message of warnings) {
+        await this.emit(
+          runId,
+          { kind: "error", code: "SNAPSHOT_COMMIT_RESTORE_FALLBACK", message, fatal: false },
+          emitMeta,
+        );
+      }
+    };
+
     const saveTurn = async (
       target: SandboxHandle,
       turn: NonNullable<typeof activeTurn>,
@@ -3036,12 +3046,13 @@ export class CloudAgentRunEngine {
               repoMeta = start.repoMeta;
               // A parent hears about these when it starts its child.
               if (isSameTask && !latestSnapshotKey) await reportMissingFiles(start.leftOut);
+              await reportRestoreWarnings(start.warnings);
             }
           }
 
           // Restore prior snapshot for cloud-to-cloud follow-up or Blueprint stage continuation
           if (latestSnapshotKey) {
-            const { missingFiles, hasSession } = await restoreWorkspaceSnapshot({
+            const { missingFiles, hasSession, warnings } = await restoreWorkspaceSnapshot({
               artifacts: this.artifactStore,
               sandbox: this.sandboxProvider,
               handle,
@@ -3050,6 +3061,7 @@ export class CloudAgentRunEngine {
             });
             hasSavedSession = hasSession;
             await reportMissingFiles(missingFiles);
+            await reportRestoreWarnings(warnings);
           }
           // A Blueprint stage that continues its worker's conversation restores the workspace from the
           // stage before it, so the worker's session files come from the session's own snapshot.

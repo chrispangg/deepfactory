@@ -18,6 +18,7 @@
 - Ten child runs for each task, and none for child runs, when the factory comes from a repo: `packages/core/test/child-handoff.test.ts`.
 - Which worker and `networkPolicy` a child gets, and that unknown workers are refused: `packages/core/test/child-worker.test.ts`.
 - Merging a child's changes: deletes against edits, renames, binary files, modes, links, folders, ignored files, submodules, large files, applying twice, the chat's warning about unresolved conflicts, and a git too old to merge, on both databases: `packages/core/test/safer-merging.test.ts`. A refused merge must change nothing, and every conflict must leave both versions in the workspace.
+- Child commit handoff: v3 commit bundles are fast-forwarded (same base) or cherry-picked in order (diverged parent) preserving messages and DCO, uncommitted child work applies on top, a conflicting commit aborts cleanly with no partial cherry-pick and returns conflicts, and committed `secretFiles` withhold the bundle for a non-same-task parent while same-task Blueprint restore keeps it: `packages/core/test/child-handoff.test.ts`.
 - `packages/core/src/workspace-merge.ts` depends on what `git merge-tree` prints. After changing it, also run that test with the git of the sandbox image, not only your own.
 
 ## In-sandbox subagents (shared workspace)

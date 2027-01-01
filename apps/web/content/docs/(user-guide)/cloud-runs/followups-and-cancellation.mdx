@@ -1,27 +1,27 @@
 ---
 title: Follow-Ups & Cancellation
-description: Continue completed or failed runs with WorkspaceSnapshotBundle v2 restoration, and stop active turns with cooperative cancel or interrupt.
+description: Continue completed or failed runs with WorkspaceSnapshotBundle v3 commit and worktree restoration, and stop active turns with cooperative cancel or interrupt.
 ---
 
 Cloud Agent Runs are multi-turn conversations. A snapshot saved after every turn carries the agent's work from one sandbox to the next.
 
 ## Follow-Up Turns
 
-After each turn, including one that fails, a `WorkspaceSnapshotBundle` v2 is persisted in `ArtifactStore` (`snapshots/<runId>/<messageId>.json`), capturing:
+After each turn, including one that fails, a `WorkspaceSnapshotBundle` v3 is persisted in `ArtifactStore` (`snapshots/<runId>/<messageId>.json`), with a raw commit bundle at `snapshots/<runId>/<messageId>.bundle` when commits were made, capturing:
 
 - The agent's conversation: its session files (from `HarnessAdapter.sessionStatePaths`, e.g. `/root/.claude/projects`), with the run's secrets removed. The CLI's own logins are never saved.
-- Everything the agent changed in the repository, committed or not: edits, deletions, binary files, and new files (up to 25 MiB of new files per snapshot).
+- Everything the agent changed in the repository, committed or not: the commits themselves (messages, authors, DCO trailers, binary blobs), plus uncommitted edits, deletions, binary files, and new files (up to 25 MiB of new files per snapshot).
 - Base branch, working branch, `headSha`, and `baseSha` (the commit the working branch started from).
 
-Submitting a follow-up allocates a fresh sandbox, re-hydrates the repository (which requires an empty workspace and clears partial clone files before any retry), puts the saved changes back as uncommitted changes, restores the harness session files, and resumes the CLI session (`resumeSessionId`). Transient sandbox placement, staging, or clone-network failures during this pre-agent setup release the bad sandbox and retry on a new one (non-fatal `PRE_AGENT_RETRY`), while fatal snapshot/data or branch/auth errors fail without retrying.
+Submitting a follow-up allocates a fresh sandbox, re-hydrates the repository (which requires an empty workspace and clears partial clone files before any retry), restores the saved commits from the bundle and checks out the saved `headSha`, applies any worktree patch on top as uncommitted changes, restores the harness session files, and resumes the CLI session (`resumeSessionId`). Transient sandbox placement, staging, or clone-network failures during this pre-agent setup release the bad sandbox and retry on a new one (non-fatal `PRE_AGENT_RETRY`), while fatal snapshot/data or branch/auth errors fail without retrying.
 
 A follow-up uses [the factory version the run started with](/docs/concepts/cloud-agent-runs#which-factory-version-a-run-uses). To use a changed worker or skill, start a new run.
 
 ### How Saved Changes Are Restored
 
-The saved changes are merged into the working branch, so the follow-up also gets commits pushed to it since the last turn.
+For a v3 snapshot, the commit bundle is unpacked into the fresh clone and the working branch moves to the saved `headSha`, then the `worktreePatch` is applied on top, so committed work stays clean and exact. If the working branch already has newer commits, restoration keeps them and applies or replays the saved work; if the saved commits conflict, it falls back to the patch path with a warning (`SNAPSHOT_COMMIT_RESTORE_FALLBACK`). Legacy v2 snapshots use the patch merge below. The saved changes are merged into the working branch, so the follow-up also gets commits pushed to it since the last turn.
 
-If those commits conflict with the agent's changes, the agent continues from the commit its last turn started on, without the newer ones.
+If those commits conflict with the agent's changes, the agent continues from the commit its last turn started on, without the newer ones. A bundle larger than 25 MiB fails capture with `COMMIT_BUNDLE_TOO_LARGE` instead of truncating; Git LFS pointers and submodule gitlinks are carried without their contents.
 
 If the changes can't be restored, the follow-up ends as `failed` before the agent starts, with an error that says why. The snapshot is kept, so you can send the follow-up again once the cause is fixed.
 

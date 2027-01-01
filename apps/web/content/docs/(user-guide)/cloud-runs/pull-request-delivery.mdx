@@ -37,8 +37,8 @@ deepfactory agent run "Add idempotency key header support" \
 
 When a run finishes with `autoCreatePr: true`:
 
-1. Any dirty files (excluding internal `.specfoundry-*` files) are staged and committed as `DeepFactory Agent <agent@deepfactory.local>` with the run title as the commit message. The name of a Blueprint stage is left out, here and in the PR title.
-2. If `HEAD` differs from the base branch, DeepFactory copies the new commits out of the sandbox, and [the server pushes them](#where-the-push-happens) to `<workingBranch>` at the address it cloned from.
+1. Commits the agent (or earlier Blueprint stages) already authored are kept exactly, with their messages, authors and DCO `Signed-off-by` trailers. Only genuinely uncommitted changes (excluding internal `.specfoundry-*` files) are staged and committed as `DeepFactory Agent <agent@deepfactory.local>` with the run title as the commit message. The name of a Blueprint stage is left out, here and in the PR title.
+2. If `HEAD` differs from the base branch, DeepFactory copies the new commits out of the sandbox (restoring the v3 snapshot's commit bundle when a Blueprint or follow-up runs it in a fresh sandbox), and [the server pushes them](#where-the-push-happens) to `<workingBranch>` at the address it cloned from.
 3. The configured `CodeForgeAdapter` checks for an existing open PR/MR for that branch:
    - If one exists, it updates the PR title and description in place (idempotent across follow-up turns).
    - Otherwise, it opens a new PR/MR targeting `baseBranch`, or [the branch the work started from](/docs/cloud-runs/launching-runs#where-the-work-starts) if you didn't choose one.
@@ -53,7 +53,7 @@ If a merge left conflicts that nobody resolved, the description names the files 
 
 A Blueprint Run opens [one pull request for the whole Blueprint Run](/docs/concepts/blueprints-and-gates#the-pull-request), after its last stage. It works as above, with these differences:
 
-- The work is one commit on the branch, even if the agents made commits of their own.
+- The branch keeps the commits agents authored across `implement`, review-revise loops and later stages, including their messages and DCO sign-off. A generic `DeepFactory Agent` commit is added only when the final workspace still has genuinely uncommitted changes; committed work never produces one.
 - The description names the task and has the last stage's summary, or each stage's if the task ends with [stages that ran at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time). It also lists files that were too large to save, because the pull request doesn't have them.
 - `gitOutcome` is on the Blueprint Run's last run, and the Blueprint Run detail/summary exposes the final `prUrl`/`prRefs`; linked board Tasks aggregate it into `prRefs` even when the PR is opened after the last stage run.
 

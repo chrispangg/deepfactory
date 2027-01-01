@@ -12,11 +12,47 @@ const PUSH_DIR = "deepfactory-push-";
 /** Names of the folders this process is pushing from. */
 const activePushes = new Set<string>();
 
+/** The commit bundle for handing work to another stage is larger than the limit. */
+export class CommitBundleTooLargeError extends Error {
+  override readonly name = "CommitBundleTooLargeError";
+  readonly code = "COMMIT_BUNDLE_TOO_LARGE";
+  readonly sizeBytes: number;
+  readonly maxBytes: number;
+
+  constructor(sizeBytes: number, maxBytes: number) {
+    const maxMib = maxBytes / (1024 * 1024);
+    const shownLimit = Number.isInteger(maxMib) ? `${maxMib}` : maxMib.toFixed(1);
+    super(
+      `COMMIT_BUNDLE_TOO_LARGE: The commits to hand to the next stage are ${sizeBytes} bytes, over the ${maxBytes} byte (${shownLimit} MiB) limit. Committed binaries or history over the limit can't be handed to the next stage; squash or remove large files from the commits and try again.`,
+    );
+    this.sizeBytes = sizeBytes;
+    this.maxBytes = maxBytes;
+  }
+}
+
+/** Measures a file inside the sandbox without reading its bytes onto the server. */
+async function fileSizeInSandbox(
+  sandbox: SandboxProvider,
+  handle: SandboxHandle,
+  path: string,
+  cwd: string,
+): Promise<number> {
+  const stat = await execInSandbox(sandbox, handle, ["stat", "-c%s", path], { cwd });
+  let size = Number.parseInt(stat.stdout.trim(), 10);
+  if (stat.exitCode !== 0 || !Number.isFinite(size)) {
+    const wc = await execInSandbox(sandbox, handle, ["wc", "-c", path], { cwd });
+    size = Number.parseInt(wc.stdout.trim().split(/\s+/)[0] ?? "", 10);
+  }
+  if (!Number.isFinite(size)) throw new Error("Couldn't measure the agent's commits.");
+  return size;
+}
+
 /** Packs the commits in the workspace that `baseSha` doesn't have. */
 export async function exportCommits(
   sandbox: SandboxProvider,
   handle: SandboxHandle,
   baseSha: string | undefined,
+  opts: { maxBytes?: number } = {},
 ): Promise<Uint8Array> {
   const cwd = handle.workspaceDir;
   try {
@@ -27,10 +63,17 @@ export async function exportCommits(
       ["git", "bundle", "create", "--quiet", BUNDLE_FILE, ...range],
       { cwd },
     );
-    const bundle = (await sandbox.getFiles(handle, [BUNDLE_FILE]))[BUNDLE_FILE];
-    if (res.exitCode !== 0 || !bundle) {
-      throw new Error(`Couldn't read the agent's commits: ${res.stderr.trim() || "no file came back"}`);
+    if (res.exitCode !== 0) {
+      throw new Error(
+        `Couldn't read the agent's commits: ${res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`}`,
+      );
     }
+    if (opts.maxBytes !== undefined) {
+      const size = await fileSizeInSandbox(sandbox, handle, BUNDLE_FILE, cwd);
+      if (size > opts.maxBytes) throw new CommitBundleTooLargeError(size, opts.maxBytes);
+    }
+    const bundle = (await sandbox.getFiles(handle, [BUNDLE_FILE]))[BUNDLE_FILE];
+    if (!bundle) throw new Error("Couldn't read the agent's commits: no file came back");
     return bundle;
   } finally {
     await execInSandbox(sandbox, handle, ["rm", "-f", BUNDLE_FILE], { cwd });

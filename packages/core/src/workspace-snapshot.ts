@@ -13,7 +13,8 @@ import { findSecretFiles } from "./git-patch.ts";
 import { exportCommits, pushFromServer } from "./server-push.ts";
 
 export interface WorkspaceSnapshotBundle {
-  version: 2;
+  /** v2 stored flattened worktree changes; v3 adds the commit bundle and worktree patch. */
+  version: 2 | 3;
   runId: string;
   messageId: string;
   capturedAt: string;
@@ -38,6 +39,16 @@ export interface WorkspaceSnapshotBundle {
     unsavedFiles?: string[];
     /** Changed files that hold one of the run's secrets. They're never handed to another run. */
     secretFiles?: string[];
+    /** Object-store key of the binary git bundle (commits baseSha..HEAD), when HEAD has commits beyond baseSha. */
+    commitBundleKey?: string;
+    /** Byte size of the commit bundle artifact (for audit and limits). */
+    commitBundleBytes?: number;
+    /**
+     * Base64-encoded binary patch from HEAD (the committed tree) to the workspace tree, including
+     * untracked files. Applied after the bundle's commits are restored. Equal to restorePatch when
+     * there are no commits beyond baseSha.
+     */
+    worktreePatch?: string;
     stats: {
       filesChanged: number;
       insertions: number;
@@ -501,9 +512,127 @@ async function restoreGitChanges(
 }
 
 /**
+ * Brings a snapshot's commit bundle into a sandbox repository. The bundle is written as raw bytes
+ * and unbundled with git, so commit messages, authors, DCO trailers and binary blobs stay exact.
+ */
+export async function importSnapshotCommitBundle(params: {
+  artifacts: ArtifactStore;
+  sandbox: SandboxProvider;
+  handle: SandboxHandle;
+  commitBundleKey: string;
+  headSha: string;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const { artifacts, sandbox, handle, commitBundleKey, headSha, signal } = params;
+  const bytes = await artifacts.get(commitBundleKey);
+  if (!bytes) throw new Error(`commit bundle '${commitBundleKey}' no longer exists.`);
+  const shell = createWorkspaceShell(sandbox, handle, signal);
+  try {
+    const inside = await shell.attempt(["git", "rev-parse", "--is-inside-work-tree"]);
+    if (inside.exitCode !== 0 || inside.stdout.trim() !== "true") {
+      throw new Error("the workspace is not a git repository.");
+    }
+    await sandbox.putFiles(handle, { [SNAPSHOT_BUNDLE_FILE]: bytes });
+    await shell.run(["git", "bundle", "unbundle", SNAPSHOT_BUNDLE_FILE]);
+    const hasHead = await shell.attempt(["git", "cat-file", "-e", `${headSha}^{commit}`]);
+    if (hasHead.exitCode !== 0) {
+      throw new Error(`the commit bundle didn't hold ${headSha.slice(0, 12)}.`);
+    }
+  } finally {
+    await shell.attempt(["rm", "-f", SNAPSHOT_BUNDLE_FILE]);
+  }
+}
+
+async function checkoutRestoredBranch(
+  shell: ReturnType<typeof createWorkspaceShell>,
+  git: NonNullable<WorkspaceSnapshotBundle["git"]>,
+  savedHead: string,
+): Promise<void> {
+  let branch: string | undefined = git.workingBranch;
+  if (!branch || branch === "HEAD") {
+    const current = await shell.attempt(["git", "symbolic-ref", "--short", "HEAD"]);
+    branch = current.exitCode === 0 ? current.stdout.trim() : undefined;
+  }
+  if (branch && branch !== "HEAD") {
+    await shell.run(["git", "checkout", "--quiet", "--force", "-B", branch, savedHead]);
+  } else {
+    await shell.run(["git", "checkout", "--quiet", "--force", "--detach", savedHead]);
+  }
+}
+
+/** Puts a saved branch back on top of whatever the fresh clone has, keeping newer commits. */
+async function reconcileRestoredCommits(
+  shell: ReturnType<typeof createWorkspaceShell>,
+  params: {
+    git: NonNullable<WorkspaceSnapshotBundle["git"]>;
+    savedHead: string;
+    previousHead?: string;
+  },
+): Promise<"exact" | "kept" | "replayed"> {
+  const { git, savedHead, previousHead } = params;
+  if (!previousHead) {
+    await checkoutRestoredBranch(shell, git, savedHead);
+    return "exact";
+  }
+  if (previousHead === savedHead) {
+    await checkoutRestoredBranch(shell, git, savedHead);
+    return "exact";
+  }
+  const previousIsAncestor =
+    (await shell.attempt(["git", "merge-base", "--is-ancestor", previousHead, savedHead])).exitCode === 0;
+  if (previousIsAncestor) {
+    await checkoutRestoredBranch(shell, git, savedHead);
+    return "exact";
+  }
+  const savedIsAncestor =
+    (await shell.attempt(["git", "merge-base", "--is-ancestor", savedHead, previousHead])).exitCode === 0;
+  if (savedIsAncestor) {
+    // The branch moved forward since the snapshot (for example a teammate's commit). Its commits
+    // already contain the saved ones, so keep HEAD and apply only the saved worktree changes.
+    return "kept";
+  }
+  const base = git.baseSha;
+  if (!base) throw new Error("the saved branch has no base commit to replay on top of the current branch.");
+  const list = await shell.attempt(["git", "rev-list", "--reverse", `${base}..${savedHead}`]);
+  if (list.exitCode !== 0) {
+    throw new Error(list.stderr.trim() || list.stdout.trim() || "Couldn't list the saved commits.");
+  }
+  const commits = list.stdout.trim().split(/\s+/).filter(Boolean);
+  if (commits.length === 0) throw new Error("the commit bundle had no commits to replay.");
+  const picked = await shell.attempt(["git", ...SNAPSHOT_IDENTITY, "cherry-pick", ...commits]);
+  if (picked.exitCode !== 0) {
+    const detail = picked.stderr.trim() || picked.stdout.trim() || `exit code ${picked.exitCode}`;
+    const inProgress = await shell.attempt(["git", "rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD"]);
+    if (inProgress.exitCode === 0) await shell.attempt(["git", "cherry-pick", "--abort"]);
+    throw new Error(`the saved commits conflict with newer commits on the branch: ${detail}`);
+  }
+  return "replayed";
+}
+
+/** Applies a worktree-only binary patch on top of the restored commits, leaving it uncommitted. */
+async function applyWorktreePatch(
+  sandbox: SandboxProvider,
+  handle: SandboxHandle,
+  shell: ReturnType<typeof createWorkspaceShell>,
+  patch: Uint8Array,
+): Promise<void> {
+  if (patch.byteLength === 0) return;
+  await sandbox.putFiles(handle, { [PATCH_FILE]: patch });
+  await shell.run(["git", "apply", "--binary", "--whitespace=nowarn", PATCH_FILE]);
+  await shell.attempt(["rm", "-f", PATCH_FILE]);
+}
+
+export interface RestoreWorkspaceResult {
+  missingFiles: string[];
+  hasSession: boolean;
+  commitRestore: "bundle" | "patch-fallback" | "none";
+  warnings: string[];
+}
+
+/**
  * Restores a snapshot into a freshly allocated workspace. Throws if the saved work can't be put
- * back, so an agent never starts without it. Returns the files the snapshot had left out, and
- * whether it had any session files.
+ * back, so an agent never starts without it. Returns the files the snapshot had left out, whether
+ * it had any session files, how commits were restored, and any non-fatal warnings.
  */
 export async function restoreWorkspaceSnapshot(params: {
   artifacts: ArtifactStore;
@@ -515,7 +644,7 @@ export async function restoreWorkspaceSnapshot(params: {
   /** Puts back only the agent's session files, when the workspace comes from another snapshot. */
   sessionOnly?: boolean;
   signal?: AbortSignal;
-}): Promise<{ missingFiles: string[]; hasSession: boolean }> {
+}): Promise<RestoreWorkspaceResult> {
   const { artifacts, sandbox, handle, snapshotKey, signal } = params;
   const raw = await artifacts.get(snapshotKey);
   if (!raw) {
@@ -542,31 +671,120 @@ export async function restoreWorkspaceSnapshot(params: {
   if (bundle.version === 1) {
     const files = params.filesOnly || params.sessionOnly ? {} : (bundle.files ?? {});
     await putBase64Files(files);
-    return { missingFiles: [], hasSession: Object.keys(files).length > 0 };
+    return {
+      missingFiles: [],
+      hasSession: Object.keys(files).length > 0,
+      commitRestore: "none",
+      warnings: [],
+    };
   }
 
   let missingFiles: string[] = [];
+  const warnings: string[] = [];
+  let commitRestore: RestoreWorkspaceResult["commitRestore"] = "none";
   if (bundle.git && !params.sessionOnly) {
     const { restorePatch, uncommittedDiff, untrackedFiles, unsavedFiles = [] } = bundle.git;
     const patch = new Uint8Array(
       restorePatch === undefined ? Buffer.from(uncommittedDiff) : Buffer.from(restorePatch, "base64"),
     );
     const shell = createWorkspaceShell(sandbox, handle, signal);
+    const bundleRequested =
+      bundle.version >= 3 && Boolean(bundle.git.commitBundleKey && bundle.git.headSha);
+    let restoredByBundle = false;
+    let bundleFailure: string | undefined;
 
-    if (patch.byteLength > 0) {
+    if (bundleRequested) {
+      const git = bundle.git;
+      const hadRepo =
+        (await shell.attempt(["git", "rev-parse", "--is-inside-work-tree"])).stdout.trim() === "true";
+      const headBeforeRes = hadRepo ? await shell.attempt(["git", "rev-parse", "--verify", "HEAD"]) : undefined;
+      const headBefore = headBeforeRes?.exitCode === 0 ? headBeforeRes.stdout.trim() : undefined;
       try {
-        await sandbox.putFiles(handle, { [PATCH_FILE]: patch });
-        await restoreGitChanges(shell, bundle.git);
+        if (!hadRepo) {
+          if (git.baseSha) throw new Error("the workspace is not a git repository.");
+          await shell.run(["git", "init", "--quiet"]);
+        }
+        await importSnapshotCommitBundle({
+          artifacts,
+          sandbox,
+          handle,
+          commitBundleKey: git.commitBundleKey!,
+          headSha: git.headSha!,
+          signal,
+        });
+        const commitPlacement = await reconcileRestoredCommits(shell, {
+          git,
+          savedHead: git.headSha!,
+          ...(headBefore ? { previousHead: headBefore } : {}),
+        });
+        if (commitPlacement === "exact") {
+          const restoredHead = await shell.attempt(["git", "rev-parse", "--verify", "HEAD"]);
+          if (restoredHead.exitCode !== 0 || restoredHead.stdout.trim() !== git.headSha) {
+            throw new Error(
+              `the restored branch is at '${restoredHead.stdout.trim() || "no commit"}' instead of ${git.headSha!.slice(0, 12)}.`,
+            );
+          }
+        }
+        const worktreeBytes =
+          git.worktreePatch !== undefined
+            ? new Uint8Array(Buffer.from(git.worktreePatch, "base64"))
+            : new Uint8Array();
+        await applyWorktreePatch(sandbox, handle, shell, worktreeBytes);
+        const headNow = await shell.attempt(["git", "rev-parse", "--verify", "HEAD"]);
+        if (headNow.exitCode !== 0) throw new Error("the restored branch has no commit at HEAD.");
+        restoredByBundle = true;
       } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
-        throw new Error(
-          `Couldn't restore the agent's changes from the last turn, so this one didn't start. They're still saved in '${snapshotKey}'. ${reason}`,
-        );
-      } finally {
+        bundleFailure = err instanceof Error ? err.message : String(err);
+        // Roll back anything the bundle attempt changed before the legacy patch fallback runs.
+        if (hadRepo) {
+          if ((await shell.attempt(["git", "rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD"])).exitCode === 0) {
+            await shell.attempt(["git", "cherry-pick", "--abort"]);
+          }
+          if (headBefore) {
+            await shell.attempt(["git", "reset", "--quiet", "--hard", headBefore]);
+          }
+          await shell.attempt(["git", "clean", "-fdq"]);
+        }
         await shell.cleanUp();
       }
     }
-    if (restorePatch === undefined) await putBase64Files(untrackedFiles);
+
+    if (restoredByBundle) {
+      commitRestore = "bundle";
+      await shell.cleanUp();
+    } else {
+      if (bundleRequested) {
+        commitRestore = "patch-fallback";
+        warnings.push(
+          `The saved commits couldn't be restored as commits (${bundleFailure ?? "unknown reason"}). The files were restored instead, without the commit history.`,
+        );
+      }
+      if (patch.byteLength > 0) {
+        try {
+          await sandbox.putFiles(handle, { [PATCH_FILE]: patch });
+          try {
+            await restoreGitChanges(shell, bundle.git);
+          } catch (legacyErr) {
+            if (!bundleRequested) throw legacyErr;
+            // A force-pushed or rebased base can be gone from the fresh clone. Apply the full
+            // binary patch directly so the files themselves are still restored.
+            await sandbox.putFiles(handle, { [PATCH_FILE]: patch });
+            await shell.run(["git", "apply", "--binary", "--whitespace=nowarn", PATCH_FILE]);
+            warnings.push(
+              "The saved base commit was missing, so the changes were applied directly to the current files without commit history.",
+            );
+          }
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          throw new Error(
+            `Couldn't restore the agent's changes from the last turn, so this one didn't start. They're still saved in '${snapshotKey}'. ${reason}`,
+          );
+        } finally {
+          await shell.cleanUp();
+        }
+      }
+      if (restorePatch === undefined) await putBase64Files(untrackedFiles);
+    }
 
     if (unsavedFiles.length > 0) {
       const tracked = new Set((await shell.attempt(["git", "ls-files", "-z"])).stdout.split("\0"));
@@ -578,12 +796,20 @@ export async function restoreWorkspaceSnapshot(params: {
   // would refuse to overwrite them.
   const sessionFiles = params.filesOnly ? {} : (bundle.sessionFiles ?? {});
   await putBase64Files(sessionFiles);
-  return { missingFiles, hasSession: Object.keys(sessionFiles).length > 0 };
+  return {
+    missingFiles,
+    hasSession: Object.keys(sessionFiles).length > 0,
+    commitRestore,
+    warnings,
+  };
 }
 
 /** Limit for new files in a snapshot, and for all the changes one run passes to another. */
 export const MAX_SNAPSHOT_BYTES = 25 * 1024 * 1024;
+/** Limit for the binary commit bundle handed from one stage/run to the next. */
+export const MAX_COMMIT_BUNDLE_BYTES = 25 * 1024 * 1024;
 const MAX_SESSION_BYTES = 100 * 1024 * 1024;
+const SNAPSHOT_BUNDLE_FILE = ".specfoundry-snapshot.bundle";
 
 /**
  * Writes a patch from `base` to the workspace as it is now, including the given new files. Built
@@ -686,6 +912,8 @@ export async function captureWorkspaceSnapshot(params: {
   redactor?: SecretRedactor;
   repoMeta?: HydrateRepoResult;
   maxSnapshotBytes?: number;
+  /** Overrides the commit bundle limit, for tests. Defaults to `MAX_COMMIT_BUNDLE_BYTES`. */
+  maxCommitBundleBytes?: number;
 }): Promise<{
   snapshotKey: string;
   bundle: WorkspaceSnapshotBundle;
@@ -704,6 +932,7 @@ export async function captureWorkspaceSnapshot(params: {
   } = params;
   const redactor = params.redactor ?? new SecretRedactor();
   const maxBytes = params.maxSnapshotBytes ?? MAX_SNAPSHOT_BYTES;
+  const maxCommitBundleBytes = params.maxCommitBundleBytes ?? MAX_COMMIT_BUNDLE_BYTES;
 
   // 1. Capture harness session state files
   const sessionFiles = await captureSessionFiles(
@@ -825,6 +1054,27 @@ export async function captureWorkspaceSnapshot(params: {
       if (sharedRes.exitCode === 0) startSha = sharedRes.stdout.trim();
     }
 
+    // Carry the commits themselves in a raw binary git bundle. Worktree-only changes are saved as
+    // a patch against the saved HEAD, so restoring never needs a synthetic commit for committed work.
+    const hasCommitsForBundle = Boolean(headSha && (!baseSha || headSha !== baseSha));
+    let commitBundleKey: string | undefined;
+    let commitBundleBytes: number | undefined;
+    let worktreePatchBytes = restorePatch;
+    if (hasCommitsForBundle && headSha) {
+      const bytes = await exportCommits(sandbox, handle, baseSha, {
+        maxBytes: maxCommitBundleBytes,
+      });
+      commitBundleKey = `snapshots/${runId}/${messageId}.bundle`;
+      commitBundleBytes = bytes.byteLength;
+      await artifacts.put(commitBundleKey, bytes, { contentType: "application/x-git-bundle" });
+      worktreePatchBytes = await captureRestorePatch({
+        sandbox,
+        handle,
+        base: headSha,
+        newFiles: untrackedPaths.filter((p) => !unsaved.has(p)),
+      });
+    }
+
     gitSection = {
       baseBranch: repoMeta?.baseBranch ?? "main",
       workingBranch,
@@ -834,6 +1084,8 @@ export async function captureWorkspaceSnapshot(params: {
       uncommittedDiff: diffAgainstBase,
       untrackedFiles,
       restorePatch: Buffer.from(restorePatch).toString("base64"),
+      ...(commitBundleKey ? { commitBundleKey, commitBundleBytes } : {}),
+      worktreePatch: Buffer.from(worktreePatchBytes).toString("base64"),
       ...(unsavedFiles.length > 0 ? { unsavedFiles } : {}),
       ...(secretFiles.length > 0 ? { secretFiles } : {}),
       stats: outcomeStats,
@@ -851,7 +1103,7 @@ export async function captureWorkspaceSnapshot(params: {
   }
 
   const bundle: WorkspaceSnapshotBundle = {
-    version: 2,
+    version: 3,
     runId,
     messageId,
     capturedAt: new Date().toISOString(),

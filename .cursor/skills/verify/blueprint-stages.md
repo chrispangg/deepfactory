@@ -4,7 +4,8 @@
 
 - `BlueprintOrchestrator` runs the full `triage -> spec [gate] -> implement -> handoff`, with process-restart durability across `revise` + `approved` loops, nested scopes, and non-blueprint foreman mode: `packages/core/test/orchestrator.test.ts`.
 - The CLI's `run` / `gate list` / `gate respond` / `runs` / `scores` end to end: `apps/cli/test/cli.test.ts`.
-- It delegates every stage directly to `CloudAgentRunEngine`, which brings git repo hydration, cross-stage `WorkspaceSnapshotBundle` v2 diff continuity, `/api/v1/runs/:id/diff`, and cooperative cancellation to Blueprint Runs: `packages/core/test/unified-orchestrator-mcp.test.ts`.
+- It delegates every stage directly to `CloudAgentRunEngine`, which brings git repo hydration, cross-stage `WorkspaceSnapshotBundle` v3 commit bundle + worktree patch continuity, `/api/v1/runs/:id/diff`, and cooperative cancellation to Blueprint Runs: `packages/core/test/unified-orchestrator-mcp.test.ts`.
+- Cross-stage commit handoff (DF-27): commits, authors, DCO trailers, clean status, binary blobs, commit+uncommitted mixes, the 25 MiB bundle cap (`COMMIT_BUNDLE_TOO_LARGE`), missing-prerequisite patch fallback, the `implement -> review (revise) -> implement -> review (approve) -> handoff` loop, and the final PR preserving authored commits with no generic `DeepFactory Agent` commit: `packages/core/test/blueprint-stage-commits.test.ts`.
 - `GET /api/v1/runs/:id` resolves a Blueprint Run (`kind: "blueprint"`) with the same stages/runs/gates questions/usage/score data as legacy `/api/tasks/:id`; `/events`, `/stream`, `/diff`, `/files`, `/followups`, `/cancel`, `/retry`, `/scores`, and `/score` resolve either kind: `packages/core/test/task-run-unification.test.ts`.
 
 ## Showing stages

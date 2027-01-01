@@ -58,7 +58,7 @@ Pass `wait: false` to launch in the background immediately. A background subagen
 
 Each child run has its own sandbox and workspace. Files move between runs only when a child starts and when its parent applies its changes.
 
-**What a child starts with.** A child gets a copy of its parent's files as they are when it's spawned: commits that were never pushed, uncommitted edits, and new files. These are left out:
+**What a child starts with.** A child gets a copy of its parent's files as they are when it's spawned: commits that were never pushed, uncommitted edits, and new files. The parent's `WorkspaceSnapshotBundle` v3 commit bundle is imported with `git bundle`, so the child's branch starts from the parent's `headSha` and keeps its commit messages and DCO history; only the parent's genuinely uncommitted work is carried in a deterministic synthetic start commit. Legacy v2 snapshots use the patch fallback. These are left out:
 
 - files that git ignores, such as `.env` or `node_modules`
 - files that hold one of the run's secrets
@@ -68,13 +68,13 @@ Each child run has its own sandbox and workspace. Files move between runs only w
 
 If the parent has finished, the child starts from the files its last message left.
 
-**What comes back.** A child never pushes and never opens a pull request. When it finishes, its parent reads the changes with `get_child_changes` and merges them with `apply_child_changes`. The parent's run then opens one pull request with everything. Changes the parent doesn't apply stay out of the pull request, and you can still see them in the child's own chat.
+**What comes back.** A child never pushes and never opens a pull request. When it finishes, its parent reads the changes with `get_child_changes` and merges them with `apply_child_changes`. For a child snapshot with a v3 commit bundle, the parent imports the bundle and brings the child's commits in as real commits — fast-forward when the parent is at the child's base, or ordered `git cherry-pick` when the parent has diverged — preserving commit messages and DCO `Signed-off-by` trailers. The child's uncommitted changes are then applied on top as uncommitted changes as before. A conflicting cherry-pick is aborted cleanly and falls back to the existing patch/conflict path, so nothing is applied when there are conflicts. The parent's run then opens one pull request with everything. Changes the parent doesn't apply stay out of the pull request, and you can still see them in the child's own chat.
 
 | Situation | What happens |
 | --- | --- |
 | A child's changes conflict with the parent's, or with another child's | Nothing is applied, and [the conflicts are listed](#when-changes-conflict) |
 | A child failed or was cancelled | The work it had saved can be reviewed. Applying it needs `allowUnfinished` |
-| A child changed a file that holds a secret, or added files past 25 MiB in total | Those files are left out and listed in `leftOut` |
+| A child changed a file that holds a secret, or added files past 25 MiB in total | Those files are left out and listed in `leftOut`. A committed `secretFiles` file withholds the child's commit bundle from a different run and falls back to the patch path, which excludes the secret file; same-task Blueprint stage restore still carries the full snapshot |
 | A child moved a submodule to another commit | The submodule stays where the parent has it, and is listed in `leftOut` |
 | A child's changes are over 25 MiB without those files | They can't be applied, and the error names the largest files |
 | A child is still running | Its changes can't be read or applied yet |
@@ -129,7 +129,7 @@ A token stops working when its run ends, and after 24 hours at most. A follow-up
 | `wait_for_subagents` | `subagentIds?`, `timeoutSec?` (`1`–`110`, default `60`) | Wait for inline subagents to finish and return their statuses and compressed summaries |
 | `spawn_child_run` | `prompt`, `title?`, `worker?`, `harness?`, `model?`, `wait?` | Launch a separate-sandbox child run asynchronously (`wait: false`, default) or wait up to 110 seconds for it to finish (`wait: true`) |
 | `get_child_changes` | `runId`, `path?`, `offset?` | List the files a finished child changed, with the diff. Long diffs come in pages: pass `nextOffset` as `offset` |
-| `apply_child_changes` | `runId`, `allowConflicts?`, `allowUnfinished?` | Merge a finished child's changes into the caller's workspace, as uncommitted changes |
+| `apply_child_changes` | `runId`, `allowConflicts?`, `allowUnfinished?` | Merge a finished child's changes into the caller's workspace: its commits are imported as real commits (fast-forward or ordered cherry-pick, preserving messages and DCO), then its uncommitted changes are applied on top |
 | `list_child_runs` | — | List all child runs spawned by the current run with status, summary, and git outcome |
 | `get_child_run` | `runId` | Inspect detailed status, diff stats, usage, and errors for a direct child or parent run |
 | `wait_for_children` | `runIds?`, `timeoutSec?` (`1`–`110`, default `60`) | Block until target children (or all children) reach a terminal status and return their result mailbox messages |

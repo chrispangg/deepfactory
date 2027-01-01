@@ -2,6 +2,7 @@ import type { ArtifactStore, SandboxHandle, SandboxProvider } from "@deepagentsd
 import { isSubmoduleChange, splitPatch, type PatchFile } from "./git-patch.ts";
 import {
   createWorkspaceShell,
+  importSnapshotCommitBundle,
   INDEX_FILE,
   MAX_SNAPSHOT_BYTES,
   PATCH_FILE,
@@ -19,6 +20,11 @@ export interface Handoff {
   files: PatchFile[];
   /** Files that changed but aren't handed over: they hold a secret, were too large to save, or are a submodule. */
   leftOut: string[];
+  /** v3 snapshot commits after baseSha, when they may be handed to the other run. */
+  commitBundleKey?: string;
+  headSha?: string;
+  /** Uncommitted changes relative to headSha, when the commit bundle may be imported. */
+  worktreeFiles?: PatchFile[];
 }
 
 export interface ChildChanges {
@@ -60,10 +66,34 @@ export async function readHandoff(
     (f) => !secretFiles.has(f.path),
   );
   const submodules = changes.filter(isSubmoduleChange);
+  const canHandCommits = Boolean(
+    git.commitBundleKey &&
+      git.headSha &&
+      git.baseSha &&
+      git.headSha !== git.baseSha &&
+      (isSameTask || secretFiles.size === 0),
+  );
+  let worktreeFiles: PatchFile[] | undefined;
+  if (canHandCommits) {
+    const worktree =
+      git.worktreePatch !== undefined
+        ? splitPatch(Buffer.from(git.worktreePatch, "base64")).filter(
+            (f) => !secretFiles.has(f.path),
+          )
+        : [];
+    worktreeFiles = worktree.filter((f) => !isSubmoduleChange(f));
+  }
   return {
     files: changes.filter((f) => !submodules.includes(f)),
     leftOut: [...secretFiles, ...(git.unsavedFiles ?? []), ...submodules.map((f) => f.path)],
     ...(git.baseSha ? { baseSha: git.baseSha } : {}),
+    ...(canHandCommits
+      ? {
+          commitBundleKey: git.commitBundleKey!,
+          headSha: git.headSha!,
+          worktreeFiles: worktreeFiles ?? [],
+        }
+      : {}),
   };
 }
 
@@ -101,20 +131,77 @@ async function buildStartCommits(params: {
   isSameTask?: boolean;
   maxBytes?: number;
   signal?: AbortSignal;
-}): Promise<{ commit: string; remoteBaseSha: string; leftOut: string[] }> {
+}): Promise<{ commit: string; remoteBaseSha: string; leftOut: string[]; warnings: string[] }> {
   const { artifacts, snapshotKeys, ...target } = params;
   let commit: string | undefined;
   let remoteBaseSha: string | undefined;
   let leftOut: string[] = [];
+  const warnings: string[] = [];
   for (const key of snapshotKeys) {
     const start = await readHandoff(artifacts, key, target);
     if (!start) throw new Error("the snapshot has no files in it.");
-    commit = await buildStartCommit({ ...target, start });
+    if (start.commitBundleKey && start.headSha && start.baseSha) {
+      try {
+        await importSnapshotCommitBundle({
+          artifacts,
+          sandbox: target.sandbox,
+          handle: target.handle,
+          commitBundleKey: start.commitBundleKey,
+          headSha: start.headSha,
+          ...(target.signal ? { signal: target.signal } : {}),
+        });
+        commit =
+          (start.worktreeFiles?.length ?? 0) > 0
+            ? await buildStartCommitFromFiles({
+                sandbox: target.sandbox,
+                handle: target.handle,
+                baseSha: start.headSha,
+                files: start.worktreeFiles!,
+                ...(target.isSameTask ? { isSameTask: target.isSameTask } : {}),
+                ...(target.maxBytes !== undefined ? { maxBytes: target.maxBytes } : {}),
+                ...(target.signal ? { signal: target.signal } : {}),
+              })
+            : start.headSha;
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        warnings.push(
+          `The saved commits couldn't be imported as commits (${reason}); the files were handed over as a patch instead.`,
+        );
+        commit = await buildStartCommit({ ...target, start });
+      }
+    } else {
+      commit = await buildStartCommit({ ...target, start });
+    }
     remoteBaseSha ??= start.baseSha;
     leftOut = [...leftOut, ...start.leftOut];
   }
   if (!commit || !remoteBaseSha) throw new Error("there is no snapshot.");
-  return { commit, remoteBaseSha, leftOut };
+  return { commit, remoteBaseSha, leftOut, warnings };
+}
+
+async function buildStartCommitFromFiles(params: {
+  sandbox: SandboxProvider;
+  handle: SandboxHandle;
+  baseSha: string;
+  files: PatchFile[];
+  isSameTask?: boolean;
+  maxBytes?: number;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const { sandbox, handle, baseSha, files, signal } = params;
+  if (files.length === 0) return baseSha;
+  const shell = createWorkspaceShell(sandbox, handle, signal);
+  try {
+    await sandbox.putFiles(handle, { [PATCH_FILE]: joinPatch(files, params) });
+    const tree = await writePatchedTree(shell, baseSha);
+    const date = "2000-01-01T00:00:00Z";
+    return await shell.run(
+      ["git", ...SNAPSHOT_IDENTITY, "commit-tree", tree, "-p", baseSha, "-m", "Files from the parent run"],
+      { env: { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } },
+    );
+  } finally {
+    await shell.cleanUp();
+  }
 }
 
 async function buildStartCommit(params: {
@@ -125,22 +212,17 @@ async function buildStartCommit(params: {
   maxBytes?: number;
   signal?: AbortSignal;
 }): Promise<string> {
-  const { sandbox, handle, start, signal } = params;
+  const { start } = params;
   if (!start.baseSha) throw new Error("the snapshot doesn't say which commit it's based on.");
-  if (start.files.length === 0) return start.baseSha;
-
-  const shell = createWorkspaceShell(sandbox, handle, signal);
-  try {
-    await sandbox.putFiles(handle, { [PATCH_FILE]: joinPatch(start.files, params) });
-    const tree = await writePatchedTree(shell, start.baseSha);
-    const date = "2000-01-01T00:00:00Z";
-    return await shell.run(
-      ["git", ...SNAPSHOT_IDENTITY, "commit-tree", tree, "-p", start.baseSha, "-m", "Files from the parent run"],
-      { env: { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } },
-    );
-  } finally {
-    await shell.cleanUp();
-  }
+  return buildStartCommitFromFiles({
+    sandbox: params.sandbox,
+    handle: params.handle,
+    baseSha: start.baseSha,
+    files: start.files,
+    ...(params.isSameTask ? { isSameTask: params.isSameTask } : {}),
+    ...(params.maxBytes !== undefined ? { maxBytes: params.maxBytes } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
 }
 
 /**
@@ -157,20 +239,25 @@ export async function startFromSnapshots(params: {
   isSameTask: boolean;
   maxBytes?: number;
   signal?: AbortSignal;
-}): Promise<{ repoMeta: HydrateRepoResult; leftOut: string[] }> {
+}): Promise<{ repoMeta: HydrateRepoResult; leftOut: string[]; warnings: string[] }> {
   const { repoMeta, ...source } = params;
   const { sandbox, handle, signal } = source;
   try {
-    const { commit, remoteBaseSha, leftOut } = await buildStartCommits(source);
+    const { commit, remoteBaseSha, leftOut, warnings } = await buildStartCommits(source);
     await createWorkspaceShell(sandbox, handle, signal).run([
       "git",
       "checkout",
       "--quiet",
+      "--force",
       "-B",
       repoMeta.workingBranch,
       commit,
     ]);
-    return { repoMeta: { ...repoMeta, baseSha: commit, startSha: commit, remoteBaseSha }, leftOut };
+    return {
+      repoMeta: { ...repoMeta, baseSha: commit, startSha: commit, remoteBaseSha },
+      leftOut,
+      warnings,
+    };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     const owner = source.isSameTask ? "the earlier stage's" : "its parent's";
@@ -214,6 +301,98 @@ type MergeOutcome =
     };
 
 /**
+ * Imports a child's saved commits into the parent's repository as real commits, preserving
+ * messages and DCO trailers. Fast-forwards when the parent is at or behind the child's base,
+ * cherry-picks in order when it has diverged, and returns false without leaving partial state
+ * when the commits can't be applied cleanly.
+ */
+async function tryApplyCommitBundle(params: {
+  artifacts: ArtifactStore;
+  sandbox: SandboxProvider;
+  handle: SandboxHandle;
+  changes: Handoff & { baseSha?: string };
+}): Promise<boolean> {
+  const { artifacts, sandbox, handle, changes } = params;
+  if (!changes.commitBundleKey || !changes.headSha || !changes.baseSha) return false;
+  const baseSha = changes.baseSha;
+  const childHead = changes.headSha;
+  const shell = createWorkspaceShell(sandbox, handle);
+  try {
+    const inside = await shell.attempt(["git", "rev-parse", "--is-inside-work-tree"]);
+    if (inside.exitCode !== 0 || inside.stdout.trim() !== "true") return false;
+    const savedHeadRes = await shell.attempt(["git", "rev-parse", "--verify", "HEAD"]);
+    if (savedHeadRes.exitCode !== 0) return false;
+    const parentHead = savedHeadRes.stdout.trim();
+    const hasBase = await shell.attempt(["git", "cat-file", "-e", `${baseSha}^{commit}`]);
+    if (hasBase.exitCode !== 0) return false;
+    await importSnapshotCommitBundle({
+      artifacts,
+      sandbox,
+      handle,
+      commitBundleKey: changes.commitBundleKey,
+      headSha: childHead,
+    });
+    const baseIsAncestor = await shell.attempt([
+      "git",
+      "merge-base",
+      "--is-ancestor",
+      baseSha,
+      childHead,
+    ]);
+    if (baseIsAncestor.exitCode !== 0) return false;
+
+    // Already applied, or the parent's branch contains the child's commits.
+    const alreadyContains = await shell.attempt([
+      "git",
+      "merge-base",
+      "--is-ancestor",
+      childHead,
+      parentHead,
+    ]);
+    if (alreadyContains.exitCode === 0) return true;
+
+    const parentIsAncestor = await shell.attempt([
+      "git",
+      "merge-base",
+      "--is-ancestor",
+      parentHead,
+      childHead,
+    ]);
+    if (parentIsAncestor.exitCode === 0) {
+      const ff = await shell.attempt(["git", "merge", "--ff-only", "--quiet", childHead]);
+      return ff.exitCode === 0;
+    }
+
+    const list = await shell.attempt([
+      "git",
+      "rev-list",
+      "--reverse",
+      `${baseSha}..${childHead}`,
+    ]);
+    if (list.exitCode !== 0) return false;
+    const commits = list.stdout.trim().split(/\s+/).filter(Boolean);
+    if (commits.length === 0) return false;
+    const picked = await shell.attempt(["git", ...SNAPSHOT_IDENTITY, "cherry-pick", ...commits]);
+    if (picked.exitCode === 0) return true;
+    // Only abort when git actually started a pick; a refusal caused by local staged changes leaves
+    // those staged files untouched for the existing patch path.
+    const nowHead = await shell.attempt(["git", "rev-parse", "--verify", "HEAD"]);
+    const inProgress = await shell.attempt(["git", "rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD"]);
+    if (
+      (nowHead.exitCode === 0 && nowHead.stdout.trim() !== parentHead) ||
+      inProgress.exitCode === 0
+    ) {
+      await shell.attempt(["git", "cherry-pick", "--abort"]);
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    await shell.cleanUp();
+  }
+}
+
+/**
  * Merges another run's changes into a workspace, as uncommitted changes. What is staged there stays
  * as it was. If anything conflicts, nothing changes unless `allowConflicts` is set. Then the
  * workspace gets both versions of everything that conflicts.
@@ -234,7 +413,6 @@ export async function mergeChanges(params: {
   maxBytes?: number;
 }): Promise<MergeOutcome> {
   const { artifacts, sandbox, handle, changes, startSnapshotKeys, label, who, isSameTask, maxBytes } = params;
-  const patch = joinPatch(changes.files, params);
 
   // The workspace can be in a new sandbox, whose repository may lack those files.
   await buildStartCommits({
@@ -245,6 +423,17 @@ export async function mergeChanges(params: {
     isSameTask,
     maxBytes,
   }).catch(() => {});
+
+  let effective = changes;
+  if (changes.commitBundleKey && changes.headSha && changes.baseSha) {
+    const applied = await tryApplyCommitBundle({ artifacts, sandbox, handle, changes });
+    if (applied) {
+      const worktreeFiles = changes.worktreeFiles ?? [];
+      if (worktreeFiles.length === 0) return { conflicts: [], moved: [] };
+      effective = { ...changes, baseSha: changes.headSha, files: worktreeFiles };
+    }
+  }
+  const patch = joinPatch(effective.files, params);
 
   const shell = createWorkspaceShell(sandbox, handle);
   /** Puts the workspace as it is now in the shell's own index. */
@@ -267,7 +456,7 @@ export async function mergeChanges(params: {
   try {
     await sandbox.putFiles(handle, { [PATCH_FILE]: patch });
     await stageWorkspace();
-    const base = changes.baseSha;
+    const base = effective.baseSha;
     const hasBase =
       base !== undefined &&
       (await shell.attempt(["git", "cat-file", "-e", `${base}^{commit}`])).exitCode === 0;
