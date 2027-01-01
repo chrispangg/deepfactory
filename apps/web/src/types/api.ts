@@ -1481,3 +1481,100 @@ export type PromoteFactoryPrResponse =
       branch?: string;
       existingPr?: FactoryEditPrSummary;
     };
+
+// Outbound webhook notifications (/api/v1/factories/:id/notifications)
+export type NotificationKind = "t3code" | "teams" | "generic";
+export type NotificationFormat = "t3code" | "teams" | "generic";
+export type NotificationDeliveryStatus =
+  | "pending"
+  | "delivering"
+  | "delivered"
+  | "failed"
+  | "dead";
+
+export interface NotificationDeliverySummary {
+  total: number;
+  pending: number;
+  delivered: number;
+  failed: number;
+  dead: number;
+}
+
+export interface NotificationDelivery {
+  id: string;
+  subscriptionId: string;
+  factoryId: string;
+  eventId: string;
+  eventType: string;
+  payloadJson: string;
+  status: NotificationDeliveryStatus;
+  attempt: number;
+  httpStatus: number | null;
+  error: string | null;
+  responseMs: number | null;
+  nextAttemptAt: string | null;
+  createdAt: string;
+  deliveredAt: string | null;
+}
+
+export interface NotificationSubscription {
+  id: string;
+  factoryId: string;
+  kind: NotificationKind;
+  name: string;
+  url: string;
+  format: NotificationFormat;
+  events: string[];
+  enabled: boolean;
+  hasSecret: boolean;
+  secretLast4: string | null;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  deliverySummary?: NotificationDeliverySummary;
+  lastDelivery?: Pick<
+    NotificationDelivery,
+    "id" | "eventType" | "status" | "httpStatus" | "attempt" | "error" | "responseMs" | "createdAt" | "deliveredAt"
+  > | null;
+}
+
+export interface NotificationSubscriptionListResponse {
+  subscriptions: NotificationSubscription[];
+  notifications?: NotificationSubscription[];
+}
+
+export interface NotificationCreateRequest {
+  kind: NotificationKind;
+  name: string;
+  url: string;
+  format?: NotificationFormat;
+  events?: string[];
+  enabled?: boolean;
+  secret?: string;
+}
+
+export interface NotificationUpdateRequest {
+  name?: string;
+  url?: string;
+  events?: string[];
+  enabled?: boolean;
+  secret?: string;
+  rotateSecret?: boolean;
+}
+
+export interface NotificationMutationResponse {
+  subscription: NotificationSubscription;
+  /** Present only on create / secret rotation, shown once. */
+  secret?: string;
+}
+
+export interface NotificationDeliveryListResponse {
+  subscriptionId: string;
+  deliveries: NotificationDelivery[];
+}
+
+export interface NotificationDeliveryActionResponse {
+  delivery: NotificationDelivery;
+  id: string;
+  status: NotificationDeliveryStatus;
+}

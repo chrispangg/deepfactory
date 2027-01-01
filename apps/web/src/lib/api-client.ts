@@ -78,6 +78,12 @@ import type {
   TeamMemberRecord,
   TeamRecord,
   InvitationScope,
+  NotificationCreateRequest,
+  NotificationDeliveryActionResponse,
+  NotificationDeliveryListResponse,
+  NotificationMutationResponse,
+  NotificationSubscriptionListResponse,
+  NotificationUpdateRequest,
 } from "@/types/api";
 
 export type AuthRole =
@@ -1188,6 +1194,49 @@ export const api = {
         method: "POST",
         body: JSON.stringify(body),
       },
+    ),
+
+  // Outbound webhook notifications (/api/v1/factories/:id/notifications)
+  listNotifications: (factoryId: string) =>
+    requestJson<NotificationSubscriptionListResponse>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/notifications`,
+    ),
+  createNotification: (factoryId: string, body: NotificationCreateRequest) =>
+    requestJson<NotificationMutationResponse>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/notifications`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  updateNotification: (
+    factoryId: string,
+    subscriptionId: string,
+    body: NotificationUpdateRequest,
+  ) =>
+    requestJson<NotificationMutationResponse>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/notifications/${encodeURIComponent(subscriptionId)}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+    ),
+  deleteNotification: (factoryId: string, subscriptionId: string) =>
+    requestJson<{ ok: boolean; deleted: boolean; id: string }>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/notifications/${encodeURIComponent(subscriptionId)}`,
+      { method: "DELETE" },
+    ),
+  testNotification: (factoryId: string, subscriptionId: string) =>
+    requestJson<NotificationDeliveryActionResponse>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/notifications/${encodeURIComponent(subscriptionId)}/test`,
+      { method: "POST" },
+    ),
+  listNotificationDeliveries: (
+    factoryId: string,
+    subscriptionId: string,
+    limit = 20,
+  ) =>
+    requestJson<NotificationDeliveryListResponse>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/notifications/${encodeURIComponent(subscriptionId)}/deliveries?limit=${encodeURIComponent(String(limit))}`,
+    ),
+  replayNotificationDelivery: (deliveryId: string) =>
+    requestJson<NotificationDeliveryActionResponse>(
+      `/api/v1/notifications/deliveries/${encodeURIComponent(deliveryId)}/replay`,
+      { method: "POST" },
     ),
 };
 

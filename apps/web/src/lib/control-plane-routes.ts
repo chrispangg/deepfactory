@@ -4,6 +4,14 @@ export const SETTINGS_ROUTE = "/settings";
 
 export const ACCESS_ROUTE = "/settings/factories";
 
+export const NOTIFICATIONS_ROUTE = "/settings/notifications";
+
+/** Settings → Notifications scoped to one Factory (static-export safe query parameter). */
+export function notificationsRoute(factoryId?: string | null): string {
+  if (!factoryId) return NOTIFICATIONS_ROUTE;
+  return `${NOTIFICATIONS_ROUTE}?${new URLSearchParams({ factory: factoryId }).toString()}`;
+}
+
 export const ADMIN_ROUTES = {
   factory: "/settings/admin/factory",
   users: "/settings/admin/users",

@@ -727,6 +727,55 @@ export const scopedInvitations = sqliteTable(
   ],
 );
 
+export const notificationSubscriptions = sqliteTable(
+  "notification_subscriptions",
+  {
+    id: text("id").primaryKey(),
+    factoryId: text("factory_id")
+      .notNull()
+      .references(() => factories.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    name: text("name").notNull(),
+    url: text("url").notNull(),
+    secretCiphertext: text("secret_ciphertext"),
+    secretLast4: text("secret_last4"),
+    eventsJson: text("events_json").notNull(),
+    format: text("format").notNull(),
+    enabled: integer("enabled").notNull().default(1),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [index("idx_notification_subscriptions_factory").on(t.factoryId, t.createdAt)],
+);
+
+export const notificationDeliveries = sqliteTable(
+  "notification_deliveries",
+  {
+    id: text("id").primaryKey(),
+    subscriptionId: text("subscription_id")
+      .notNull()
+      .references(() => notificationSubscriptions.id, { onDelete: "cascade" }),
+    factoryId: text("factory_id").notNull(),
+    eventId: text("event_id").notNull(),
+    eventType: text("event_type").notNull(),
+    payloadJson: text("payload_json").notNull(),
+    status: text("status").notNull().default("pending"),
+    attempt: integer("attempt").notNull().default(0),
+    httpStatus: integer("http_status"),
+    error: text("error"),
+    responseMs: integer("response_ms"),
+    nextAttemptAt: text("next_attempt_at"),
+    createdAt: text("created_at").notNull(),
+    deliveredAt: text("delivered_at"),
+  },
+  (t) => [
+    uniqueIndex("idx_notification_deliveries_sub_event").on(t.subscriptionId, t.eventId),
+    index("idx_notification_deliveries_sub_created").on(t.subscriptionId, t.createdAt),
+    index("idx_notification_deliveries_status_next").on(t.status, t.nextAttemptAt),
+  ],
+);
+
 export const betterAuthSchema = {
   user: authUsers,
   session: authSessions,

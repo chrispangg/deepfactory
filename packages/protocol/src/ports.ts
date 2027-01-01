@@ -1251,6 +1251,141 @@ export interface WebhookDeliveryRecord {
   receivedAt: string;
 }
 
+// ---------------------------------------------------------------------------
+// Outbound Webhook Notifications
+// ---------------------------------------------------------------------------
+
+export type NotificationKind = "t3code" | "teams" | "generic";
+export type NotificationFormat = "t3code" | "teams" | "generic";
+
+export type NotificationEventType =
+  | "run_updated"
+  | "blueprint_run_created"
+  | "blueprint_run_updated"
+  | "task_updated"
+  | "gate_opened"
+  | "gate_answered"
+  | "question_opened"
+  | "question_answered"
+  | "library_document_updated"
+  | "factory_updated"
+  | "scores_updated"
+  | "notification.test";
+
+export interface NotificationSubscriptionRecord {
+  id: string;
+  factoryId: string;
+  kind: NotificationKind;
+  name: string;
+  url: string;
+  /** AEAD ciphertext, or null when the destination has no signing secret (Teams). */
+  secretCiphertext?: string | null;
+  /** Last 4 characters of the plaintext secret, for display only. */
+  secretLast4?: string | null;
+  events: string[];
+  format: NotificationFormat;
+  enabled: boolean;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NotificationSubscriptionInput {
+  id: string;
+  factoryId: string;
+  kind: NotificationKind;
+  name: string;
+  url: string;
+  secretCiphertext?: string | null;
+  secretLast4?: string | null;
+  events: string[];
+  format: NotificationFormat;
+  enabled?: boolean;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface NotificationSubscriptionPatch {
+  name?: string;
+  url?: string;
+  secretCiphertext?: string | null;
+  secretLast4?: string | null;
+  events?: string[];
+  enabled?: boolean;
+  updatedAt?: string;
+}
+
+export type NotificationDeliveryStatus =
+  | "pending"
+  | "delivering"
+  | "delivered"
+  | "failed"
+  | "dead";
+
+export interface NotificationDeliveryRecord {
+  id: string;
+  subscriptionId: string;
+  factoryId: string;
+  eventId: string;
+  eventType: string;
+  /** Redacted rendered body (the exact JSON sent for the destination format). */
+  payloadJson: string;
+  status: NotificationDeliveryStatus;
+  attempt: number;
+  httpStatus?: number | null;
+  error?: string | null;
+  responseMs?: number | null;
+  nextAttemptAt?: string | null;
+  createdAt: string;
+  deliveredAt?: string | null;
+}
+
+export interface NotificationDeliveryInput {
+  id: string;
+  subscriptionId: string;
+  factoryId: string;
+  eventId: string;
+  eventType: string;
+  payloadJson: string;
+  status?: NotificationDeliveryStatus;
+  attempt?: number;
+  httpStatus?: number | null;
+  error?: string | null;
+  responseMs?: number | null;
+  nextAttemptAt?: string | null;
+  createdAt: string;
+  deliveredAt?: string | null;
+}
+
+export interface NotificationDeliveryFailure {
+  attempt: number;
+  status: "failed" | "dead";
+  httpStatus?: number | null;
+  error?: string | null;
+  responseMs?: number | null;
+  nextAttemptAt?: string | null;
+}
+
+export interface NotificationDeliveryCompletion {
+  httpStatus?: number | null;
+  responseMs?: number | null;
+  deliveredAt: string;
+}
+
+/**
+ * Canonical outbound event delivered to external notification subscribers.
+ * Uses the same vocabulary as the schema=2 Control Plane SSE stream.
+ */
+export interface CanonicalOutboundEvent {
+  id: string;
+  type: NotificationEventType;
+  occurredAt: string;
+  factoryId: string;
+  sequence: number;
+  data: Record<string, unknown>;
+}
+
 export interface IdempotencyKeyRecord {
   /** Scoped principal identity (auth user/role/factories or credential fingerprint). */
   principal: string;
@@ -1719,6 +1854,44 @@ export interface StateStore {
   /** Lists recent recorded webhook deliveries (most recent first). */
   listWebhookDeliveries?(limit?: number): Promise<WebhookDeliveryRecord[]>;
 
+  // Outbound webhook notifications (SQLite and PostgreSQL stores implement these).
+  createNotificationSubscription(
+    input: NotificationSubscriptionInput,
+  ): Promise<NotificationSubscriptionRecord>;
+  listNotificationSubscriptions(factoryId: string): Promise<NotificationSubscriptionRecord[]>;
+  getNotificationSubscription(id: string): Promise<NotificationSubscriptionRecord | null>;
+  updateNotificationSubscription(
+    id: string,
+    patch: NotificationSubscriptionPatch,
+  ): Promise<NotificationSubscriptionRecord | null>;
+  deleteNotificationSubscription(id: string): Promise<boolean>;
+  enqueueNotificationDelivery(
+    input: NotificationDeliveryInput,
+  ): Promise<NotificationDeliveryRecord>;
+  claimDueNotificationDeliveries(
+    now: string,
+    limit?: number,
+  ): Promise<NotificationDeliveryRecord[]>;
+  completeNotificationDelivery(
+    id: string,
+    completion: NotificationDeliveryCompletion,
+  ): Promise<NotificationDeliveryRecord | null>;
+  failNotificationDelivery(
+    id: string,
+    failure: NotificationDeliveryFailure,
+  ): Promise<NotificationDeliveryRecord | null>;
+  listNotificationDeliveries(
+    subscriptionId: string,
+    limit?: number,
+  ): Promise<NotificationDeliveryRecord[]>;
+  getNotificationDelivery(id: string): Promise<NotificationDeliveryRecord | null>;
+  replayNotificationDelivery(
+    id: string,
+    now: string,
+  ): Promise<NotificationDeliveryRecord | null>;
+  /** Atomically increments and returns the per-Factory outbound event sequence. */
+  nextNotificationSequence?(factoryId: string): Promise<number>;
+
   createFactory(
     factory: Omit<FactoryRecord, "version" | "wakeCountWindow"> & { wakeCountWindow?: number },
   ): Promise<FactoryRecord>;
@@ -1915,6 +2088,13 @@ export interface NormalizedTriggerEvent {
 export interface TriggerIngress {
   readonly provider: string;
   verifyAndNormalize(req: IncomingHttpRequest): Promise<NormalizedTriggerEvent | null>;
+}
+
+/** Outbound event delivery port: captures canonical events and delivers signed webhooks. */
+export interface EventWebhookDispatcher {
+  readonly id: string;
+  enqueue(events: CanonicalOutboundEvent[]): Promise<void>;
+  deliverDue(now?: Date, limit?: number): Promise<number>;
 }
 
 // ---------------------------------------------------------------------------

@@ -60,6 +60,13 @@ import type {
   UserQuestionRecord,
   WebhookDeliveryRecord,
   IdempotencyKeyRecord,
+  NotificationSubscriptionRecord,
+  NotificationSubscriptionInput,
+  NotificationSubscriptionPatch,
+  NotificationDeliveryRecord,
+  NotificationDeliveryInput,
+  NotificationDeliveryFailure,
+  NotificationDeliveryCompletion,
   PageCursor,
   FactoryDefinitionMode,
   FactoryKind,
@@ -646,6 +653,43 @@ CREATE TABLE IF NOT EXISTS scoped_invitations (
 );
 CREATE INDEX IF NOT EXISTS idx_scoped_invitations_target ON scoped_invitations (target_type, target_id);
 CREATE INDEX IF NOT EXISTS idx_scoped_invitations_email ON scoped_invitations (email);
+
+CREATE TABLE IF NOT EXISTS notification_subscriptions (
+  id TEXT PRIMARY KEY,
+  factory_id TEXT NOT NULL REFERENCES factories(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  secret_ciphertext TEXT,
+  secret_last4 TEXT,
+  events_json TEXT NOT NULL,
+  format TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notification_subscriptions_factory ON notification_subscriptions (factory_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+  id TEXT PRIMARY KEY,
+  subscription_id TEXT NOT NULL REFERENCES notification_subscriptions(id) ON DELETE CASCADE,
+  factory_id TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempt INTEGER NOT NULL DEFAULT 0,
+  http_status INTEGER,
+  error TEXT,
+  response_ms INTEGER,
+  next_attempt_at TEXT,
+  created_at TEXT NOT NULL,
+  delivered_at TEXT,
+  UNIQUE (subscription_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_notification_deliveries_sub_created ON notification_deliveries (subscription_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notification_deliveries_status_next ON notification_deliveries (status, next_attempt_at);
 `;
 
 const EXTRA_FACTORY_COLUMNS: Array<[string, string]> = [
@@ -2046,6 +2090,43 @@ function createSqliteTenancyStore(sqlite: Database): TenancyStore {
     },
   };
   return store;
+}
+
+function mapNotificationSubscriptionRow(row: Record<string, unknown>): NotificationSubscriptionRecord {
+  return {
+    id: String(row.id),
+    factoryId: String(row.factory_id),
+    kind: String(row.kind) as NotificationSubscriptionRecord["kind"],
+    name: String(row.name),
+    url: String(row.url),
+    secretCiphertext: row.secret_ciphertext == null ? null : String(row.secret_ciphertext),
+    secretLast4: row.secret_last4 == null ? null : String(row.secret_last4),
+    events: JSON.parse(String(row.events_json)) as string[],
+    format: String(row.format) as NotificationSubscriptionRecord["format"],
+    enabled: Number(row.enabled) !== 0,
+    ...(row.created_by == null ? {} : { createdBy: String(row.created_by) }),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapNotificationDeliveryRow(row: Record<string, unknown>): NotificationDeliveryRecord {
+  return {
+    id: String(row.id),
+    subscriptionId: String(row.subscription_id),
+    factoryId: String(row.factory_id),
+    eventId: String(row.event_id),
+    eventType: String(row.event_type),
+    payloadJson: String(row.payload_json),
+    status: String(row.status) as NotificationDeliveryRecord["status"],
+    attempt: Number(row.attempt),
+    httpStatus: row.http_status == null ? null : Number(row.http_status),
+    error: row.error == null ? null : String(row.error),
+    responseMs: row.response_ms == null ? null : Number(row.response_ms),
+    nextAttemptAt: row.next_attempt_at == null ? null : String(row.next_attempt_at),
+    createdAt: String(row.created_at),
+    deliveredAt: row.delivered_at == null ? null : String(row.delivered_at),
+  };
 }
 
 export class SqliteStateStore implements StateStore {
@@ -4958,5 +5039,251 @@ export class SqliteStateStore implements StateStore {
       };
     });
     return tx.immediate();
+  }
+
+  async createNotificationSubscription(
+    input: NotificationSubscriptionInput,
+  ): Promise<NotificationSubscriptionRecord> {
+    const createdAt = normalizeIso(input.createdAt);
+    const updatedAt = normalizeIso(input.updatedAt ?? input.createdAt);
+    this.sqlite
+      .query(
+        `INSERT INTO notification_subscriptions
+         (id, factory_id, kind, name, url, secret_ciphertext, secret_last4, events_json, format, enabled, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.factoryId,
+        input.kind,
+        input.name,
+        input.url,
+        input.secretCiphertext ?? null,
+        input.secretLast4 ?? null,
+        JSON.stringify(input.events),
+        input.format,
+        input.enabled === false ? 0 : 1,
+        input.createdBy ?? null,
+        createdAt,
+        updatedAt,
+      );
+    return (await this.getNotificationSubscription(input.id))!;
+  }
+
+  async listNotificationSubscriptions(factoryId: string): Promise<NotificationSubscriptionRecord[]> {
+    const rows = this.sqlite
+      .query<Record<string, unknown>, [string]>(
+        `SELECT * FROM notification_subscriptions WHERE factory_id = ? ORDER BY created_at DESC, id DESC`,
+      )
+      .all(factoryId);
+    return rows.map(mapNotificationSubscriptionRow);
+  }
+
+  async getNotificationSubscription(id: string): Promise<NotificationSubscriptionRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string]>(
+        `SELECT * FROM notification_subscriptions WHERE id = ? LIMIT 1`,
+      )
+      .get(id);
+    return row ? mapNotificationSubscriptionRow(row) : null;
+  }
+
+  async updateNotificationSubscription(
+    id: string,
+    patch: NotificationSubscriptionPatch,
+  ): Promise<NotificationSubscriptionRecord | null> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    if (patch.name !== undefined) {
+      sets.push("name = ?");
+      params.push(patch.name);
+    }
+    if (patch.url !== undefined) {
+      sets.push("url = ?");
+      params.push(patch.url);
+    }
+    if (patch.secretCiphertext !== undefined) {
+      sets.push("secret_ciphertext = ?");
+      params.push(patch.secretCiphertext);
+    }
+    if (patch.secretLast4 !== undefined) {
+      sets.push("secret_last4 = ?");
+      params.push(patch.secretLast4);
+    }
+    if (patch.events !== undefined) {
+      sets.push("events_json = ?");
+      params.push(JSON.stringify(patch.events));
+    }
+    if (patch.enabled !== undefined) {
+      sets.push("enabled = ?");
+      params.push(patch.enabled ? 1 : 0);
+    }
+    sets.push("updated_at = ?");
+    params.push(normalizeIso(patch.updatedAt ?? new Date().toISOString()));
+    params.push(id);
+    const res = this.sqlite
+      .query(`UPDATE notification_subscriptions SET ${sets.join(", ")} WHERE id = ?`)
+      .run(...(params as never[]));
+    if (res.changes === 0) return null;
+    return this.getNotificationSubscription(id);
+  }
+
+  async deleteNotificationSubscription(id: string): Promise<boolean> {
+    const res = this.sqlite
+      .query(`DELETE FROM notification_subscriptions WHERE id = ?`)
+      .run(id);
+    return res.changes > 0;
+  }
+
+  async enqueueNotificationDelivery(
+    input: NotificationDeliveryInput,
+  ): Promise<NotificationDeliveryRecord> {
+    const createdAt = normalizeIso(input.createdAt);
+    this.sqlite
+      .query(
+        `INSERT OR IGNORE INTO notification_deliveries
+         (id, subscription_id, factory_id, event_id, event_type, payload_json, status, attempt, http_status, error, response_ms, next_attempt_at, created_at, delivered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.subscriptionId,
+        input.factoryId,
+        input.eventId,
+        input.eventType,
+        input.payloadJson,
+        input.status ?? "pending",
+        input.attempt ?? 0,
+        input.httpStatus ?? null,
+        input.error ?? null,
+        input.responseMs ?? null,
+        input.nextAttemptAt ?? null,
+        createdAt,
+        input.deliveredAt ?? null,
+      );
+    const existing = this.sqlite
+      .query<Record<string, unknown>, [string, string]>(
+        `SELECT * FROM notification_deliveries WHERE subscription_id = ? AND event_id = ? LIMIT 1`,
+      )
+      .get(input.subscriptionId, input.eventId);
+    return mapNotificationDeliveryRow(existing!);
+  }
+
+  async claimDueNotificationDeliveries(
+    now: string,
+    limit = 20,
+  ): Promise<NotificationDeliveryRecord[]> {
+    const nowIso = normalizeIso(now);
+    const tx = this.sqlite.transaction(() => {
+      const rows = this.sqlite
+        .query<Record<string, unknown>, [string, string, number]>(
+          `SELECT * FROM notification_deliveries
+           WHERE (status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?))
+              OR (status = 'failed' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?)
+           ORDER BY created_at ASC, id ASC
+           LIMIT ?`,
+        )
+        .all(nowIso, nowIso, limit);
+      if (rows.length === 0) return [] as NotificationDeliveryRecord[];
+      const update = this.sqlite.query(
+        `UPDATE notification_deliveries SET status = 'delivering' WHERE id = ?`,
+      );
+      for (const row of rows) update.run(String(row.id));
+      return rows.map((row) => ({ ...mapNotificationDeliveryRow(row), status: "delivering" as const }));
+    });
+    return tx.immediate();
+  }
+
+  async completeNotificationDelivery(
+    id: string,
+    completion: NotificationDeliveryCompletion,
+  ): Promise<NotificationDeliveryRecord | null> {
+    const res = this.sqlite
+      .query(
+        `UPDATE notification_deliveries
+         SET status = 'delivered', http_status = ?, response_ms = ?, error = NULL,
+             next_attempt_at = NULL, delivered_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        completion.httpStatus ?? null,
+        completion.responseMs ?? null,
+        normalizeIso(completion.deliveredAt),
+        id,
+      );
+    if (res.changes === 0) return null;
+    return this.getNotificationDelivery(id);
+  }
+
+  async failNotificationDelivery(
+    id: string,
+    failure: NotificationDeliveryFailure,
+  ): Promise<NotificationDeliveryRecord | null> {
+    const res = this.sqlite
+      .query(
+        `UPDATE notification_deliveries
+         SET status = ?, attempt = ?, http_status = ?, error = ?, response_ms = ?, next_attempt_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        failure.status,
+        failure.attempt,
+        failure.httpStatus ?? null,
+        failure.error ?? null,
+        failure.responseMs ?? null,
+        failure.nextAttemptAt ?? null,
+        id,
+      );
+    if (res.changes === 0) return null;
+    return this.getNotificationDelivery(id);
+  }
+
+  async listNotificationDeliveries(
+    subscriptionId: string,
+    limit = 20,
+  ): Promise<NotificationDeliveryRecord[]> {
+    const rows = this.sqlite
+      .query<Record<string, unknown>, [string, number]>(
+        `SELECT * FROM notification_deliveries WHERE subscription_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+      )
+      .all(subscriptionId, limit);
+    return rows.map(mapNotificationDeliveryRow);
+  }
+
+  async getNotificationDelivery(id: string): Promise<NotificationDeliveryRecord | null> {
+    const row = this.sqlite
+      .query<Record<string, unknown>, [string]>(
+        `SELECT * FROM notification_deliveries WHERE id = ? LIMIT 1`,
+      )
+      .get(id);
+    return row ? mapNotificationDeliveryRow(row) : null;
+  }
+
+  async replayNotificationDelivery(
+    id: string,
+    now: string,
+  ): Promise<NotificationDeliveryRecord | null> {
+    const res = this.sqlite
+      .query(
+        `UPDATE notification_deliveries
+         SET status = 'pending', attempt = 0, http_status = NULL, error = NULL,
+             response_ms = NULL, next_attempt_at = ?, delivered_at = NULL
+         WHERE id = ? AND status IN ('failed', 'dead')`,
+      )
+      .run(normalizeIso(now), id);
+    if (res.changes === 0) return null;
+    return this.getNotificationDelivery(id);
+  }
+
+  async nextNotificationSequence(factoryId: string): Promise<number> {
+    const key = `notification_sequence:${factoryId}`;
+    const row = this.sqlite
+      .query<{ value: string }, [string]>(
+        `INSERT INTO settings (name, value) VALUES (?, '1')
+         ON CONFLICT(name) DO UPDATE SET value = CAST(CAST(settings.value AS INTEGER) + 1 AS TEXT)
+         RETURNING value`,
+      )
+      .get(key);
+    return Number(row!.value);
   }
 }

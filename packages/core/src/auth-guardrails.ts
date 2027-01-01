@@ -794,6 +794,7 @@ export type FactoryCapability =
   | "manageRuns"
   | "manageLibrary"
   | "messageManager"
+  | "manageNotifications"
   | "answerGate"
   | "createFactory";
 
@@ -815,6 +816,7 @@ const FACTORY_ROLE_CAPABILITIES: Record<FactoryRole, ReadonlySet<FactoryCapabili
     "manageRuns",
     "manageLibrary",
     "messageManager",
+    "manageNotifications",
     "answerGate",
   ]),
   manager: new Set([
@@ -823,6 +825,7 @@ const FACTORY_ROLE_CAPABILITIES: Record<FactoryRole, ReadonlySet<FactoryCapabili
     "manageRuns",
     "manageLibrary",
     "messageManager",
+    "manageNotifications",
   ]),
   approver: new Set(["read", "answerGate"]),
   viewer: new Set(["read"]),

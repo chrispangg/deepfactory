@@ -2908,6 +2908,12 @@ async function runCommand(argv: string[], io: CliIo, exitMode: ExitMode): Promis
       secretProvider: rt.secretProvider,
       providerCredentials: rt.providerCredentials,
       repoFactories: rt.repoFactories,
+      notifications: {
+        ...rt.profile.notifications,
+        secretsDir: rt.profile.notifications?.secretsDir
+          ? resolve(factoryDir, rt.profile.notifications.secretsDir)
+          : join(factoryDir, ".factory", "notification-secrets"),
+      },
       eventBus,
       staticDir,
       runtimeInfo: rt.runtimeInfo,

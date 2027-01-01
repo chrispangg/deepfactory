@@ -37,6 +37,11 @@ import type {
   FactoryUpdatePatch,
   RunKind,
   PageCursor,
+  NotificationDeliveryRecord,
+  NotificationFormat,
+  NotificationKind,
+  NotificationSubscriptionRecord,
+  CanonicalOutboundEvent,
 } from "@deepagentsdk/factory-protocol";
 import {
   decodePageCursor,
@@ -158,6 +163,30 @@ import {
   type BlueprintRunSessionSummary,
 } from "./task-sessions.ts";
 import { verifyAndNormalizeGitHubWebhook, verifyCustomWebhook } from "./webhook-ingress.ts";
+import {
+  buildOutboundEventData,
+  defaultEventsForKind,
+  defaultFormatForKind,
+  isKnownNotificationFormat,
+  isRunUpdatedTransition,
+  isSubscribableEventType,
+  NOTIFICATION_EVENT_TYPES,
+  NotificationUrlError,
+  NotificationValidationError,
+  redactWebhookUrl,
+  validateNotificationUrl,
+  WebhookEventDispatcher,
+  type HostResolver,
+  type WebhookFetchLike,
+} from "./webhook-dispatcher.ts";
+import {
+  generateNotificationSecret,
+  NotificationSecretError,
+  NotificationSecretStore,
+  notificationSecretLast4,
+  validateNotificationSecret,
+} from "./notification-secrets.ts";
+import type { RuntimeNotificationsConfig } from "./runtime-config.ts";
 import {
   normalizeFactoryLibraryPath,
   normalizeFactoryLibraryPrefix,
@@ -793,6 +822,17 @@ export interface ControlPlaneDeps {
   publicUrl?: string;
   /** Makes the app warn that anyone who can reach the server can use it. */
   signInNotSetUp?: boolean;
+  /** Global outbound notification flags (runtime.yaml `notifications`). */
+  notifications?: RuntimeNotificationsConfig;
+  /** Override the notification secret store (defaults to `notifications.secretsDir`). */
+  notificationSecretStore?: NotificationSecretStore;
+  /** Override the outbound dispatcher (used by `startControlPlaneServer` and tests). */
+  eventWebhookDispatcher?: WebhookEventDispatcher;
+  /** For tests: injects fetch and DNS resolution for outbound webhook deliveries. */
+  notificationFetch?: WebhookFetchLike;
+  notificationResolveHost?: HostResolver;
+  /** Worker delivery poll interval (default 5000ms). */
+  notificationDeliveryIntervalMs?: number;
 }
 
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -834,6 +874,176 @@ function jsonResponse(
       ...extraHeaders,
     },
   });
+}
+
+function notificationsAllowed(deps: ControlPlaneDeps): boolean {
+  return deps.notifications?.enabled !== false;
+}
+
+function notificationSecretStoreFor(deps: ControlPlaneDeps): NotificationSecretStore {
+  if (deps.notificationSecretStore) return deps.notificationSecretStore;
+  return new NotificationSecretStore({
+    dir: deps.notifications?.secretsDir ?? ".factory/notification-secrets",
+  });
+}
+
+function notificationDispatcherFor(
+  deps: ControlPlaneDeps,
+  stateStore: StateStore,
+  secretStore: NotificationSecretStore,
+): WebhookEventDispatcher {
+  if (deps.eventWebhookDispatcher) return deps.eventWebhookDispatcher;
+  const fallbackRedactors = [new SecretRedactor(), ...(deps.secretRedactor ? [deps.secretRedactor] : [])];
+  return new WebhookEventDispatcher({
+    stateStore,
+    secretStore,
+    allowPrivateTargets: deps.notifications?.allowPrivateTargets === true,
+    ...(deps.notificationFetch ? { fetchImpl: deps.notificationFetch } : {}),
+    ...(deps.notificationResolveHost ? { resolveHost: deps.notificationResolveHost } : {}),
+    ...(deps.publicUrl ? { controlPlaneUrl: deps.publicUrl } : {}),
+    redactText: (text) => fallbackRedactors.reduce((acc, r) => r.redactString(acc), text),
+  });
+}
+
+function publicNotificationSubscription(
+  subscription: NotificationSubscriptionRecord,
+  summary?: { total: number; pending: number; delivered: number; failed: number; dead: number },
+  lastDelivery?: NotificationDeliveryRecord | null,
+): Record<string, unknown> {
+  const teams = subscription.kind === "teams" || subscription.format === "teams";
+  return {
+    id: subscription.id,
+    factoryId: subscription.factoryId,
+    kind: subscription.kind,
+    name: subscription.name,
+    url: teams ? redactWebhookUrl(subscription.url) : subscription.url,
+    format: subscription.format,
+    events: subscription.events,
+    enabled: subscription.enabled,
+    hasSecret: Boolean(subscription.secretCiphertext),
+    secretLast4: subscription.secretLast4 ?? null,
+    ...(subscription.createdBy ? { createdBy: subscription.createdBy } : {}),
+    createdAt: subscription.createdAt,
+    updatedAt: subscription.updatedAt,
+    ...(summary ? { deliverySummary: summary } : {}),
+    ...(lastDelivery
+      ? {
+          lastDelivery: {
+            id: lastDelivery.id,
+            eventType: lastDelivery.eventType,
+            status: lastDelivery.status,
+            httpStatus: lastDelivery.httpStatus ?? null,
+            attempt: lastDelivery.attempt,
+            error: lastDelivery.error ?? null,
+            responseMs: lastDelivery.responseMs ?? null,
+            createdAt: lastDelivery.createdAt,
+            deliveredAt: lastDelivery.deliveredAt ?? null,
+          },
+        }
+      : {}),
+  };
+}
+
+function publicNotificationDelivery(delivery: NotificationDeliveryRecord): Record<string, unknown> {
+  return {
+    id: delivery.id,
+    subscriptionId: delivery.subscriptionId,
+    factoryId: delivery.factoryId,
+    eventId: delivery.eventId,
+    eventType: delivery.eventType,
+    payloadJson: delivery.payloadJson,
+    status: delivery.status,
+    attempt: delivery.attempt,
+    httpStatus: delivery.httpStatus ?? null,
+    error: delivery.error ?? null,
+    responseMs: delivery.responseMs ?? null,
+    nextAttemptAt: delivery.nextAttemptAt ?? null,
+    createdAt: delivery.createdAt,
+    deliveredAt: delivery.deliveredAt ?? null,
+  };
+}
+
+function logNotificationAudit(
+  action: string,
+  details: {
+    factoryId: string;
+    subscriptionId: string;
+    actor?: string;
+    kind?: string;
+    url?: string;
+  },
+): void {
+  // Structured, redacted audit line: never includes secrets or URL query strings.
+  const line = {
+    audit: "notification_subscription",
+    action,
+    factoryId: details.factoryId,
+    subscriptionId: details.subscriptionId,
+    ...(details.actor ? { actor: details.actor } : {}),
+    ...(details.kind ? { kind: details.kind } : {}),
+    ...(details.url ? { destination: redactWebhookUrl(details.url) } : {}),
+    at: new Date().toISOString(),
+  };
+  console.info(JSON.stringify(line));
+}
+
+function parseNotificationKind(raw: unknown): NotificationKind | null {
+  if (raw === undefined || raw === null || raw === "") return "t3code";
+  return raw === "t3code" || raw === "teams" || raw === "generic" ? raw : null;
+}
+
+function parseNotificationEvents(
+  raw: unknown,
+  kind: NotificationKind,
+): { ok: true; events: string[] } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, events: defaultEventsForKind(kind) };
+  }
+  if (!Array.isArray(raw)) return { ok: false, error: "Field 'events' must be an array of event names or ['*']." };
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string" || !item.trim()) {
+      return { ok: false, error: "Each entry in 'events' must be a non-empty string." };
+    }
+    const name = item.trim();
+    if (name !== "*" && !(NOTIFICATION_EVENT_TYPES as readonly string[]).includes(name)) {
+      return { ok: false, error: `Unknown notification event '${name}'.` };
+    }
+    seen.add(name);
+  }
+  if (seen.size === 0) return { ok: false, error: "Field 'events' must select at least one event (or ['*'])." };
+  if (seen.has("*")) return { ok: true, events: ["*"] };
+  return { ok: true, events: [...seen] };
+}
+
+function notificationErrorResponse(error: unknown): Response {
+  if (error instanceof NotificationUrlError) {
+    return jsonResponse({ error: error.message, code: error.code }, 400);
+  }
+  if (error instanceof NotificationValidationError) {
+    return jsonResponse({ error: error.message, code: error.code }, 400);
+  }
+  if (error instanceof NotificationSecretError) {
+    return jsonResponse({ error: error.message, code: "INVALID_NOTIFICATION_SECRET" }, 400);
+  }
+  return jsonResponse({ error: error instanceof Error ? error.message : String(error) }, 400);
+}
+
+async function readNotificationJson(req: Request): Promise<Record<string, unknown>> {
+  const text = await req.text();
+  if (!text.trim()) return {};
+  const parsed = JSON.parse(text) as unknown;
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new NotificationValidationError("Request body must be a JSON object.", "INVALID_BODY");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function notificationFactoryNotConfigured(): Response {
+  return jsonResponse(
+    { error: "Outbound notifications are disabled on this server.", code: "NOTIFICATIONS_DISABLED" },
+    404,
+  );
 }
 
 /** A request that couldn't start something. Says which problems a repo's factory has, if it was that. */
@@ -1685,9 +1895,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
   const authConfig = accounts.config;
   const repoFactories = deps.repoFactories?.withSignIn(authConfig.enabled);
   const coordinatorEnabled = deps.enableCoordinator !== false;
-  const apiFeatures: string[] = coordinatorEnabled
-    ? [...BASE_API_FEATURES, "manager", "foreman"]
-    : [...BASE_API_FEATURES];
+  const notificationsEnabled = notificationsAllowed(deps);
+  const apiFeatures: string[] = [
+    ...(coordinatorEnabled ? [...BASE_API_FEATURES, "manager", "foreman"] : [...BASE_API_FEATURES]),
+    ...(notificationsEnabled ? ["notifications"] : []),
+  ];
+  const notificationSecretStore = notificationSecretStoreFor(deps);
+  const notificationDispatcher = notificationDispatcherFor(
+    deps,
+    deps.stateStore,
+    notificationSecretStore,
+  );
   const providerHarnessIds = [
     ...new Set([...HARNESS_OPTIONS.map((harness) => harness.id), ...(deps.runtimeInfo?.harnesses ?? [])]),
   ];
@@ -1736,6 +1954,68 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     const redactors = await getWorkspaceRedactors();
     return redactors.reduce((acc, r) => r.redactString(acc), text);
   };
+
+  // Outbound webhook capture: cheap, non-blocking event-to-outbox enqueue. No HTTP here.
+  const seenRunStatuses = new Map<string, string>();
+  const resolveMessageFactoryId = async (
+    msg: LiveStreamMessage,
+    payload: Record<string, unknown>,
+  ): Promise<string | undefined> => {
+    if (msg.factoryId) return msg.factoryId;
+    if (typeof payload.factoryId === "string" && payload.factoryId) return payload.factoryId;
+    if (msg.runId) {
+      const run = await deps.stateStore.getRun(msg.runId);
+      if (run?.factoryId) return run.factoryId;
+    }
+    if (msg.blueprintRunId) {
+      const task = await deps.stateStore.getBlueprintRun(msg.blueprintRunId);
+      if (task?.factoryId) return task.factoryId;
+    }
+    return undefined;
+  };
+  const captureNotificationEvent = async (msg: LiveStreamMessage): Promise<void> => {
+    if (!notificationsEnabled) return;
+    if (!isSubscribableEventType(msg.type)) return;
+    const payloadRecord =
+      msg.payload && typeof msg.payload === "object" && !Array.isArray(msg.payload)
+        ? (msg.payload as Record<string, unknown>)
+        : {};
+    if (msg.type === "run_updated") {
+      const runId = msg.runId ?? (typeof payloadRecord.id === "string" ? payloadRecord.id : undefined);
+      const status = typeof payloadRecord.status === "string" ? payloadRecord.status : undefined;
+      const previous = runId ? seenRunStatuses.get(runId) : undefined;
+      if (runId && status) seenRunStatuses.set(runId, status);
+      if (!runId || !isRunUpdatedTransition(previous, status)) return;
+    }
+    const factoryId = await resolveMessageFactoryId(msg, payloadRecord);
+    if (!factoryId) return;
+    const redactors = await getWorkspaceRedactors();
+    const redact = (text: string) => redactors.reduce((acc, r) => r.redactString(acc), text);
+    const data = buildOutboundEventData(msg.type, msg.payload, {
+      redactText: redact,
+      ...(deps.publicUrl ? { controlPlaneUrl: deps.publicUrl } : {}),
+    });
+    if (!data.factoryId) data.factoryId = factoryId;
+    const sequence = deps.stateStore.nextNotificationSequence
+      ? await deps.stateStore.nextNotificationSequence(factoryId)
+      : Date.now();
+    const event: CanonicalOutboundEvent = {
+      id: `evt_${randomUUID().replaceAll("-", "")}`,
+      type: msg.type,
+      occurredAt: msg.ts,
+      factoryId,
+      sequence,
+      data,
+    };
+    await notificationDispatcher.enqueue([event]);
+  };
+  eventBus.subscribe((msg) => {
+    if (!notificationsEnabled) return;
+    if (!isSubscribableEventType(msg.type)) return;
+    void captureNotificationEvent(msg).catch(() => {
+      // Capture must never break the request/stream path.
+    });
+  });
 
   const buildEditMeta = (
     definitionSource: FactorySource | undefined,
@@ -5885,6 +6165,42 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       });
     }
 
+    // === Outbound notification delivery replay (/api/v1/notifications/deliveries/:id/replay) ===
+    const notificationReplayMatch = pathname.match(
+      /^\/api\/v1\/notifications\/deliveries\/([^/]+)\/replay$/,
+    );
+    if (notificationReplayMatch) {
+      if (!notificationsEnabled) return notificationFactoryNotConfigured();
+      if (req.method !== "POST") {
+        return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+      }
+      const deliveryId = decodeURIComponent(notificationReplayMatch[1]!);
+      const existing = await deps.stateStore.getNotificationDelivery(deliveryId);
+      if (!existing) {
+        return jsonResponse({ error: `Notification delivery '${deliveryId}' not found.` }, 404);
+      }
+      const decision = requireFactoryAccess(existing.factoryId, "manageNotifications");
+      if (!decision.ok) return authFailure(decision);
+      const replayed = await deps.stateStore.replayNotificationDelivery(
+        deliveryId,
+        new Date().toISOString(),
+      );
+      if (!replayed) {
+        return jsonResponse(
+          {
+            error: "Only failed or dead deliveries can be replayed.",
+            code: "DELIVERY_NOT_REPLAYABLE",
+          },
+          409,
+        );
+      }
+      return jsonResponse({
+        delivery: publicNotificationDelivery(replayed),
+        id: replayed.id,
+        status: replayed.status,
+      });
+    }
+
     // === Factory API (/api/v1/factories; legacy /api/v1/workspaces aliases) ===
     const legacyWorkspaceRoute =
       pathname === "/api/v1/workspaces" || pathname.startsWith("/api/v1/workspaces/");
@@ -5935,6 +6251,319 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       };
       if (!coordinatorEnabled) {
         return sendFactory({ error: "Factory Manager is disabled on this server." }, 404);
+      }
+
+      // === Outbound webhook notifications (`/api/v1/factories/:id/notifications`) ===
+      const notificationsCollectionMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/notifications$/,
+      );
+      if (notificationsCollectionMatch) {
+        if (!notificationsEnabled) return notificationFactoryNotConfigured();
+        const factoryId = decodeURIComponent(notificationsCollectionMatch[1]!);
+        if (req.method === "GET") {
+          const readAccess = denyFactoryAccess(factoryId, "read");
+          if (readAccess) return readAccess;
+          const factory = await deps.stateStore.getFactory(factoryId);
+          if (!factory) {
+            return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
+          }
+          const stored = await deps.stateStore.listNotificationSubscriptions(factoryId);
+          const subscriptions = await Promise.all(
+            stored.map(async (subscription) => {
+              const deliveries = await deps.stateStore.listNotificationDeliveries(subscription.id, 100);
+              const summary = { total: deliveries.length, pending: 0, delivered: 0, failed: 0, dead: 0 };
+              for (const delivery of deliveries) {
+                if (delivery.status === "delivered") summary.delivered += 1;
+                else if (delivery.status === "failed") summary.failed += 1;
+                else if (delivery.status === "dead") summary.dead += 1;
+                else summary.pending += 1;
+              }
+              return publicNotificationSubscription(subscription, summary, deliveries[0] ?? null);
+            }),
+          );
+          return sendFactory({ subscriptions, notifications: subscriptions });
+        }
+        if (req.method === "POST") {
+          const writeAccess = denyFactoryAccess(factoryId, "manageNotifications");
+          if (writeAccess) return writeAccess;
+          const factory = await deps.stateStore.getFactory(factoryId);
+          if (!factory) {
+            return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
+          }
+          let body: Record<string, unknown>;
+          try {
+            body = await readNotificationJson(req);
+          } catch (err) {
+            return notificationErrorResponse(err);
+          }
+          const kind = parseNotificationKind(body.kind);
+          if (!kind) {
+            return sendFactory(
+              { error: "Field 'kind' must be 't3code', 'teams', or 'generic'.", code: "INVALID_NOTIFICATION_KIND" },
+              400,
+            );
+          }
+          let format: NotificationFormat;
+          if (body.format === undefined || body.format === null || body.format === "") {
+            format = defaultFormatForKind(kind);
+          } else if (typeof body.format === "string" && isKnownNotificationFormat(body.format)) {
+            format = body.format;
+          } else {
+            return sendFactory(
+              { error: "Field 'format' must be 't3code', 'teams', or 'generic'.", code: "INVALID_NOTIFICATION_FORMAT" },
+              400,
+            );
+          }
+          if (typeof body.name !== "string" || !body.name.trim()) {
+            return sendFactory({ error: "Field 'name' is required.", code: "INVALID_NOTIFICATION_NAME" }, 400);
+          }
+          const name = body.name.trim().slice(0, 120);
+          if (typeof body.url !== "string" || !body.url.trim()) {
+            return sendFactory({ error: "Field 'url' is required.", code: "INVALID_NOTIFICATION_URL" }, 400);
+          }
+          let url: URL;
+          try {
+            url = await validateNotificationUrl(body.url, {
+              allowPrivateTargets: deps.notifications?.allowPrivateTargets === true,
+              ...(deps.notificationResolveHost ? { resolveHost: deps.notificationResolveHost } : {}),
+            });
+          } catch (err) {
+            return notificationErrorResponse(err);
+          }
+          const eventsResult = parseNotificationEvents(body.events, kind);
+          if (!eventsResult.ok) {
+            return sendFactory({ error: eventsResult.error, code: "INVALID_NOTIFICATION_EVENTS" }, 400);
+          }
+          if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
+            return sendFactory({ error: "Field 'enabled' must be a boolean." }, 400);
+          }
+          const enabled = body.enabled === undefined ? true : body.enabled;
+          const id = `nsub_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+          let secretPlain: string | undefined;
+          let secretCiphertext: string | null = null;
+          let secretLast4: string | null = null;
+          if (format !== "teams" && kind !== "teams") {
+            if (body.secret !== undefined && body.secret !== null && body.secret !== "") {
+              if (typeof body.secret !== "string") {
+                return sendFactory({ error: "Field 'secret' must be a string." }, 400);
+              }
+              secretPlain = body.secret;
+            } else {
+              secretPlain = generateNotificationSecret();
+            }
+            try {
+              validateNotificationSecret(secretPlain);
+              secretCiphertext = notificationSecretStore.encryptSecret(id, secretPlain);
+            } catch (err) {
+              return notificationErrorResponse(err);
+            }
+            secretLast4 = notificationSecretLast4(secretPlain);
+          }
+          const now = new Date().toISOString();
+          const created = await deps.stateStore.createNotificationSubscription({
+            id,
+            factoryId,
+            kind,
+            name,
+            url: url.toString(),
+            secretCiphertext,
+            secretLast4,
+            events: eventsResult.events,
+            format,
+            enabled,
+            ...(getAuthor(undefined) ? { createdBy: getAuthor(undefined) } : {}),
+            createdAt: now,
+            updatedAt: now,
+          });
+          logNotificationAudit("created", {
+            factoryId,
+            subscriptionId: created.id,
+            ...(getAuthor(undefined) ? { actor: getAuthor(undefined) } : {}),
+            kind: created.kind,
+            url: created.url,
+          });
+          return sendFactory(
+            {
+              subscription: publicNotificationSubscription(created),
+              ...(secretPlain ? { secret: secretPlain } : {}),
+            },
+            201,
+          );
+        }
+        return sendFactory({ error: `Method ${req.method} not allowed.` }, 405);
+      }
+
+      const notificationsTestMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/notifications\/([^/]+)\/test$/,
+      );
+      if (notificationsTestMatch) {
+        if (!notificationsEnabled) return notificationFactoryNotConfigured();
+        if (req.method !== "POST") {
+          return sendFactory({ error: `Method ${req.method} not allowed.` }, 405);
+        }
+        const factoryId = decodeURIComponent(notificationsTestMatch[1]!);
+        const subscriptionId = decodeURIComponent(notificationsTestMatch[2]!);
+        const writeAccess = denyFactoryAccess(factoryId, "manageNotifications");
+        if (writeAccess) return writeAccess;
+        const subscription = await deps.stateStore.getNotificationSubscription(subscriptionId);
+        if (!subscription || subscription.factoryId !== factoryId) {
+          return sendFactory({ error: `Notification subscription '${subscriptionId}' not found.` }, 404);
+        }
+        try {
+          const delivery = await notificationDispatcher.sendTest(subscription.id);
+          return sendFactory({
+            delivery: publicNotificationDelivery(delivery),
+            id: delivery.id,
+            status: delivery.status,
+          });
+        } catch (err) {
+          return notificationErrorResponse(err);
+        }
+      }
+
+      const notificationsDeliveriesMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/notifications\/([^/]+)\/deliveries$/,
+      );
+      if (notificationsDeliveriesMatch) {
+        if (!notificationsEnabled) return notificationFactoryNotConfigured();
+        if (req.method !== "GET") {
+          return sendFactory({ error: `Method ${req.method} not allowed.` }, 405);
+        }
+        const factoryId = decodeURIComponent(notificationsDeliveriesMatch[1]!);
+        const subscriptionId = decodeURIComponent(notificationsDeliveriesMatch[2]!);
+        const readAccess = denyFactoryAccess(factoryId, "read");
+        if (readAccess) return readAccess;
+        const factory = await deps.stateStore.getFactory(factoryId);
+        if (!factory) {
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
+        }
+        const subscription = await deps.stateStore.getNotificationSubscription(subscriptionId);
+        if (!subscription || subscription.factoryId !== factoryId) {
+          return sendFactory({ error: `Notification subscription '${subscriptionId}' not found.` }, 404);
+        }
+        const limit = clampQueryLimit(url.searchParams.get("limit"), 20, 100);
+        const deliveries = await deps.stateStore.listNotificationDeliveries(subscriptionId, limit);
+        return sendFactory({
+          subscriptionId,
+          deliveries: deliveries.map(publicNotificationDelivery),
+        });
+      }
+
+      const notificationSingleMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/notifications\/([^/]+)$/,
+      );
+      if (notificationSingleMatch) {
+        if (!notificationsEnabled) return notificationFactoryNotConfigured();
+        const factoryId = decodeURIComponent(notificationSingleMatch[1]!);
+        const subscriptionId = decodeURIComponent(notificationSingleMatch[2]!);
+        const writeAccess = denyFactoryAccess(factoryId, "manageNotifications");
+        if (writeAccess) return writeAccess;
+        const factory = await deps.stateStore.getFactory(factoryId);
+        if (!factory) {
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
+        }
+        const existing = await deps.stateStore.getNotificationSubscription(subscriptionId);
+        if (!existing || existing.factoryId !== factoryId) {
+          return sendFactory({ error: `Notification subscription '${subscriptionId}' not found.` }, 404);
+        }
+        if (req.method === "PATCH") {
+          let body: Record<string, unknown>;
+          try {
+            body = await readNotificationJson(req);
+          } catch (err) {
+            return notificationErrorResponse(err);
+          }
+          const patch: {
+            name?: string;
+            url?: string;
+            events?: string[];
+            enabled?: boolean;
+            secretCiphertext?: string | null;
+            secretLast4?: string | null;
+            updatedAt: string;
+          } = { updatedAt: new Date().toISOString() };
+          let returnedSecret: string | undefined;
+          if (body.name !== undefined) {
+            if (typeof body.name !== "string" || !body.name.trim()) {
+              return sendFactory({ error: "Field 'name' must be a non-empty string." }, 400);
+            }
+            patch.name = body.name.trim().slice(0, 120);
+          }
+          if (body.url !== undefined) {
+            if (typeof body.url !== "string" || !body.url.trim()) {
+              return sendFactory({ error: "Field 'url' must be a non-empty string." }, 400);
+            }
+            try {
+              const validated = await validateNotificationUrl(body.url, {
+                allowPrivateTargets: deps.notifications?.allowPrivateTargets === true,
+                ...(deps.notificationResolveHost ? { resolveHost: deps.notificationResolveHost } : {}),
+              });
+              patch.url = validated.toString();
+            } catch (err) {
+              return notificationErrorResponse(err);
+            }
+          }
+          if (body.events !== undefined) {
+            const eventsResult = parseNotificationEvents(body.events, existing.kind);
+            if (!eventsResult.ok) {
+              return sendFactory({ error: eventsResult.error, code: "INVALID_NOTIFICATION_EVENTS" }, 400);
+            }
+            patch.events = eventsResult.events;
+          }
+          if (body.enabled !== undefined) {
+            if (typeof body.enabled !== "boolean") {
+              return sendFactory({ error: "Field 'enabled' must be a boolean." }, 400);
+            }
+            patch.enabled = body.enabled;
+          }
+          const rotateRequested = body.rotateSecret === true || body.secret !== undefined;
+          if (rotateRequested && existing.kind !== "teams" && existing.format !== "teams") {
+            let plain: string;
+            if (body.secret !== undefined) {
+              if (typeof body.secret !== "string" || !body.secret) {
+                return sendFactory({ error: "Field 'secret' must be a non-empty string." }, 400);
+              }
+              plain = body.secret;
+            } else {
+              plain = generateNotificationSecret();
+            }
+            try {
+              validateNotificationSecret(plain);
+              patch.secretCiphertext = notificationSecretStore.encryptSecret(existing.id, plain);
+              patch.secretLast4 = notificationSecretLast4(plain);
+            } catch (err) {
+              return notificationErrorResponse(err);
+            }
+            returnedSecret = plain;
+          }
+          const updated = await deps.stateStore.updateNotificationSubscription(subscriptionId, patch);
+          if (!updated) {
+            return sendFactory({ error: `Notification subscription '${subscriptionId}' not found.` }, 404);
+          }
+          logNotificationAudit("updated", {
+            factoryId,
+            subscriptionId,
+            ...(getAuthor(undefined) ? { actor: getAuthor(undefined) } : {}),
+            kind: updated.kind,
+            url: updated.url,
+          });
+          return sendFactory({
+            subscription: publicNotificationSubscription(updated),
+            ...(returnedSecret ? { secret: returnedSecret } : {}),
+          });
+        }
+        if (req.method === "DELETE") {
+          await deps.stateStore.deleteNotificationSubscription(subscriptionId);
+          logNotificationAudit("deleted", {
+            factoryId,
+            subscriptionId,
+            ...(getAuthor(undefined) ? { actor: getAuthor(undefined) } : {}),
+            kind: existing.kind,
+            url: existing.url,
+          });
+          return sendFactory({ ok: true, deleted: true, id: subscriptionId });
+        }
+        return sendFactory({ error: `Method ${req.method} not allowed.` }, 405);
       }
 
       if (factoryApiPath === "/api/v1/factories" && req.method === "GET") {
@@ -10016,10 +10645,17 @@ export function startControlPlaneServer(options: StartServerOptions) {
     process.env.DEEPFACTORY_MCP_SECRET ??
     randomBytes(32).toString("hex");
   let currentFactory = options.factory;
+  const notificationSecretStore =
+    options.notificationSecretStore ?? notificationSecretStoreFor(options);
+  const notificationDispatcher =
+    options.eventWebhookDispatcher ??
+    notificationDispatcherFor(options, options.stateStore, notificationSecretStore);
   const handler = createControlPlaneHandler({
     ...options,
     eventBus,
     mcpTokenSecret,
+    notificationSecretStore,
+    eventWebhookDispatcher: notificationDispatcher,
     onFactoryReloaded: (factory) => {
       currentFactory = factory;
       options.onFactoryReloaded?.(factory);
@@ -10089,6 +10725,18 @@ export function startControlPlaneServer(options: StartServerOptions) {
   });
   if (options.enableWorker !== false) taskRecovery.start();
 
+  let notificationTimer: ReturnType<typeof setInterval> | null = null;
+  if (notificationsAllowed(options) && options.enableWorker !== false) {
+    const deliver = () => {
+      void notificationDispatcher.deliverDue().catch(() => {
+        // Delivery errors are recorded per-row; polling must keep running.
+      });
+    };
+    const intervalMs = Math.max(250, options.notificationDeliveryIntervalMs ?? 5_000);
+    notificationTimer = setInterval(deliver, intervalMs);
+    deliver();
+  }
+
   const publishProjectTaskUpdated = (
     task: Parameters<typeof buildTaskUpdatedPayload>[0],
     action: Parameters<typeof buildTaskUpdatedPayload>[1],
@@ -10127,6 +10775,8 @@ export function startControlPlaneServer(options: StartServerOptions) {
   const origStop = server.stop.bind(server);
   server.stop = (closeActiveConnections?: boolean) => {
     cronScheduler?.stop();
+    if (notificationTimer) clearInterval(notificationTimer);
+    notificationTimer = null;
     workerPool?.stop();
     taskRecovery.stop();
     options.runEngine?.setTaskUpdatedCallback(undefined);

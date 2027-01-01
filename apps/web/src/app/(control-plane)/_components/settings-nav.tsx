@@ -3,6 +3,7 @@
 import {
   ArrowLeft,
   Award,
+  Bell,
   Building2,
   BarChart3,
   FlaskConical,
@@ -16,7 +17,13 @@ import {
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useControlPlane } from "@/app/provider";
-import { ACCESS_ROUTE, ADMIN_ROUTES, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
+import {
+  ACCESS_ROUTE,
+  ADMIN_ROUTES,
+  HOME_ROUTE,
+  NOTIFICATIONS_ROUTE,
+  SETTINGS_ROUTE,
+} from "@/lib/control-plane-routes";
 import { cn } from "@/lib/utils";
 
 interface NavItem {
@@ -31,6 +38,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     title: "Settings",
     items: [
       { href: SETTINGS_ROUTE, label: "Account", icon: User },
+      { href: NOTIFICATIONS_ROUTE, label: "Notifications", icon: Bell },
       { href: ACCESS_ROUTE, label: "Factories & access", icon: Building2 },
     ],
   },
