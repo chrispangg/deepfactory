@@ -285,7 +285,7 @@ export function FactoryConfigEditor({
       </button>
       {showHelp && (
         <p className="text-[11px] leading-snug text-muted-foreground">
-          Organization owners/admins edit the organization default. Team admins edit a team override only while overrides are allowed. Personal Factories always use the server default.
+          Organization owners/admins edit the organization default. Team admins edit a team override only while overrides are allowed. Standalone private Factories always use the server default.
         </p>
       )}
 

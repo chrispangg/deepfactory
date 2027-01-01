@@ -2445,12 +2445,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
     }
     // Before the choice, which fills in the branch that a commit needs.
     assertRepoStart(repo);
-    const personal = factoryRecord?.kind === "personal";
-    const factoryMode: FactoryDefinitionMode = personal
-      ? "server"
-      : (factoryRecord?.definitionMode ?? "auto");
-    let choice: FactoryChoice | undefined = personal ? "server" : requested;
-    if (!personal && choice === undefined && (factoryMode === "repo" || factoryMode === "server")) {
+    const factoryMode: FactoryDefinitionMode = factoryRecord?.definitionMode ?? "auto";
+    let choice: FactoryChoice | undefined = requested;
+    if (choice === undefined && (factoryMode === "repo" || factoryMode === "server")) {
       choice = factoryMode;
     }
     let chosen: ChosenFactory;
@@ -2462,7 +2459,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       }
       chosen = repo ? { repo } : {};
     }
-    if (chosen.factory && !personal) {
+    if (chosen.factory) {
       const source = chosen.definitionSource;
       const label = source ? `${source.owner}/${source.name}` : "the selected repository";
       return {
@@ -2488,21 +2485,6 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               }
             : {}),
         },
-      };
-    }
-    if (personal) {
-      const resolved = await resolveFactoryEffectiveDefinition({
-        stateStore: deps.stateStore,
-        instanceFactory: currentFactory,
-        ...(factoryRecord ? { factory: factoryRecord } : {}),
-      });
-      return {
-        chosen: {
-          ...chosen,
-          factory: resolved.factory,
-          ...(resolved.factoryFiles ? { factoryFiles: resolved.factoryFiles } : {}),
-        },
-        resolution: buildFactoryResolution(resolved, { factoryId: factoryRecord?.id }),
       };
     }
     const effective = factoryRecord
@@ -2534,7 +2516,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       instanceFactory: currentFactory,
       ...(factoryRecord?.organizationId ? { organizationId: factoryRecord.organizationId } : {}),
       ...(factoryRecord?.teamId ? { teamId: factoryRecord.teamId } : {}),
-      ...(factoryRecord ? { factoryKind: factoryRecord.kind, factoryId: factoryRecord.id } : {}),
+      ...(factoryRecord ? { factoryId: factoryRecord.id } : {}),
     });
     const reasonPrefix =
       requested === "server"
@@ -4361,7 +4343,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               organizationId: factory.organizationId,
               teamId: factory.teamId,
               ownerUserId: factory.ownerUserId,
-              kind: factory.kind ?? "shared",
+              kind: factory.kind ?? "private",
               status: factory.status,
               version: factory.version,
               memberCount: factoryMembers.length,
@@ -5382,9 +5364,6 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const factoryId = decodeURIComponent(inviteCandidatesMatch[1]!);
       const factory = await deps.stateStore.getFactory(factoryId);
       if (!factory) return jsonResponse({ error: `Factory '${factoryId}' not found.` }, 404);
-      if (factory.kind === "personal") {
-        return jsonResponse({ error: "Personal Factories have no invite candidates." }, 400);
-      }
       const read = authorizeFactory(req, principal, authConfig.enabled, factoryId, "read");
       if (!read.ok) return jsonResponse({ error: read.error, code: read.code }, read.status);
       const members = await tenancy.listFactoryMembers(factoryId);
@@ -5424,12 +5403,6 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         return jsonResponse({ members: await enrichMembers(await tenancy.listFactoryMembers(factoryId)) });
       }
       if (req.method === "POST") {
-        if (factory.kind === "personal") {
-          return jsonResponse(
-            { error: "Personal Factories are owner-only and cannot have additional members.", code: "PERSONAL_FACTORY" },
-            409,
-          );
-        }
         let body: { userId?: unknown; email?: unknown; role?: unknown };
         try {
           body = (await req.json()) as typeof body;
@@ -5487,19 +5460,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       if (selfLeave && factoryMemberRole(factoryId) === undefined) {
         return jsonResponse({ error: "Forbidden: Factory membership is required.", code: "FORBIDDEN_SCOPE" }, 403);
       }
-      if (factory.kind === "personal" && targetUserId === factory.ownerUserId) {
-        return jsonResponse(
-          { error: "The personal Factory owner cannot be removed or demoted.", code: "PERSONAL_FACTORY" },
-          409,
-        );
-      }
       if (req.method === "PATCH" || req.method === "PUT") {
-        if (factory.kind === "personal") {
-          return jsonResponse(
-            { error: "Personal Factories are owner-only and cannot change member roles.", code: "PERSONAL_FACTORY" },
-            409,
-          );
-        }
         let body: { role?: unknown };
         try {
           body = (await req.json()) as typeof body;
@@ -5566,13 +5527,6 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
       const permission = await canManageFactoryMembers(factoryId);
       if (!permission.ok) {
         return jsonResponse({ error: permission.error, code: permission.code }, permission.status);
-      }
-      const factory = permission.factory;
-      if (factory.kind === "personal") {
-        return jsonResponse(
-          { error: "Personal Factories are owner-only and do not support invitations.", code: "PERSONAL_FACTORY" },
-          409,
-        );
       }
       if (req.method === "GET") {
         const invites = await tenancy.listScopedInvitations({ targetType: "factory", targetId: factoryId });
@@ -7580,13 +7534,6 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
               return sendFactory({ error: `Team '${resolvedTeamId}' not found in organization '${org.id}'.` }, 400);
             }
           }
-        } else if (authConfig.enabled && principal && deps.stateStore.tenancy) {
-          const ensured = await deps.stateStore.tenancy.ensureDefaultOrganization({
-            ownerUserId: principal.userId,
-            ownerName: principal.name || principal.email,
-          });
-          resolvedOrganizationId = ensured.organization.id;
-          resolvedTeamId = ensured.team.id;
         }
 
         if (ifNotExistsCheck.value) {
@@ -7633,7 +7580,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
           ...(resolvedOrganizationId ? { organizationId: resolvedOrganizationId } : {}),
           ...(resolvedTeamId ? { teamId: resolvedTeamId } : {}),
           ...(authConfig.enabled && principal ? { ownerUserId: principal.userId } : {}),
-          kind: "shared",
+          kind: resolvedOrganizationId || resolvedTeamId ? "shared" : "private",
           repos,
           status: "active",
           createdAt: now,
@@ -8345,12 +8292,6 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): (req: Request
         const factory = await deps.stateStore.getFactory(factoryId);
         if (!factory) {
           return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
-        }
-        if (factory.kind === "personal") {
-          return sendFactory(
-            { error: "Personal Factories cannot be deleted.", code: "PERSONAL_FACTORY" },
-            409,
-          );
         }
         const deleteAccess = denyFactoryAccess(factoryId, "manageFactory");
         if (deleteAccess) return deleteAccess;

@@ -962,7 +962,7 @@ export const api = {
   listFactories: (params?: {
     status?: string;
     limit?: number;
-    kind?: "personal" | "shared";
+    kind?: "private" | "shared";
     organizationId?: string;
     teamId?: string;
   }) => {

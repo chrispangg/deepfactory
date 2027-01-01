@@ -287,19 +287,6 @@ export function createAccountsService(options: {
   const resolved = resolveControlPlaneAuthConfig(options.config, env);
 
   let authPromise: Promise<Awaited<ReturnType<typeof betterAuth>>> | null = null;
-  const ensuredPersonalUsers = new Set<string>();
-  const ensurePersonalFactoryOnce = async (user: { id: string; name?: string; email?: string }) => {
-    if (!stateStore.tenancy) return;
-    if (ensuredPersonalUsers.has(user.id)) return;
-    ensuredPersonalUsers.add(user.id);
-    await stateStore.tenancy
-      .ensurePersonalFactory({
-        userId: user.id,
-        ...(user.name ? { userName: user.name } : {}),
-        ...(user.email ? { email: user.email } : {}),
-      })
-      .catch(() => {});
-  };
 
   const loadTenancyRoles = async (userId: string) => {
     const tenancy = stateStore.tenancy;
@@ -623,15 +610,6 @@ export function createAccountsService(options: {
                   metadata: { bootstrap: isBootstrap, invitation: Boolean(token) },
                 });
               }
-              if (userId) {
-                await stateStore.tenancy
-                  ?.ensurePersonalFactory({
-                    userId,
-                    userName: typeof user.name === "string" ? user.name : undefined,
-                    email,
-                  })
-                  .catch(() => {});
-              }
             },
           },
         },
@@ -752,7 +730,6 @@ export function createAccountsService(options: {
           if (!user || user.disabled) continue;
           await authStore.touchPersonalApiKey(record.id, new Date().toISOString()).catch(() => {});
           const role: AuthRole = user.role;
-          await ensurePersonalFactoryOnce(user);
           const tenancy = await loadTenancyRoles(user.id).catch(() => ({}));
           return {
             user: user.name || user.email,
@@ -777,7 +754,6 @@ export function createAccountsService(options: {
       const session = await service.getSession(req);
       if (session) {
         const role: AuthRole = session.user.role;
-        await ensurePersonalFactoryOnce(session.user);
         const tenancy = await loadTenancyRoles(session.user.id).catch(() => ({}));
         return {
           user: session.user.name || session.user.email,

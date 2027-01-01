@@ -1,5 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
-import { ADMIN_KEY, OPERATOR_KEY, SAM_KEY, VIEWER_KEY } from "./servers";
+import { ADMIN_KEY, NORA_KEY, OPERATOR_KEY, SAM_KEY, VIEWER_KEY } from "./servers";
 
 export { expect, type Page };
 
@@ -68,6 +68,7 @@ const KEY_EMAILS: Record<string, string> = {
   [OPERATOR_KEY]: "omar@example.com",
   [VIEWER_KEY]: "vera@example.com",
   [SAM_KEY]: "sam@example.com",
+  [NORA_KEY]: "nora@example.com",
 };
 
 /** Signs in through the Better Auth email/password form with one of the seeded e2e accounts. */

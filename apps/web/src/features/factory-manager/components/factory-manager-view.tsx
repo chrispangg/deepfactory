@@ -1581,8 +1581,8 @@ export function FactoryManagerView({
               </>
             )}
             <span className="inline-flex items-center gap-1 truncate font-semibold text-foreground">
-              {workspace.kind === "personal" ? (
-                <Lock className="size-3 shrink-0 text-signal-text" aria-hidden />
+              {workspace.kind === "private" ? (
+                <Lock className="size-3 shrink-0 text-muted-foreground" aria-hidden />
               ) : (
                 <FolderGit2 className="size-3 shrink-0 text-muted-foreground" aria-hidden />
               )}
@@ -1591,12 +1591,12 @@ export function FactoryManagerView({
             <span
               className={cn(
                 "ml-1 shrink-0 rounded-sm border px-1 py-0.5 text-[9px] tracking-wider uppercase",
-                workspace.kind === "personal"
-                  ? "border-signal/40 text-signal-text"
+                workspace.kind === "private"
+                  ? "border-border text-muted-foreground"
                   : "border-border text-muted-foreground",
               )}
             >
-              {workspace.kind === "personal" ? "Personal" : "Shared"}
+              {workspace.kind === "private" ? "Private" : "Shared"}
             </span>
             {factoryRole && (
               <span className="shrink-0 rounded-sm border border-border px-1 py-0.5 text-[9px] tracking-wider text-muted-foreground uppercase">
@@ -1615,7 +1615,7 @@ export function FactoryManagerView({
               </span>
             )}
           </nav>
-          {accessHref && workspace.kind !== "personal" && (
+          {accessHref && (
             <Link
               href={accessHref}
               className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground hover:border-signal hover:text-foreground"

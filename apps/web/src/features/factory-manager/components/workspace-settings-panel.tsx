@@ -267,7 +267,7 @@ export function WorkspaceSettingsPanel({
                 {factoryRole}
               </span>
             )}
-            {accessHref && workspace.kind !== "personal" && (
+            {accessHref && (
               <Link
                 href={accessHref}
                 className="inline-flex items-center gap-1 font-mono text-[11px] text-signal-text underline-offset-4 hover:underline"

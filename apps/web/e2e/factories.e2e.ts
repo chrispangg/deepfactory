@@ -102,8 +102,8 @@ test("Factories & access manages organizations, teams, Factories, roles and invi
   await signInAs(page, "omar@example.com");
   await page.goto("/settings/factories");
   await expect(page.getByRole("heading", { name: "Factories & access" })).toBeVisible();
-  await expect(page.getByText("Personal Factory", { exact: true }).first()).toBeVisible();
-  await expect(page.getByText("Owner-only · not shareable · not invitable")).toBeVisible();
+  await expect(page.getByText("Personal Factory", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "New factory" })).toBeVisible();
 
   await page.getByLabel("New organization name").first().fill(orgName);
   await page.getByRole("button", { name: "Create organization" }).first().click();
@@ -149,7 +149,7 @@ test("Factories & access manages organizations, teams, Factories, roles and invi
   await samRow.getByRole("button", { name: "Remove" }).click();
   await expect(factoryPanel.getByRole("row", { name: /sam@example.com/ })).toHaveCount(0);
 
-  // Delete shared Factory (guard: personal Factory has no delete button).
+  // Delete the Factory (no Personal Factory lock).
   page.once("dialog", (d) => void d.accept());
   await factoryPanel.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(page.getByRole("heading", { name: factoryName })).toBeHidden({ timeout: 5_000 });
