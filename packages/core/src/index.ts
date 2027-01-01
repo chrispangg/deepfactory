@@ -51,6 +51,12 @@ export {
   type SessionCookiePayload,
 } from "./auth-guardrails.ts";
 export {
+  queryAuditEvents,
+  recordAuditEvent,
+  sanitizeAuditEvent,
+  sanitizeAuditMetadata,
+} from "./audit-log.ts";
+export {
   ACCOUNT_ROLE_ADMIN,
   ACCOUNT_ROLE_MEMBER,
   createAccountsService,

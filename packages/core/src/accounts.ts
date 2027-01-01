@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import type { StateStore } from "@deepagentsdk/factory-protocol";
+import { recordAuditEvent } from "./audit-log.ts";
 import {
   type AuthenticatedPrincipal,
   type AuthRole,
@@ -487,6 +488,16 @@ export function createAccountsService(options: {
             if (email) {
               const existing = await authStore.getUserByEmail(email);
               if (existing?.disabled) {
+                await recordAuditEvent(stateStore, {
+                  action: "auth.sign_in_denied",
+                  targetType: "user",
+                  targetId: existing.id,
+                  actorUserId: existing.id,
+                  actorName: existing.name,
+                  actorEmail: existing.email,
+                  actorRole: existing.role,
+                  metadata: { reason: "account_disabled", source: source.action },
+                });
                 return { error: "account_disabled", errorDescription: "This account has been disabled." };
               }
             }
@@ -547,15 +558,71 @@ export function createAccountsService(options: {
                   invite.email.toLowerCase() === email &&
                   (!invite.expiresAt || Date.parse(invite.expiresAt) > Date.now())
                 ) {
-                  await authStore.acceptInvitation(invite.id, user.id, new Date().toISOString());
+                  const accepted = await authStore.acceptInvitation(
+                    invite.id,
+                    user.id,
+                    new Date().toISOString(),
+                  );
+                  if (accepted) {
+                    await recordAuditEvent(stateStore, {
+                      action: "invitation.accepted",
+                      targetType: "invitation",
+                      targetId: invite.id,
+                      actorUserId: typeof user.id === "string" ? user.id : undefined,
+                      actorName: typeof user.name === "string" ? user.name : undefined,
+                      actorEmail: email,
+                      metadata: {
+                        scope: "instance",
+                        role: invite.role,
+                        email: invite.email,
+                        via: "signup",
+                      },
+                    });
+                  }
                 } else {
                   const scoped = await stateStore.tenancy?.getScopedInvitationByTokenHash(tokenHash);
                   if (scoped && scoped.email.toLowerCase() === email) {
-                    await applyScopedInvitation(scoped, user.id);
+                    const accepted = await applyScopedInvitation(scoped, user.id);
+                    if (accepted) {
+                      await recordAuditEvent(stateStore, {
+                        action: "invitation.accepted",
+                        targetType: "invitation",
+                        targetId: scoped.id,
+                        actorUserId: typeof user.id === "string" ? user.id : undefined,
+                        actorName: typeof user.name === "string" ? user.name : undefined,
+                        actorEmail: email,
+                        ...(scoped.targetType === "factory"
+                          ? { factoryId: scoped.targetId }
+                          : scoped.targetType === "team"
+                            ? { teamId: scoped.targetId }
+                            : { organizationId: scoped.targetId }),
+                        metadata: {
+                          scope: scoped.targetType,
+                          targetId: scoped.targetId,
+                          role: scoped.role,
+                          email: scoped.email,
+                          via: "signup",
+                        },
+                      });
+                    }
                   }
                 }
               }
               const userId = typeof user.id === "string" ? user.id : undefined;
+              const createdUser = userId ? await authStore.getUser(userId) : null;
+              const isBootstrap = (await authStore.countUsers()) <= 1;
+              if (userId) {
+                await recordAuditEvent(stateStore, {
+                  action: "auth.signup",
+                  targetType: "user",
+                  targetId: userId,
+                  actorUserId: userId,
+                  actorName: createdUser?.name ?? (typeof user.name === "string" ? user.name : undefined),
+                  actorEmail: createdUser?.email ?? (email || undefined),
+                  actorRole: createdUser?.role ?? "member",
+                  metadata: { bootstrap: isBootstrap, invitation: Boolean(token) },
+                });
+              }
               if (userId) {
                 await stateStore.tenancy
                   ?.ensurePersonalFactory({
@@ -574,7 +641,20 @@ export function createAccountsService(options: {
               const userId = (session as { userId?: string }).userId;
               if (!userId) return false;
               const user = await authStore.getUser(userId);
-              if (!user || user.disabled) return false;
+              if (!user) return false;
+              if (user.disabled) {
+                await recordAuditEvent(stateStore, {
+                  action: "auth.sign_in_denied",
+                  targetType: "user",
+                  targetId: user.id,
+                  actorUserId: user.id,
+                  actorName: user.name,
+                  actorEmail: user.email,
+                  actorRole: user.role,
+                  metadata: { reason: "account_disabled", stage: "session_create" },
+                });
+                return false;
+              }
               return;
             },
           },

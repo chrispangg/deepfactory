@@ -11,6 +11,7 @@ import {
   KeySquare,
   type LucideIcon,
   Server,
+  ShieldCheck,
   User,
   Users,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import { useControlPlane } from "@/app/provider";
 import {
   ACCESS_ROUTE,
   ADMIN_ROUTES,
+  AUDIT_ROUTE,
   HOME_ROUTE,
   NOTIFICATIONS_ROUTE,
   SETTINGS_ROUTE,
@@ -39,6 +41,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     items: [
       { href: SETTINGS_ROUTE, label: "Account", icon: User },
       { href: NOTIFICATIONS_ROUTE, label: "Notifications", icon: Bell },
+      { href: AUDIT_ROUTE, label: "Audit", icon: ShieldCheck },
       { href: ACCESS_ROUTE, label: "Factories & access", icon: Building2 },
     ],
   },

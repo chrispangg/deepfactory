@@ -11,3 +11,5 @@
 - Factory private context storage (`factory_user_context`, `user_id` on `factory_messages`/`coordinator_events`/`user_questions`, legacy assignment + shared `session_summary` cleared) on SQLite + PostgreSQL migration `0026_factory_user_context_pg.sql`: `packages/core/test/factory-private-context.test.ts`, `packages/adapter-store-drizzle/test/store.test.ts`.
 
 - Organization default Factory definition settings (`allow_team_definition_override`, `default_definition_json`), team overrides (`definition_json`) and `factory_resolution` on `tasks`/`blueprint_runs`/`runs` on SQLite + PostgreSQL migration `0027_org_team_factory_definitions_pg.sql`: `packages/adapter-store-drizzle/test/org-factory.test.ts`.
+
+- Audit event storage on SQLite + PostgreSQL (`audit_events`, migration `0029_audit_log_pg.sql`): append newest-first, action/actor/target/Factory/org/team/since/until filters, opaque cursor pagination, `excludeFactoryScoped`, redacted metadata preservation, and PostgreSQL migration idempotency: `packages/adapter-store-drizzle/test/audit-store.test.ts`, `packages/adapter-store-drizzle/test/store.test.ts`.

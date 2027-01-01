@@ -64,6 +64,9 @@ import type {
   NotificationDeliveryInput,
   NotificationDeliveryFailure,
   NotificationDeliveryCompletion,
+  AuditEventRecord,
+  AuditEventInput,
+  AuditEventListFilter,
   PageCursor,
   FactoryDefinitionMode,
   FactoryKind,
@@ -2749,6 +2752,115 @@ export class PgStateStore implements StateStore {
       createdAt: asIso(row.created_at),
       deliveredAt: row.delivered_at == null ? null : asIso(row.delivered_at),
     };
+  }
+
+  private mapAuditEventRow(row: Record<string, unknown>): AuditEventRecord {
+    let metadata: Record<string, unknown> = {};
+    try {
+      const parsed = parseJson<unknown>(row.metadata_json ?? "{}");
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        metadata = parsed as Record<string, unknown>;
+      }
+    } catch {
+      metadata = {};
+    }
+    return {
+      id: String(row.id),
+      timestamp: asIso(row.created_at),
+      ...(row.actor_user_id != null ? { actorUserId: String(row.actor_user_id) } : {}),
+      ...(row.actor_name != null ? { actorName: String(row.actor_name) } : {}),
+      ...(row.actor_email != null ? { actorEmail: String(row.actor_email) } : {}),
+      ...(row.actor_role != null ? { actorRole: String(row.actor_role) } : {}),
+      action: String(row.action),
+      targetType: String(row.target_type),
+      ...(row.target_id != null ? { targetId: String(row.target_id) } : {}),
+      ...(row.factory_id != null ? { factoryId: String(row.factory_id) } : {}),
+      ...(row.organization_id != null ? { organizationId: String(row.organization_id) } : {}),
+      ...(row.team_id != null ? { teamId: String(row.team_id) } : {}),
+      metadata,
+      ...(row.user_agent != null ? { userAgent: String(row.user_agent) } : {}),
+    };
+  }
+
+  async appendAuditEvent(input: AuditEventInput): Promise<AuditEventRecord> {
+    const id = input.id ?? `aud_${randomUUID().replaceAll("-", "")}`;
+    const timestamp = input.timestamp ?? new Date().toISOString();
+    const res = await this.pg.query(
+      `INSERT INTO audit_events
+       (id, created_at, actor_user_id, actor_name, actor_email, actor_role, action, target_type, target_id, factory_id, organization_id, team_id, metadata_json, user_agent)
+       VALUES ($1, $2::timestamptz, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       RETURNING *`,
+      [
+        id,
+        timestamp,
+        input.actorUserId ?? null,
+        input.actorName ?? null,
+        input.actorEmail ?? null,
+        input.actorRole ?? null,
+        input.action,
+        input.targetType,
+        input.targetId ?? null,
+        input.factoryId ?? null,
+        input.organizationId ?? null,
+        input.teamId ?? null,
+        JSON.stringify(input.metadata ?? {}),
+        input.userAgent ?? null,
+      ],
+    );
+    return this.mapAuditEventRow(res.rows[0]!);
+  }
+
+  async listAuditEvents(filter: AuditEventListFilter = {}): Promise<AuditEventRecord[]> {
+    const conds: string[] = [];
+    const params: unknown[] = [];
+    const add = (expr: string, value: unknown) => {
+      params.push(value);
+      conds.push(`${expr} $${params.length}`);
+    };
+    if (filter.action) {
+      if (filter.action.endsWith(".")) {
+        add("action LIKE", `${filter.action.replace(/[\\%_]/g, "\\$&")}%`);
+      } else {
+        add("action =", filter.action);
+      }
+    }
+    if (filter.actorUserId) add("actor_user_id =", filter.actorUserId);
+    if (filter.actor) {
+      params.push(`%${filter.actor.toLowerCase()}%`);
+      const p = `$${params.length}`;
+      conds.push(
+        `(lower(COALESCE(actor_user_id, '')) LIKE ${p} OR lower(COALESCE(actor_name, '')) LIKE ${p} OR lower(COALESCE(actor_email, '')) LIKE ${p} OR lower(COALESCE(actor_role, '')) LIKE ${p})`,
+      );
+    }
+    if (filter.targetType) add("target_type =", filter.targetType);
+    if (filter.targetId) add("target_id =", filter.targetId);
+    if (filter.factoryId) add("factory_id =", filter.factoryId);
+    if (filter.organizationId) add("organization_id =", filter.organizationId);
+    if (filter.teamId) add("team_id =", filter.teamId);
+    if (filter.excludeFactoryScoped) conds.push("factory_id IS NULL");
+    if (filter.since) {
+      params.push(filter.since);
+      conds.push(`created_at >= $${params.length}::timestamptz`);
+    }
+    if (filter.until) {
+      params.push(filter.until);
+      conds.push(`created_at <= $${params.length}::timestamptz`);
+    }
+    if (filter.cursor) {
+      params.push(filter.cursor.timestamp);
+      const ts = `$${params.length}::timestamptz`;
+      params.push(filter.cursor.id);
+      const id = `$${params.length}`;
+      conds.push(`(created_at < ${ts} OR (created_at = ${ts} AND id < ${id}))`);
+    }
+    const where = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
+    const limit = Math.max(1, Math.min(Math.floor(filter.limit ?? 50), 200));
+    params.push(limit);
+    const res = await this.pg.query(
+      `SELECT * FROM audit_events ${where} ORDER BY created_at DESC, id DESC LIMIT $${params.length}`,
+      params,
+    );
+    return res.rows.map((row) => this.mapAuditEventRow(row));
   }
 
   async createNotificationSubscription(

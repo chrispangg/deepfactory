@@ -84,6 +84,8 @@ import type {
   NotificationMutationResponse,
   NotificationSubscriptionListResponse,
   NotificationUpdateRequest,
+  AuditEventListResponse,
+  AuditQuery,
 } from "@/types/api";
 
 export type AuthRole =
@@ -1238,7 +1240,29 @@ export const api = {
       `/api/v1/notifications/deliveries/${encodeURIComponent(deliveryId)}/replay`,
       { method: "POST" },
     ),
+
+  // Durable security audit log (read-only)
+  listFactoryAudit: (factoryId: string, query: AuditQuery = {}) =>
+    requestJson<AuditEventListResponse>(
+      `/api/v1/factories/${encodeURIComponent(factoryId)}/audit${auditQueryString(query)}`,
+    ),
+  listOrganizationAudit: (organizationId: string, query: AuditQuery = {}) =>
+    requestJson<AuditEventListResponse>(
+      `/api/v1/organizations/${encodeURIComponent(organizationId)}/audit${auditQueryString(query)}`,
+    ),
+  listAdminAudit: (query: AuditQuery = {}) =>
+    requestJson<AuditEventListResponse>(`/api/v1/admin/audit${auditQueryString(query)}`),
 };
+
+function auditQueryString(query: AuditQuery): string {
+  const qs = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === "") continue;
+    qs.set(key, String(value));
+  }
+  const encoded = qs.toString();
+  return encoded ? `?${encoded}` : "";
+}
 
 export function factoryDocumentRawUrl(
   factoryId: string,

@@ -63,6 +63,13 @@ If `/api/health` shows `false`, anyone who can reach the server can read every r
 - Each invitation produces a copyable, **one-time**, revocable `/invite/<token>` link. Invitations target the invited email address, expire when you set an expiry, and are accepted through email/password or OAuth sign-up using **the exact invited email address**, or by an existing signed-in account through `POST /api/v1/invitations/accept`. A different email is rejected (`INVITATION_EMAIL_MISMATCH`); used, revoked or expired links are rejected too.
 - The invited account's role comes from the invitation. Instance admins can later change instance roles, disable accounts, or remove users; organization/team/Factory admins manage their own memberships and invitations.
 
+### OAuth, Invitations & Account Recovery Limits
+
+- **OAuth provider gating** — Google and GitHub appear in `/api/auth/me` `providers` and are registered with Better Auth only when both `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` (or `auth.google`) or `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` (or `auth.github`) are set; email + password always works. OAuth callbacks are `/api/auth/callback/google` and `/api/auth/callback/github` under your public URL.
+- **Invitation matching** — after the first instance admin, signup (email/password or OAuth) is invitation-only. The invitation token comes from the `df_invite` cookie set by `/api/auth/invite` or the `inviteToken` body field, and the invited email must match the account email exactly (case-insensitive). Used, revoked or expired links are rejected; scoped invitations also accept through `POST /api/v1/invitations/accept` for an already signed-in matching account.
+- **Disabled accounts** — disabling a user stops new sign-in, rejects existing sessions and personal API keys on the next request, and records an `auth.sign_in_denied` audit event for a disabled sign-in attempt. OAuth sign-in is subject to the same check.
+- **No external email provider** — DeepFactory does not send email. Instance and scoped invitations are copyable one-time links; Better Auth's password-reset/email-verification email flows are not wired to a mail service, so `forgot password` and email-verified sign-up links are intentionally unavailable. Users change their password while signed in from **Settings → Account** (`/api/auth/change-password`), and an admin can regenerate an invitation link. Account recovery for a locked-out admin requires operator access to the state database/deployment to reset credentials; do not rely on email recovery until you add a mail provider. Add an email service only as a separate deployment integration if you need it; the audit log and invitation model in this release do not depend on one.
+
 ### Personal API Keys
 
 Every user (admin or member) can create and revoke their own personal API keys under **Settings → Account** (`/settings`). Use them with `deepfactory` CLI (`DEEPFACTORY_API_TOKEN` / `--token`) or REST calls.
@@ -130,12 +137,28 @@ auth:
 | Library list/read/write/delete/revisions/rollback | where member/owner+ | where member | no | yes | yes | read only | read only |
 | Message hosted manager (`POST /factories/:id/messages`) | where member/owner+ | where member | no | yes | yes | no | no |
 | Notifications (Settings → Notifications, signed outbound webhooks) | where member/owner/manager | where member/owner/manager | read only where member | yes | yes | read only | read only |
+| Audit log (Settings → Audit; Factory scope) | only where explicit Factory member with owner/approver role | only where Factory role is owner/approver | only where Factory role is owner/approver | yes | no | yes | no |
 | Answer gates (`POST /api/gates/:id/respond`) | only where member with owner/approver role | only where member with owner/approver role | no | yes | **no** | yes | no |
 | Organization/Team metadata & membership | yes (instance admin) | where org/team admin | no | org/team admin | no | no | no |
 | Organization default Factory definition & team override settings | yes (instance admin) | org members read; org owner/admin edits org default | no | org owner/admin edits org default; team admin edits team override while toggle on | no | no | no |
 | Server admin (providers, repo secrets, server factory files, users/invitations, global analytics) | admin only | no | no | no | no | no | no |
 
 A Factory-scoped key or a user's Factory membership grants access only to that Factory. Direct access to another Factory's Factory, Task, Run, Library, gate, question, or SSE stream returns `403` with `code: "FORBIDDEN_SCOPE"` (or `FORBIDDEN_ROLE` when the role lacks the capability); list endpoints and `/api/events/stream` filter to accessible Factories, and `/api/events/stream` drops events without an accessible `factoryId`. Starting a run when sign-in is on requires a `factoryId`, linked Task, or parent Run inside an accessible Factory; child runs inherit the parent's Factory. Instance admins get no content bypass; they may manage membership metadata, but reading content requires an explicit Factory membership (adding themselves as a member is explicit).
+
+### Security Audit Log
+
+DeepFactory keeps a durable, append-only security audit log in the `audit_events` table (SQLite and PostgreSQL migration `0029_audit_log_pg.sql`). Every event stores a timestamp, actor (user id, name/email snapshot, role), action, target type/id, optional Factory/organization/team ids, redacted metadata, and the request user agent when sent. Passwords, tokens, API keys, sign-in secrets, invitation tokens, webhook signing secrets and provider credential values are never stored: sensitive metadata keys and token-shaped strings are redacted through `sanitizeAuditMetadata` before persistence and again when read.
+
+Recorded actions include: account bootstrap/signup, sign-in failures and disabled-account denials, instance and scoped invitation create/regenerate/revoke/accept, user role/disable/enable/delete changes, personal API key create/revoke, organization/team/Factory create/update/archive/delete, membership add/role-change/remove/leave and ownership changes, organization default Factory definition and team override writes/toggles, Factory definition updates, notification subscription create/update/delete/secret rotate/test/delivery replay, provider credential metadata changes (never values), and human gate answers.
+
+Read access is role-scoped and read-only:
+
+- `GET /api/v1/factories/:factoryId/audit` — Factory `owner` or `approver` only (including an instance admin only when explicitly a Factory member with that role). Factory `manager`/`viewer` get `403 FORBIDDEN_ROLE`; non-members and cross-Factory requests get `403 FORBIDDEN_SCOPE`. Results always carry only that Factory's events.
+- `GET /api/v1/organizations/:orgId/audit` — organization `owner`/`admin` (or instance admin) for organization/team metadata events; events tied to a specific Factory are excluded so no Factory content or Factory-specific audit detail leaks.
+- `GET /api/v1/admin/audit` (alias `GET /api/v1/audit`) — instance `admin` only, returning instance-level events without Factory-scoped events.
+- **Settings → Audit** (`/settings/audit`, optional `?factory=<id>`) shows the same events with action/actor/target filters, cursor pagination, expandable redacted metadata and role-aware scope switches (Factory / Organization / Instance).
+
+There is no delete or update API for audit events. Events are retained for the life of the state database; external log shipping and configurable retention windows are not included in this slice.
 
 **Private Factory Manager context:** every member's `/manager` chat, private preferences (`privateInstructions`, `includeSharedLibrary`), rolling session summary, manager-asked questions and `factory_message_updated` SSE frames are isolated per `(factoryId, userId)` on SQLite and PostgreSQL. `GET /api/v1/factories/:id` returns only the caller's messages/`managerContext`; `GET/PATCH /api/v1/factories/:id/context` is caller-only; `/api/questions` and both SSE streams filter other users' private questions/messages. Background wakes go to the shared Factory owner's private context, while user messages/replies stay with their sender. Non-member instance admins still receive `403` for context/content; admin Users shows scoped invitation metadata only. Legacy unscoped data migrates to the Factory owner's context with the legacy shared summary cleared.
 
