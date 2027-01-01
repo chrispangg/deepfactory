@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" font-family="Geist, IBM Plex Mono, sans-serif">
+  <rect width="1200" height="800" fill="#0a0a0a"/>
+  <text x="48" y="58" fill="#f5f5f5" font-size="28" font-weight="600">Ticket 01 — Run-scoped dynamic workers + validated structured output</text>
+  <text x="48" y="88" fill="#a3a3a3" font-size="15">spawnChildRun(dynamicWorker, responseSchema) · pinned on the child run · inherits root scope · leaf only</text>
+
+  <!-- Root run -->
+  <rect x="48" y="130" width="250" height="150" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="68" y="162" fill="#ff4b2b" font-size="13" letter-spacing="1.5">ROOT AGENT RUN</text>
+  <text x="68" y="192" fill="#f5f5f5" font-size="17" font-weight="600">Foreman / parent run</text>
+  <text x="68" y="220" fill="#a3a3a3" font-size="13">• pinned factory snapshot</text>
+  <text x="68" y="240" fill="#a3a3a3" font-size="13">• root worker secrets + network</text>
+  <text x="68" y="260" fill="#a3a3a3" font-size="13">• runner, repo, budget scope</text>
+
+  <!-- Engine call -->
+  <rect x="352" y="130" width="300" height="150" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="372" y="162" fill="#ff4b2b" font-size="13" letter-spacing="1.5">ENGINE — validate up front</text>
+  <text x="372" y="192" fill="#f5f5f5" font-size="17" font-weight="600">spawnChildRun (internal)</text>
+  <text x="372" y="220" fill="#a3a3a3" font-size="13">• validateDynamicWorkerSpec()</text>
+  <text x="372" y="240" fill="#a3a3a3" font-size="13">• reject forbidden/unknown keys</text>
+  <text x="372" y="260" fill="#a3a3a3" font-size="13">• AJV 2020-12 schema ≤ 16 KiB</text>
+
+  <!-- Public REST barrier -->
+  <rect x="706" y="130" width="446" height="150" rx="10" fill="#141414" stroke="#7f1d1d"/>
+  <text x="726" y="162" fill="#f87171" font-size="13" letter-spacing="1.5">PUBLIC REST CONFINEMENT</text>
+  <text x="726" y="192" fill="#f5f5f5" font-size="17" font-weight="600">POST /api/v1/runs</text>
+  <text x="726" y="220" fill="#a3a3a3" font-size="13">dynamicWorker / responseSchema → 400</text>
+  <text x="726" y="240" fill="#a3a3a3" font-size="13">Only internal workflow runtime can set them</text>
+  <text x="726" y="260" fill="#10b981" font-size="13">inputs.dynamicWorker · inputs.responseSchema pinned</text>
+
+  <path d="M298 205 H344" stroke="#737373" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M652 205 H698" stroke="#737373" stroke-width="2" stroke-dasharray="5 5" marker-end="url(#a)"/>
+
+  <!-- Child run -->
+  <rect x="48" y="350" width="420" height="210" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="68" y="382" fill="#ff4b2b" font-size="13" letter-spacing="1.5">CHILD AGENT RUN · workerName = spec.name</text>
+  <text x="68" y="412" fill="#f5f5f5" font-size="18" font-weight="600">Run-scoped dynamic worker</text>
+  <text x="68" y="442" fill="#a3a3a3" font-size="13">spec.systemPrompt + standard run/MCP/workspace context</text>
+  <text x="68" y="464" fill="#a3a3a3" font-size="13">spec.skills staged from pinned factory snapshot</text>
+  <text x="68" y="486" fill="#a3a3a3" font-size="13">harness/model/reasoning = spec ?? parent/root</text>
+  <text x="68" y="508" fill="#a3a3a3" font-size="13">secrets · networkPolicy · runner · repo · budget inherited</text>
+  <text x="68" y="530" fill="#10b981" font-size="13">+ responseSchema instruction appended to prompt</text>
+
+  <!-- Structured output loop -->
+  <rect x="520" y="350" width="300" height="210" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="540" y="382" fill="#ff4b2b" font-size="13" letter-spacing="1.5">STRUCTURED OUTPUT VALIDATION</text>
+  <text x="540" y="412" fill="#f5f5f5" font-size="17" font-weight="600">Final summary → AJV</text>
+  <text x="540" y="442" fill="#a3a3a3" font-size="13">1. strip one surrounding json fence</text>
+  <text x="540" y="464" fill="#a3a3a3" font-size="13">2. JSON.parse + validate schema</text>
+  <text x="540" y="486" fill="#a3a3a3" font-size="13">3. success → outputs.structuredOutput</text>
+  <text x="540" y="508" fill="#a3a3a3" font-size="13">4. failure → follow up same run (≤ 2)</text>
+  <text x="540" y="530" fill="#f87171" font-size="13">5. exhausted → RESPONSE_SCHEMA_INVALID</text>
+
+  <!-- No recursion shield -->
+  <rect x="872" y="350" width="280" height="210" rx="10" fill="#141414" stroke="#7f1d1d"/>
+  <text x="892" y="382" fill="#f87171" font-size="13" letter-spacing="1.5">NO RECURSION / NO ESCALATION</text>
+  <text x="892" y="412" fill="#f5f5f5" font-size="17" font-weight="600">Dynamic run is a leaf</text>
+  <text x="892" y="442" fill="#a3a3a3" font-size="13">MCP tools/list hides + handler rejects:</text>
+  <text x="892" y="464" fill="#fca5a5" font-size="13" font-family="IBM Plex Mono, monospace">spawn_child_run</text>
+  <text x="892" y="482" fill="#fca5a5" font-size="13" font-family="IBM Plex Mono, monospace">spawn_subagent</text>
+  <text x="892" y="500" fill="#fca5a5" font-size="13" font-family="IBM Plex Mono, monospace">run_workflow / wait_for_workflow</text>
+  <text x="892" y="518" fill="#fca5a5" font-size="13" font-family="IBM Plex Mono, monospace">list_workflow_jobs / cancel_workflow</text>
+  <text x="892" y="540" fill="#a3a3a3" font-size="13">Engine also refuses child/subagent starts</text>
+
+  <path d="M468 440 H512" stroke="#737373" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M820 455 H864" stroke="#737373" stroke-width="2" stroke-dasharray="4 4" marker-end="url(#a)"/>
+
+  <!-- Retry loop -->
+  <path d="M600 560 V620 H258 V570" stroke="#f59e0b" stroke-width="2" fill="none" marker-end="url(#b)"/>
+  <rect x="282" y="600" width="340" height="40" rx="8" fill="#1a1508" stroke="#78350f"/>
+  <text x="298" y="625" fill="#fbbf24" font-size="13">same child run · follow-up: validation error + “Return only JSON”</text>
+
+  <!-- Footer -->
+  <rect x="48" y="682" width="1104" height="78" rx="10" fill="#141414" stroke="#404040"/>
+  <text x="68" y="710" fill="#f5f5f5" font-size="15" font-weight="600">Audit and visibility</text>
+  <text x="68" y="734" fill="#a3a3a3" font-size="13">GET /api/v1/runs/:id exposes inputs.dynamicWorker, inputs.responseSchema and outputs.structuredOutput; MCP summarizeRunForMcp includes structuredOutput.</text>
+  <text x="68" y="752" fill="#a3a3a3" font-size="13">Ticket 02 builds workflow tools, durable jobs and the executor on this foundation.</text>
+
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#737373"/>
+    </marker>
+    <marker id="b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#f59e0b"/>
+    </marker>
+  </defs>
+</svg>

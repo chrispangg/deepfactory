@@ -11,6 +11,11 @@
 - It is staged automatically into `claude-code` (`type: "http"`) and `codex` (`http_headers`) sandboxes with `spawn_child_run`, `list_child_runs`, `get_child_run`, `send_mailbox_message`, `read_mailbox`, `wait_for_children`, and the inline shared-workspace tools `spawn_subagent`, `list_subagents`, `wait_for_subagents`: `packages/core/test/unified-orchestrator-mcp.test.ts`.
 - Tokens stop working when their run ends, and staged files stay out of the agent's commits, DeepFactory's own commits, snapshots and diffs: `packages/core/test/staged-config.test.ts`.
 
+## Dynamic workers and structured output
+
+- Run-scoped `dynamicWorker` specs on child runs are validated twice (plan/start and run start), pinned in `inputs.dynamicWorker`, inherit parent/root harness/model/reasoning/runner/secrets/networkPolicy/repo/budget without spec escalation, stage only spec skills/prompt, and bypass `spawnableBy`. Forbidden spec keys (`secrets`, `networkPolicy`, `mcpServers`, `hooks`, `runner`, `spawnableBy`, `requiredRepos`), unknown keys, `role: "foreman"`, unknown skills/harnesses and unsafe model/reasoning are rejected. Dynamic runs are leaves: `spawn_child_run`/`spawn_subagent`/workflow MCP tools are omitted and rejected, and the engine refuses child/inline-subagent starts. Public REST start endpoints reject `dynamicWorker`/`responseSchema`. `inputs.dynamicWorker` and `outputs.structuredOutput` are visible on run detail, and `summarizeRunForMcp` exposes `structuredOutput`: `packages/core/test/dynamic-workers.test.ts`.
+- `responseSchema` (AJV draft 2020-12, ≤ 16 KiB) appends a JSON-only instruction, parses the final summary (single surrounding ```json/``` fence stripped), stores validated JSON at `outputs.structuredOutput` while keeping `outputs.summary`, retries the same child run via a follow-up message up to `DEFAULT_SCHEMA_MAX_RETRIES` (2), and fails with `RESPONSE_SCHEMA_INVALID` on exhaustion: `packages/core/test/dynamic-workers.test.ts`.
+
 ## Handing over changes
 
 - A child starts with a copy of its parent's files, and `get_child_changes` / `apply_child_changes` bring its work back into the parent's one pull request.

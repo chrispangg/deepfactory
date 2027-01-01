@@ -2808,6 +2808,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
     }
     const raw = rawInput as Record<string, unknown>;
     const field = (name: string) => (opts.prefix ? `${opts.prefix}.${name}` : name);
+    for (const internalField of ["dynamicWorker", "responseSchema"] as const) {
+      if (raw[internalField] !== undefined && raw[internalField] !== null) {
+        throw new Error(
+          `Field '${field(internalField)}' is internal and isn't accepted on this API.`,
+        );
+      }
+    }
 
     const kindRaw = raw.kind === undefined ? (opts.defaultKind ?? "agent") : raw.kind;
     if (kindRaw !== "agent" && kindRaw !== "blueprint") {
@@ -11455,6 +11462,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
       }
       if (!body.prompt?.trim()) {
         return jsonResponse({ error: "Field 'prompt' is required." }, 400);
+      }
+      const rawChildrenBody = body as Record<string, unknown>;
+      for (const internalField of ["dynamicWorker", "responseSchema"]) {
+        if (rawChildrenBody[internalField] !== undefined && rawChildrenBody[internalField] !== null) {
+          return jsonResponse(
+            { error: `Field '${internalField}' is internal and isn't accepted on this API.` },
+            400,
+          );
+        }
       }
       const parentRun = await deps.stateStore.getRun(parentRunId);
       if (!parentRun) return jsonResponse({ error: `Parent run '${parentRunId}' not found.` }, 404);

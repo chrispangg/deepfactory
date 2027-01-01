@@ -137,6 +137,24 @@ import {
   type WorkspaceSnapshotBundle,
 } from "./workspace-snapshot.ts";
 import { describeLeftoverConflicts } from "./workspace-merge.ts";
+import {
+  buildResponseSchemaInstruction,
+  buildSchemaRetryMessage,
+  compileStructuredOutputValidator,
+  DEFAULT_SCHEMA_MAX_RETRIES,
+  dynamicWorkerSpecFromInput,
+  isDynamicWorkerRun,
+  pinDynamicWorkerSpec,
+  readDynamicWorkerInput,
+  resolveDynamicWorkerSkills,
+  validateDynamicWorkerSpec,
+  validateResponseSchema,
+  type DynamicWorkerParentDefaults,
+  type DynamicWorkerSpec,
+  type PinnedDynamicWorkerSpec,
+  type StructuredOutputValidator,
+  type ValidatedDynamicWorkerSpec,
+} from "./dynamic-workers.ts";
 
 export interface MultiAgentMcpConfig {
   /** Base URL reachable from inside sandboxes (e.g. http://127.0.0.1:3000 or http://host.docker.internal:3000). */
@@ -217,6 +235,16 @@ export interface CreateCloudRunRequest {
   factoryResolution?: FactoryResolution;
   /** Optional per-run token / USD cost budget override. */
   budget?: RunBudgetConfig;
+  /**
+   * Internal only (workflow runtime): run-scoped dynamic worker spec. Never accepted from the
+   * public REST API; validated and pinned on the child run in `inputs.dynamicWorker`.
+   */
+  dynamicWorker?: DynamicWorkerSpec;
+  /**
+   * Internal only: JSON Schema (AJV draft 2020-12, <= 16 KiB) the child run's final reply must
+   * match. Stored in `inputs.responseSchema`, result in `outputs.structuredOutput`.
+   */
+  responseSchema?: Record<string, unknown>;
 }
 
 /** What the server did itself, without an agent. */
@@ -288,6 +316,8 @@ export interface CloudAgentRunEngineOptions {
   modelPrices?: ModelPrices;
   /** Bounded fresh-sandbox retries for transient pre-agent placement/network failures. */
   preAgentRetry?: PreAgentRetryOptions;
+  /** Structured-output retries before failing with RESPONSE_SCHEMA_INVALID (default 2). */
+  schemaMaxRetries?: number;
   /**
    * Public base URL that reaches this server (e.g. a Cloudflare Tunnel hostname). With it, remote
    * sandboxes call the model gateway and the MCP bridge through it, instead of their agents calling
@@ -511,6 +541,86 @@ function assertFitsSource(
   if (isOtherRepo) throw new Error(`The factory in ${label} can only work on ${label}.`);
 }
 
+interface ResolvedDynamicWorkerRun {
+  spec: ValidatedDynamicWorkerSpec;
+  pinned: PinnedDynamicWorkerSpec;
+  workerName: string;
+  harnessType: string;
+  model?: string;
+  reasoningLevel?: string;
+  runnerName?: string;
+  responseSchema?: Record<string, unknown>;
+}
+
+function parentAgentDefaults(parent: RunRecord): DynamicWorkerParentDefaults {
+  return {
+    harness: parent.harnessType,
+    ...(parent.model ? { model: parent.model } : {}),
+    ...(parent.reasoningLevel ? { reasoningLevel: parent.reasoningLevel } : {}),
+  };
+}
+
+/**
+ * Validates a dynamic worker child request against the parent's pinned factory and resolves the
+ * inherited harness/model/reasoning/runner. The spec can only narrow or choose validated agent
+ * values; it can never add secrets, network, hooks, MCP servers, runners or spawn permissions.
+ */
+function resolveDynamicWorkerRequest(params: {
+  req: CreateCloudRunRequest;
+  effectiveFactory: CompiledFactory | undefined;
+  harnesses: Record<string, HarnessAdapter>;
+  parent: RunRecord | null;
+  triggerSource: string;
+}): ResolvedDynamicWorkerRun {
+  const { req, effectiveFactory, harnesses, parent } = params;
+  if (!parent) throw new Error("A dynamic worker run must have a parent run.");
+  const normalized = validateDynamicWorkerSpec(req.dynamicWorker, {
+    ...(effectiveFactory ? { factory: effectiveFactory } : {}),
+    harnesses,
+    parentDefaults: parentAgentDefaults(parent),
+  });
+  if (!normalized.ok) {
+    throw new Error(`Invalid dynamic worker spec: ${normalized.problems.join(" ")}`);
+  }
+  const spec = normalized.spec;
+  const requestedWorker = req.worker?.trim();
+  if (requestedWorker && requestedWorker !== spec.name) {
+    throw new Error(
+      `Dynamic worker '${spec.name}' doesn't match the requested worker '${requestedWorker}'.`,
+    );
+  }
+  const harnessType = spec.harness ?? parent.harnessType;
+  if (!Object.hasOwn(harnesses, harnessType)) {
+    throw new Error(
+      `Unsupported agent '${harnessType}'. Available: ${Object.keys(harnesses).join(", ")}`,
+    );
+  }
+  const model = spec.model ?? parent.model;
+  const reasoningLevel = spec.reasoningLevel ?? parent.reasoningLevel;
+  if (!isSafeModel(model, reasoningLevel)) {
+    throw new Error("This model or reasoning level isn't allowed.");
+  }
+  let responseSchema: Record<string, unknown> | undefined;
+  if (req.responseSchema !== undefined) {
+    const checked = validateResponseSchema(req.responseSchema);
+    if (!checked.ok) throw new Error(checked.problems.join(" "));
+    responseSchema = checked.schema;
+  }
+  const jobId = params.triggerSource.startsWith("workflow:")
+    ? params.triggerSource.slice("workflow:".length).trim() || undefined
+    : undefined;
+  return {
+    spec,
+    pinned: pinDynamicWorkerSpec(spec, jobId),
+    workerName: spec.name,
+    harnessType,
+    ...(model ? { model } : {}),
+    ...(reasoningLevel ? { reasoningLevel } : {}),
+    ...(parent.runnerName ? { runnerName: parent.runnerName } : {}),
+    ...(responseSchema ? { responseSchema } : {}),
+  };
+}
+
 /** Where a child's files came from, for whoever started it. */
 export interface ChildStart {
   /** Parent files the child doesn't have: they hold a secret, or were too large. */
@@ -622,6 +732,7 @@ export class CloudAgentRunEngine {
   private readonly budgets?: RunBudgetConfig & TaskBudget;
   private readonly inlineSubagents: ResolvedInlineSubagentsConfig;
   private readonly preAgentRetry: ResolvedPreAgentRetryOptions;
+  private readonly schemaMaxRetries: number;
   readonly usageLimits: UsageLimits;
   private multiAgentMcp?: MultiAgentMcpConfig;
   private readonly onRunEvent?: CloudAgentRunEngineOptions["onRunEvent"];
@@ -678,6 +789,12 @@ export class CloudAgentRunEngine {
     this.coordinatorDebounceMs = Math.max(0, options.coordinatorDebounceMs ?? DEFAULT_COORDINATOR_DEBOUNCE_MS);
     this.limits = { ...DEFAULT_RUN_LIMITS, ...options.limits };
     this.preAgentRetry = resolvePreAgentRetryOptions(options.preAgentRetry);
+    this.schemaMaxRetries =
+      options.schemaMaxRetries !== undefined &&
+      Number.isFinite(options.schemaMaxRetries) &&
+      options.schemaMaxRetries >= 0
+        ? Math.floor(options.schemaMaxRetries)
+        : DEFAULT_SCHEMA_MAX_RETRIES;
     this.slots = new RunSlots(options.concurrency);
     this.budgets = options.budgets;
     this.inlineSubagents = resolveInlineSubagentsConfig(options.inlineSubagents);
@@ -756,7 +873,40 @@ export class CloudAgentRunEngine {
     const definitionSource = req.definitionSource ?? parent?.definitionSource;
     const parentVersion = parent && !req.factory ? await this.findFactoryVersion(parent) : undefined;
     const effectiveFactory = req.factory ?? parentVersion?.compiledIr ?? this.factory;
-    if (definitionSource) assertFitsSource(definitionSource, effectiveFactory, req);
+    const triggerSource = req.triggerSource ?? (req.blueprintRunId ? "blueprint" : "api");
+    const dynamic =
+      req.dynamicWorker !== undefined
+        ? resolveDynamicWorkerRequest({
+            req,
+            effectiveFactory,
+            harnesses: this.harnesses,
+            parent,
+            triggerSource,
+          })
+        : undefined;
+    if (definitionSource) {
+      assertFitsSource(
+        definitionSource,
+        effectiveFactory,
+        dynamic && parent
+          ? {
+              ...req,
+              worker: parent.workerName,
+              runner: parent.runnerName,
+              ...(dynamic.model ? { model: dynamic.model } : {}),
+              ...(dynamic.reasoningLevel ? { reasoningLevel: dynamic.reasoningLevel } : {}),
+            }
+          : req,
+      );
+    }
+    if (dynamic) {
+      assertRepoStart(req.repo);
+      return;
+    }
+    if (req.responseSchema !== undefined) {
+      const checked = validateResponseSchema(req.responseSchema);
+      if (!checked.ok) throw new Error(checked.problems.join(" "));
+    }
     const worker = findWorker(effectiveFactory, req.worker?.trim());
     const { harnessType } = resolveRunAgent(req, worker, this.forceHarnessType, {
       credentials: this.providerCredentials,
@@ -800,15 +950,63 @@ export class CloudAgentRunEngine {
     const definitionSource = req.definitionSource ?? parent?.definitionSource;
     const parentVersion = parent && !req.factory ? await this.findFactoryVersion(parent) : undefined;
     const effectiveFactory = req.factory ?? parentVersion?.compiledIr ?? this.factory;
-    if (definitionSource) assertFitsSource(definitionSource, effectiveFactory, req);
-    const worker = findWorker(effectiveFactory, req.worker?.trim());
+    const triggerSource = req.triggerSource ?? (req.blueprintRunId ? "blueprint" : "api");
+    const dynamic =
+      req.dynamicWorker !== undefined
+        ? resolveDynamicWorkerRequest({
+            req,
+            effectiveFactory,
+            harnesses: this.harnesses,
+            parent,
+            triggerSource,
+          })
+        : undefined;
+    if (definitionSource) {
+      assertFitsSource(
+        definitionSource,
+        effectiveFactory,
+        dynamic && parent
+          ? {
+              ...req,
+              worker: parent.workerName,
+              runner: parent.runnerName,
+              ...(dynamic.model ? { model: dynamic.model } : {}),
+              ...(dynamic.reasoningLevel ? { reasoningLevel: dynamic.reasoningLevel } : {}),
+            }
+          : req,
+      );
+    }
 
-    const { harnessType, model, reasoningLevel } = resolveRunAgent(
-      req,
-      worker,
-      this.forceHarnessType,
-      { credentials: this.providerCredentials },
-    );
+    let worker: ResolvedWorker | undefined;
+    let harnessType: string;
+    let model: string | undefined;
+    let reasoningLevel: string | undefined;
+    let runnerName: string | undefined;
+    let workerName: string;
+    let responseSchema: Record<string, unknown> | undefined;
+    if (dynamic) {
+      harnessType = dynamic.harnessType;
+      model = dynamic.model;
+      reasoningLevel = dynamic.reasoningLevel;
+      runnerName = dynamic.runnerName;
+      workerName = dynamic.workerName;
+      responseSchema = dynamic.responseSchema;
+    } else {
+      worker = findWorker(effectiveFactory, req.worker?.trim());
+      const agent = resolveRunAgent(req, worker, this.forceHarnessType, {
+        credentials: this.providerCredentials,
+      });
+      harnessType = agent.harnessType;
+      model = agent.model;
+      reasoningLevel = agent.reasoningLevel;
+      runnerName = req.runner?.trim() || worker?.runner || undefined;
+      workerName = req.worker?.trim() || worker?.name || "adhoc";
+      if (req.responseSchema !== undefined) {
+        const checked = validateResponseSchema(req.responseSchema);
+        if (!checked.ok) throw new Error(checked.problems.join(" "));
+        responseSchema = checked.schema;
+      }
+    }
     if (!this.harnesses[harnessType]) {
       throw new Error(
         `Unsupported agent '${harnessType}'. Available: ${Object.keys(this.harnesses).join(", ")}`,
@@ -816,7 +1014,6 @@ export class CloudAgentRunEngine {
     }
 
     assertRepoStart(req.repo);
-    const runnerName = req.runner?.trim() || worker?.runner || undefined;
     const runId = `run-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
 
@@ -836,15 +1033,20 @@ export class CloudAgentRunEngine {
       factorySnapshotId ?? blueprintTask?.snapshotId,
     );
 
-    const repoSpec: RunRepoSpec | undefined = req.repo
+    const requestedRepo: RunRepoSpec | undefined = dynamic
+      ? parent?.repoSpec
+        ? { ...parent.repoSpec, workingBranch: undefined, autoCreatePr: false }
+        : undefined
+      : req.repo;
+    const repoSpec: RunRepoSpec | undefined = requestedRepo
       ? {
-          ...req.repo,
-          baseBranch: req.repo.baseBranch?.trim() || "main",
+          ...requestedRepo,
+          baseBranch: requestedRepo.baseBranch?.trim() || "main",
           workingBranch:
-            req.repo.workingBranch?.trim() ||
+            requestedRepo.workingBranch?.trim() ||
             `deepfactory/${runId}`,
-          autoCreatePr: req.repo.autoCreatePr ?? false,
-          prDraft: req.repo.prDraft ?? true,
+          autoCreatePr: requestedRepo.autoCreatePr ?? false,
+          prDraft: requestedRepo.prDraft ?? true,
         }
       : undefined;
 
@@ -852,6 +1054,15 @@ export class CloudAgentRunEngine {
       req.allowedWritePaths && req.allowedWritePaths.length > 0
         ? normalizeAllowedWritePaths(req.allowedWritePaths)
         : undefined;
+    // A dynamic worker inherits the parent/root run's budget scope; its spec cannot add or widen one.
+    const inheritedBudget =
+      req.budget ??
+      (dynamic &&
+      parent?.inputs?.budget &&
+      typeof parent.inputs.budget === "object" &&
+      !Array.isArray(parent.inputs.budget)
+        ? (parent.inputs.budget as RunBudgetConfig)
+        : undefined);
 
     const run: RunRecord = {
       id: runId,
@@ -862,13 +1073,13 @@ export class CloudAgentRunEngine {
       scopePath: req.scopePath ?? [],
       ...(req.stageName ? { stageName: req.stageName } : {}),
       title: req.title?.trim() || deriveTitle(prompt),
-      triggerSource: req.triggerSource ?? (req.blueprintRunId ? "blueprint" : "api"),
+      triggerSource,
       ...(req.externalRef ? { externalRef: req.externalRef } : {}),
       ...(effectiveFactory ? { factoryName: effectiveFactory.name } : {}),
       ...(factorySnapshotId ? { factorySnapshotId } : {}),
       ...(definitionSource ? { definitionSource } : {}),
       ...(factoryResolution ? { factoryResolution } : {}),
-      workerName: req.worker?.trim() || worker?.name || "adhoc",
+      workerName,
       harnessType,
       ...(model ? { model } : {}),
       ...(reasoningLevel ? { reasoningLevel } : {}),
@@ -888,8 +1099,10 @@ export class CloudAgentRunEngine {
         : {}),
       inputs: {
         prompt,
+        ...(dynamic ? { dynamicWorker: dynamic.pinned } : {}),
+        ...(responseSchema ? { responseSchema } : {}),
         ...(req.resumeSessionId ? { resumed: true } : {}),
-        ...(req.budget ? { budget: req.budget } : {}),
+        ...(inheritedBudget ? { budget: inheritedBudget } : {}),
         ...(req.sessionSnapshotKey ? { sessionSnapshotKey: req.sessionSnapshotKey } : {}),
         ...(req.startSnapshotKeys ? { startSnapshotKeys: req.startSnapshotKeys } : {}),
         ...(req.mergedRunIds ? { mergedRunIds: req.mergedRunIds } : {}),
@@ -1508,19 +1721,26 @@ export class CloudAgentRunEngine {
     if (!parent) {
       throw new Error(`Parent run '${parentRunId}' not found.`);
     }
+    if (isDynamicWorkerRun(parent)) {
+      throw new Error("A dynamic worker run can't start child runs.");
+    }
 
-    // Enforce Open Factory Spec spawnableBy guardrails when targeting a factory worker
+    const dynamic = req.dynamicWorker !== undefined;
+    // Enforce Open Factory Spec spawnableBy guardrails when targeting a factory worker.
+    // Dynamic worker specs are run-scoped, so spawnableBy does not apply to them.
     const factory = (await this.findFactoryVersion(parent))?.compiledIr ?? this.factory;
     const workerName = req.worker?.trim();
-    const targetWorker = findWorker(factory, workerName || parent.workerName);
-    if (
-      workerName &&
-      targetWorker &&
-      !targetWorker.spawnableBy.includes(parent.workerName)
-    ) {
-      throw new Error(
-        `Worker '${parent.workerName}' is not permitted to spawn worker '${workerName}' (spawnableBy: [${targetWorker.spawnableBy.join(", ")}]).`,
-      );
+    if (!dynamic) {
+      const targetWorker = findWorker(factory, workerName || parent.workerName);
+      if (
+        workerName &&
+        targetWorker &&
+        !targetWorker.spawnableBy.includes(parent.workerName)
+      ) {
+        throw new Error(
+          `Worker '${parent.workerName}' is not permitted to spawn worker '${workerName}' (spawnableBy: [${targetWorker.spawnableBy.join(", ")}]).`,
+        );
+      }
     }
 
     await this.assertMayStartChild(parent);
@@ -1529,24 +1749,25 @@ export class CloudAgentRunEngine {
       throw new Error(`${reachedLimit} No child runs can start any more. Finish with what you have.`);
     }
 
+    const childRepo = dynamic
+      ? parent.repoSpec
+        ? { ...parent.repoSpec, workingBranch: undefined, autoCreatePr: false }
+        : undefined
+      : req.repo ?? (parent.repoSpec
+          ? { ...parent.repoSpec, workingBranch: undefined, autoCreatePr: false }
+          : undefined);
     const { snapshotKeys, ...start }: ChildStart & { snapshotKeys?: string[] } =
-      !req.repo && parent.repoSpec ? await this.saveFilesForChild(parent) : { leftOut: [] };
+      (dynamic || !req.repo) && parent.repoSpec
+        ? await this.saveFilesForChild(parent)
+        : { leftOut: [] };
 
     const created = await this.enqueueRun(
       {
         ...req,
-        worker: workerName || parent.workerName,
+        ...(dynamic ? {} : { worker: workerName || parent.workerName }),
         parentRunId,
-        triggerSource: `parent:${parentRunId}`,
-        ...(req.repo || parent.repoSpec
-          ? {
-              repo: req.repo ?? {
-                ...parent.repoSpec,
-                workingBranch: undefined,
-                autoCreatePr: false,
-              },
-            }
-          : {}),
+        triggerSource: req.triggerSource ?? `parent:${parentRunId}`,
+        ...(childRepo ? { repo: childRepo } : { repo: undefined }),
         ...(snapshotKeys ? { startSnapshotKeys: snapshotKeys } : {}),
         author: req.author ?? `parent:${parentRunId}`,
       },
@@ -1764,6 +1985,10 @@ export class CloudAgentRunEngine {
   ): Promise<InlineSubagentRecord> {
     if (!this.inlineSubagents.enabled) {
       throw new Error("In-sandbox subagents are disabled on this server.");
+    }
+    const callerRun = await this.stateStore.getRun(callerRunId);
+    if (callerRun && isDynamicWorkerRun(callerRun)) {
+      throw new Error("A dynamic worker run can't start in-sandbox subagents.");
     }
     const host = this.activeInlineHosts.get(callerRunId);
     if (!host) {
@@ -2550,14 +2775,71 @@ export class CloudAgentRunEngine {
 
     const emitMeta = { blueprintRunId: initialRun.blueprintRunId, stageName: initialRun.stageName };
     const effectiveFactory = opts?.factoryOverride ?? (await this.keepFactoryVersion(initialRun));
-    const worker = effectiveFactory?.workers[initialRun.workerName];
+    const parentRun = initialRun.parentRunId ? await this.stateStore.getRun(initialRun.parentRunId) : null;
+
+    // A dynamic worker run is re-validated against the pinned factory snapshot at start.
+    const dynamicInput = readDynamicWorkerInput(initialRun.inputs);
+    let dynamicSpec: ValidatedDynamicWorkerSpec | undefined;
+    if (dynamicInput !== undefined) {
+      if (!parentRun) {
+        return this.finishRun(runId, "failed", {
+          code: "INVALID_DYNAMIC_WORKER",
+          message: "A dynamic worker run needs a parent run.",
+        });
+      }
+      const validated = validateDynamicWorkerSpec(dynamicWorkerSpecFromInput(dynamicInput), {
+        ...(effectiveFactory ? { factory: effectiveFactory } : {}),
+        harnesses: this.harnesses,
+        parentDefaults: parentAgentDefaults(parentRun),
+      });
+      if (!validated.ok) {
+        return this.finishRun(runId, "failed", {
+          code: "INVALID_DYNAMIC_WORKER",
+          message: `Invalid dynamic worker spec: ${validated.problems.join(" ")}`,
+        });
+      }
+      dynamicSpec = validated.spec;
+      if (dynamicSpec.name !== initialRun.workerName) {
+        return this.finishRun(runId, "failed", {
+          code: "INVALID_DYNAMIC_WORKER",
+          message: `The pinned dynamic worker '${dynamicSpec.name}' doesn't match the run's worker '${initialRun.workerName}'.`,
+        });
+      }
+    }
+
+    let responseSchema: Record<string, unknown> | undefined;
+    let structuredValidator: StructuredOutputValidator | undefined;
+    if (initialRun.inputs?.responseSchema !== undefined) {
+      const checked = validateResponseSchema(initialRun.inputs.responseSchema);
+      if (!checked.ok) {
+        return this.finishRun(runId, "failed", {
+          code: "INVALID_RESPONSE_SCHEMA",
+          message: checked.problems.join(" "),
+        });
+      }
+      responseSchema = checked.schema;
+      structuredValidator = compileStructuredOutputValidator(responseSchema);
+    }
+
+    const factoryWorker = dynamicSpec
+      ? parentRun
+        ? effectiveFactory?.workers[parentRun.workerName]
+        : undefined
+      : effectiveFactory?.workers[initialRun.workerName];
+    const worker = dynamicSpec ? undefined : factoryWorker;
+    const networkWorkerName = dynamicSpec
+      ? factoryWorker?.name ?? parentRun?.workerName ?? initialRun.workerName
+      : initialRun.workerName;
     const { definitionSource } = initialRun;
     if (definitionSource) {
       // The settings can have changed since the run was created.
+      const workerLabel = dynamicSpec
+        ? parentRun?.workerName ?? initialRun.workerName
+        : initialRun.workerName;
       const message = !this.repoFactories
         ? "This server can't run factories from repos."
         : (this.repoFactories.offReason ??
-          (worker ? undefined : `The factory has no worker called "${initialRun.workerName}".`));
+          (factoryWorker ? undefined : `The factory has no worker called "${workerLabel}".`));
       if (message) return this.finishRun(runId, "failed", { code: "REPO_FACTORY_REFUSED", message });
     }
     const registeredHarness = this.harnesses[initialRun.harnessType];
@@ -2631,7 +2913,7 @@ export class CloudAgentRunEngine {
 
     const secretScope = {
       factoryName: effectiveFactory?.name ?? "deepfactory",
-      workerName: initialRun.workerName,
+      workerName: networkWorkerName,
       purpose: "worker" as const,
     };
 
@@ -2646,6 +2928,9 @@ export class CloudAgentRunEngine {
     let reportedModel = initialRun.reportedModel;
     let lastSummary =
       typeof initialRun.outputs?.summary === "string" ? initialRun.outputs.summary : "";
+    let structuredOutput: unknown;
+    let structuredOutputSet = false;
+    let schemaRetries = 0;
     let finalStatus: RunRecord["status"] = "succeeded";
     let errorCode: string | undefined;
     let errorMessage: string | undefined;
@@ -2789,14 +3074,14 @@ export class CloudAgentRunEngine {
       this.onRunUpdated?.((await this.stateStore.getRun(runId))!);
 
       let resolvedSecrets: Record<string, string> = {};
-      if (harness.type !== "mock" && worker) {
-        const secretNames = new Set<string>(worker.secrets);
+      if (harness.type !== "mock" && factoryWorker) {
+        const secretNames = new Set<string>(factoryWorker.secrets);
         if (
-          worker.execution.kind === "harness" &&
-          worker.execution.harness.auth?.source === "secret" &&
-          worker.execution.harness.auth.secretName
+          factoryWorker.execution.kind === "harness" &&
+          factoryWorker.execution.harness.auth?.source === "secret" &&
+          factoryWorker.execution.harness.auth.secretName
         ) {
-          secretNames.add(worker.execution.harness.auth.secretName);
+          secretNames.add(factoryWorker.execution.harness.auth.secretName);
         }
         if (secretNames.size > 0) {
           resolvedSecrets = definitionSource
@@ -2805,7 +3090,7 @@ export class CloudAgentRunEngine {
         }
       }
       const authEnv = {
-        ...resolveEnvironmentAuth(harness, worker, providerAuthEnv(process.env, this.providerCredentials)),
+        ...resolveEnvironmentAuth(harness, factoryWorker, providerAuthEnv(process.env, this.providerCredentials)),
         ...resolvedSecrets,
       };
 
@@ -2977,7 +3262,7 @@ export class CloudAgentRunEngine {
               // Secrets go to the agent's own process, because the sandbox's environment can be read by
               // anything in it for as long as it exists.
               env: withBothSettingNames({ DEEPFACTORY_RUN_ID: runId }),
-              networkPolicy: findNetworkPolicy(effectiveFactory, initialRun.workerName),
+              networkPolicy: findNetworkPolicy(effectiveFactory, networkWorkerName),
               serverUrls,
             },
             { limits: this.limits, onLimit: (limit) => void stopAtLimit(limit).catch(() => {}) },
@@ -3086,12 +3371,17 @@ export class CloudAgentRunEngine {
           }
 
           // Stage harness system prompt, skills, MCP servers (including deepfactory-agents bridge), and worker hooks
-          const stagedMcpServers: Record<string, McpServerEntry> = {
-            ...(worker?.mcpServers ?? {}),
-          };
-          let stagedSystemPrompt =
-            worker?.prompt ??
+          const dynamicSkills = dynamicSpec
+            ? resolveDynamicWorkerSkills(effectiveFactory, dynamicSpec.skills)
+            : undefined;
+          const stagedMcpServers: Record<string, McpServerEntry> = dynamicSpec
+            ? {}
+            : { ...(worker?.mcpServers ?? {}) };
+          const defaultSystemPrompt =
             "You are a DeepFactory cloud software engineering agent. Inspect the workspace, make requested changes carefully, verify with tests, and summarize your work clearly.";
+          let stagedSystemPrompt = dynamicSpec
+            ? dynamicSpec.systemPrompt
+            : worker?.prompt ?? defaultSystemPrompt;
 
           if (mcpEnabled && mcpUrl && mcpRunToken) {
             stagedMcpServers[MULTI_AGENT_MCP_SERVER_NAME] = {
@@ -3100,7 +3390,12 @@ export class CloudAgentRunEngine {
             };
             stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildMultiAgentSystemPromptHint(runId, {
               isChild: isSubAgent && readStartSnapshotKeys(initialRun).length > 0,
-              ...(initialRun.definitionSource ? { maxChildRuns: isSubAgent ? 0 : MAX_CHILD_RUNS } : {}),
+              dynamicWorker: Boolean(dynamicSpec),
+              ...(dynamicSpec
+                ? { maxChildRuns: 0 }
+                : initialRun.definitionSource
+                  ? { maxChildRuns: isSubAgent ? 0 : MAX_CHILD_RUNS }
+                  : {}),
             })}`;
           }
 
@@ -3133,7 +3428,11 @@ export class CloudAgentRunEngine {
             }
           }
 
-          const workerHooks = worker?.hooks ?? [];
+          if (responseSchema) {
+            stagedSystemPrompt = `${stagedSystemPrompt.trim()}${buildResponseSchemaInstruction(responseSchema)}`;
+          }
+
+          const workerHooks = dynamicSpec ? [] : worker?.hooks ?? [];
           if (definitionSource && workerHooks.length > 0) {
             throw new HookStagingError(
               "UNSUPPORTED_HOOK_FORMAT",
@@ -3172,7 +3471,7 @@ export class CloudAgentRunEngine {
               return {
                 ...activeHarness.buildStagedFiles({
                   systemPrompt: stagedSystemPrompt,
-                  skills: worker?.skills ?? [],
+                  skills: dynamicSpec ? dynamicSkills ?? [] : worker?.skills ?? [],
                   mcpServers: stagedMcpServers,
                   ...(workerHooks.length > 0 ? { hooks: workerHooks } : {}),
                   ...(activeHandle.rootDir ? { rootDir: activeHandle.rootDir } : {}),
@@ -3224,9 +3523,9 @@ export class CloudAgentRunEngine {
             secretScope,
             ...(repoMeta ? { repoMeta } : {}),
             containerIsolation: this.sandboxProvider.capabilities.containerIsolation === true,
-            baseSystemPrompt:
-              worker?.prompt ??
-              "You are a DeepFactory cloud software engineering agent. Inspect the workspace, make requested changes carefully, verify with tests, and summarize your work clearly.",
+            baseSystemPrompt: dynamicSpec
+              ? dynamicSpec.systemPrompt
+              : worker?.prompt ?? defaultSystemPrompt,
             ...(workspaceContext ? { workspaceContext } : {}),
             redactor,
             runAbort: runAbort.signal,
@@ -3606,6 +3905,43 @@ export class CloudAgentRunEngine {
                 : `Agent '${harness.type}' exited with code ${exitCode}${details ? `: ${details}` : "."}`;
           break;
         }
+        if (structuredValidator && responseSchema) {
+          const checked = structuredValidator.parseFinalSummary(lastSummary);
+          if (checked.ok) {
+            structuredOutput = checked.value;
+            structuredOutputSet = true;
+          } else if (schemaRetries < this.schemaMaxRetries) {
+            schemaRetries += 1;
+            const retryContent = buildSchemaRetryMessage(checked.error, responseSchema);
+            const retryMessage = await this.stateStore.appendRunMessage({
+              runId,
+              role: "user",
+              author: "system:response-schema",
+              content: retryContent,
+              status: "queued",
+              createdAt: new Date().toISOString(),
+            });
+            await this.emit(
+              runId,
+              {
+                kind: "user_message",
+                messageId: retryMessage.id,
+                content: retryMessage.content,
+                ...(retryMessage.author ? { author: retryMessage.author } : {}),
+              },
+              emitMeta,
+            );
+            this.onMessageUpdated?.(retryMessage);
+            continue;
+          } else {
+            finalStatus = "failed";
+            errorCode = "RESPONSE_SCHEMA_INVALID";
+            errorMessage = `The final reply didn't match the required JSON response schema after ${
+              schemaRetries + 1
+            } attempt${schemaRetries === 0 ? "" : "s"}: ${redactor.redactString(checked.error)}`;
+            break;
+          }
+        }
         }
         } catch (error) {
           if (takenOver || runAbort.signal.aborted || reachedLimit) throw error;
@@ -3884,6 +4220,7 @@ export class CloudAgentRunEngine {
         outputs: {
           ...finalOutputs,
           summary: safeSummary,
+          ...(structuredOutputSet ? { structuredOutput } : {}),
           ...(failureDiagnostics ? { preAgentDiagnostics: failureDiagnostics } : {}),
         },
         ...(errorCode ? { errorCode } : {}),

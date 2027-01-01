@@ -24,6 +24,10 @@ import type {
 import { normalizeAllowedWritePaths, type FactoryLibrary } from "./workspace-library.ts";
 import { presentInlineSubagent } from "./in-sandbox-subagents.ts";
 import { normalizeUserQuestions } from "./user-questions.ts";
+import {
+  DYNAMIC_WORKER_FORBIDDEN_TOOLS,
+  isDynamicWorkerRun,
+} from "./dynamic-workers.ts";
 
 export const MULTI_AGENT_MCP_PATH = "/api/v1/mcp/multi-agent";
 export const MULTI_AGENT_MCP_SERVER_NAME = "deepfactory-agents";
@@ -675,6 +679,10 @@ function summarizeRunForMcp(run: RunRecord): Record<string, unknown> {
     harnessType: run.harnessType,
     status: run.status,
     summary: typeof run.outputs?.summary === "string" ? run.outputs.summary : null,
+    structuredOutput:
+      run.outputs && Object.hasOwn(run.outputs, "structuredOutput")
+        ? run.outputs.structuredOutput
+        : null,
     gitOutcome: run.gitOutcome ?? null,
     usage: run.usage ?? null,
     errorCode: run.errorCode ?? null,
@@ -897,12 +905,16 @@ export class MultiAgentMcpServer {
       if (isCoordinator) return jsonRpcOk(rpc.id, { tools: COORDINATOR_TOOLS });
       const isForeman = callerRun ? await this.isForemanCaller(callerRun) : false;
       const isBlueprintWorker = callerRun && !isForeman ? await this.isBlueprintWorkerCaller(callerRun) : false;
+      const dynamicWorker = callerRun ? isDynamicWorkerRun(callerRun) : false;
+      const visibleWorkerTools = dynamicWorker
+        ? workerTools.filter((tool) => !DYNAMIC_WORKER_FORBIDDEN_TOOLS.has(tool.name))
+        : workerTools;
       return jsonRpcOk(rpc.id, {
         tools: isForeman
-          ? [...workerTools, ...FOREMAN_MCP_TOOLS]
+          ? [...visibleWorkerTools, ...FOREMAN_MCP_TOOLS]
           : isBlueprintWorker
-            ? [...workerTools, ...FOREMAN_MESSAGE_TOOLS]
-            : workerTools,
+            ? [...visibleWorkerTools, ...FOREMAN_MESSAGE_TOOLS]
+            : visibleWorkerTools,
       });
     }
 
@@ -914,6 +926,16 @@ export class MultiAgentMcpServer {
           : {};
 
       try {
+        if (
+          !isCoordinator &&
+          callerRun &&
+          isDynamicWorkerRun(callerRun) &&
+          DYNAMIC_WORKER_FORBIDDEN_TOOLS.has(toolName)
+        ) {
+          throw new Error(
+            `Dynamic worker runs can't use '${toolName}'. They can't start child runs, subagents, or workflows.`,
+          );
+        }
         let result: unknown;
         if (isCoordinator) {
           result = await this.invokeCoordinatorTool(
@@ -1145,6 +1167,11 @@ export class MultiAgentMcpServer {
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<unknown> {
+    if (isDynamicWorkerRun(callerRun) && DYNAMIC_WORKER_FORBIDDEN_TOOLS.has(toolName)) {
+      throw new Error(
+        `Dynamic worker runs can't use '${toolName}'. They can't start child runs, subagents, or workflows.`,
+      );
+    }
     if (toolName === "spawn_subagent") {
       const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
       if (!prompt) throw new Error("Tool argument 'prompt' is required.");
@@ -1477,28 +1504,34 @@ export function buildMultiAgentSystemPromptHint(
     isChild?: boolean;
     /** How many child runs the task may start, if that's limited. */
     maxChildRuns?: number;
+    /** Run-scoped dynamic worker (workflow step): a leaf that can't spawn or run workflows. */
+    dynamicWorker?: boolean;
   } = {},
 ): string {
   return [
     "",
     "# Multi-Agent Orchestration (DeepFactory)",
     `You are running as Cloud Agent Run \`${runId}\` with the \`${MULTI_AGENT_MCP_SERVER_NAME}\` MCP server connected.`,
-    ...(opts.maxChildRuns === 0
+    ...(opts.dynamicWorker
       ? [
-          "You can't start child runs yourself. Use `read_mailbox` / `send_mailbox_message` to exchange durable messages with your parent run.",
+          "You are running as a run-scoped dynamic worker (a leaf child run). You can't start child runs, in-sandbox subagents, or workflows: `spawn_child_run`, `spawn_subagent`, and workflow tools are not available. Work only on your assigned task and leave your changes in this workspace for your parent run to review and apply. Don't push or open a pull request.",
         ]
-      : [
-          "When a task benefits from parallel or specialized delegation, you can call:",
-          "- `spawn_subagent` to run an in-sandbox subagent in YOUR OWN sandbox and working tree. It defaults to waiting for its compressed result (`wait: false` runs in the background, then use `wait_for_subagents` / `list_subagents`). Its file edits are immediately in your workspace, so no `apply_child_changes` is needed. Up to 10 may run concurrently by default, but they share ONE working tree: give parallel subagents disjoint files to edit or make them read-only.",
-          "- `spawn_child_run` to launch a separate-sandbox child Cloud Agent Run on a copy of your files (set `wait: true` to block for its result, or `wait: false` to run in parallel)",
-          "- `wait_for_children` / `list_child_runs` / `get_child_run` to track child progress and outcomes",
-          "- `get_child_changes` to review what a finished child changed, then `apply_child_changes` to merge it into your workspace",
-          "- `read_mailbox` / `send_mailbox_message` to exchange durable messages with child runs or your parent run",
-          "A child run starts with a copy of your files as they are when you spawn it, except files git ignores. Give parallel children different files to change. A child's work is lost from the final result unless you apply it.",
-          ...(opts.maxChildRuns ? [`You can start at most ${opts.maxChildRuns} child runs for this task.`] : []),
-        ]),
+      : opts.maxChildRuns === 0
+        ? [
+            "You can't start child runs yourself. Use `read_mailbox` / `send_mailbox_message` to exchange durable messages with your parent run.",
+          ]
+        : [
+            "When a task benefits from parallel or specialized delegation, you can call:",
+            "- `spawn_subagent` to run an in-sandbox subagent in YOUR OWN sandbox and working tree. It defaults to waiting for its compressed result (`wait: false` runs in the background, then use `wait_for_subagents` / `list_subagents`). Its file edits are immediately in your workspace, so no `apply_child_changes` is needed. Up to 10 may run concurrently by default, but they share ONE working tree: give parallel subagents disjoint files to edit or make them read-only.",
+            "- `spawn_child_run` to launch a separate-sandbox child Cloud Agent Run on a copy of your files (set `wait: true` to block for its result, or `wait: false` to run in parallel)",
+            "- `wait_for_children` / `list_child_runs` / `get_child_run` to track child progress and outcomes",
+            "- `get_child_changes` to review what a finished child changed, then `apply_child_changes` to merge it into your workspace",
+            "- `read_mailbox` / `send_mailbox_message` to exchange durable messages with child runs or your parent run",
+            "A child run starts with a copy of your files as they are when you spawn it, except files git ignores. Give parallel children different files to change. A child's work is lost from the final result unless you apply it.",
+            ...(opts.maxChildRuns ? [`You can start at most ${opts.maxChildRuns} child runs for this task.`] : []),
+          ]),
     "- `AskUserQuestion` to ask the user multiple-choice questions when you need a human decision; always provide 2-4 options per question and put your recommended option first with ' (Recommended)' at the end of its label (for example 'Option 1 (Recommended)'). Use `wait_for_user_answer` if a question call times out.",
-    ...(opts.isChild
+    ...(opts.isChild && !opts.dynamicWorker
       ? [
           "You are a child run yourself. Your workspace is a copy of your parent's files. Leave your changes in it: your parent reviews and applies them after you finish. Don't push or open a pull request.",
         ]
