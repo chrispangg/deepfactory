@@ -574,7 +574,7 @@ export function NotificationsView({
           <section className="rounded-md border border-border bg-card p-6 text-center">
             <p className="font-mono text-sm text-foreground">No destinations</p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Push signed events to T3 Code, Teams, or any HTTPS endpoint.
+              Send signed events to T3 Code, Teams, or any HTTPS endpoint.
             </p>
             {canMutate && (
               <Button variant="signal" size="sm" className="mt-4" onClick={openCreate}>
@@ -764,8 +764,8 @@ export function NotificationsView({
             <DialogTitle>{editing ? "Edit destination" : "Add destination"}</DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
               {editing
-                ? "Update where events are delivered and which events match."
-                : "Choose a destination kind and paste its webhook URL."}
+                ? "Update destination and events."
+                : "Choose a kind and paste its webhook URL."}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={(event) => void handleSave(event)} className="space-y-3.5">

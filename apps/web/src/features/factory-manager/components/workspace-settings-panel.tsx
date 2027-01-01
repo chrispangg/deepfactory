@@ -535,19 +535,15 @@ export function WorkspaceSettingsPanel({
           {effectiveFactory && (
             <div
               data-testid="factory-effective-factory-note"
-              className="mt-1 space-y-0.5 rounded-md border border-border bg-muted/20 px-2.5 py-2 text-[11px] text-muted-foreground"
+              title={effectiveFactory.reason}
+              className="mt-1 flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted/20 px-2.5 py-2 font-mono text-[11px] text-muted-foreground"
             >
-              <div className="flex flex-wrap items-center gap-1.5 font-mono">
-                <span className="size-1.5 rounded-full bg-signal" aria-hidden />
-                <span className="text-muted-foreground uppercase">Effective</span>
-                <span className="font-semibold text-foreground">{effectiveFactory.factoryName}</span>
-                <span className="rounded-sm border border-border px-1 text-[10px]">
-                  source: {effectiveFactory.source}
-                </span>
-              </div>
-              <p className="line-clamp-2 leading-snug" title={effectiveFactory.reason}>
-                {effectiveFactory.reason}
-              </p>
+              <span className="size-1.5 rounded-full bg-signal" aria-hidden />
+              <span className="uppercase">Effective</span>
+              <span className="font-semibold text-foreground">{effectiveFactory.factoryName}</span>
+              <span className="rounded-sm border border-border px-1 text-[10px]">
+                source: {effectiveFactory.source}
+              </span>
             </div>
           )}
         </div>

@@ -186,10 +186,8 @@ export function HomePageClient() {
                   className="space-y-2 rounded-md border border-border bg-card p-4"
                 >
                   <h2 className="font-display text-[24px] text-foreground">No factories yet</h2>
-                  <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
-                    Create a Factory to organize runs, tasks, and the Factory Library. New Factories
-                    are private to you — only you can see one until you add members, invite people,
-                    or attach it to an organization or team.
+                  <p className="text-xs text-muted-foreground">
+                    Create a private Factory to organize runs, tasks, and the Library.
                   </p>
                   <Button type="button" size="sm" onClick={() => setNewWorkspaceOpen(true)}>
                     Create factory

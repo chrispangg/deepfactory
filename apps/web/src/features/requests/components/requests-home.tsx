@@ -241,9 +241,7 @@ export function RequestsHome({
           <p className="text-sm text-muted-foreground">
             {query
               ? `No recent runs match "${query}".`
-              : canWrite
-                ? "Nothing here yet. Describe a change above to start your first run."
-                : "No runs yet."}
+              : "No runs yet."}
           </p>
         )}
         {!hasVisibleGroups && !isEmpty && settled.length > 0 && !showSettled && (

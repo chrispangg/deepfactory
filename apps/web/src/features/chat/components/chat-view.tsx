@@ -10,9 +10,7 @@ import {
   GitPullRequest,
   Info,
   Maximize2,
-  MessageSquare,
   Minimize2,
-  SquareTerminal,
   Workflow,
   X,
 } from "lucide-react";
@@ -23,9 +21,7 @@ import { Composer, type ComposerTarget } from "@/components/composer";
 import { Markdown } from "@/components/markdown";
 import { type QuestionAnswerInput, QuestionList } from "@/components/question-list";
 import { StageOutline } from "@/components/stage-outline";
-import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
-import { browserStorage } from "@/lib/browser-storage";
 import { chatRoute, managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { formatAge, type RequestState } from "@/lib/requests";
 import {
@@ -59,7 +55,6 @@ import {
 } from "./run-factory-panel";
 import { StageStrip } from "./stage-strip";
 import { SessionStrip } from "./session-strip";
-import { TerminalList } from "./terminal-list";
 import { LiveLine, stageHeadingId, TurnList, UserBubble } from "./turn-list";
 
 const STATE_LABELS: Record<RequestState, string> = {
@@ -73,8 +68,6 @@ const STATE_LABELS: Record<RequestState, string> = {
   stopped: "Stopped",
   done: "Finished",
 };
-
-const TERMINAL_KEY = "deepfactory:chat-terminal";
 
 type Panel = "changes" | "details" | "stages" | "factory";
 
@@ -199,7 +192,6 @@ export function ChatView({
   const [detailsRunId, setDetailsRunId] = useState(linkedRunId);
   const [isRetrying, setIsRetrying] = useState(false);
   const [targetKey, setTargetKey] = useState<string>();
-  const [isTerminal, setIsTerminal] = useState(() => browserStorage.get(TERMINAL_KEY) === "on");
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -228,15 +220,7 @@ export function ChatView({
     scrollRef,
     chat,
     answering,
-    isTerminal,
   );
-
-  const toggleTerminal = () => {
-    // The same place is at a different height in the other view, so both start at the latest output.
-    jumpToLatest();
-    setIsTerminal(!isTerminal);
-    browserStorage.set(TERMINAL_KEY, isTerminal ? "off" : "on");
-  };
   const togglePanel = (next: Panel) => {
     if (panel === null) openerRef.current = document.activeElement as HTMLElement | null;
     setPanel((current) => (current === next ? null : next));
@@ -666,18 +650,6 @@ export function ChatView({
             </p>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
-            <Button
-              variant="ghost"
-              className={cn(
-                "px-2 text-xs",
-                isTerminal ? "bg-secondary text-foreground" : "text-muted-foreground",
-              )}
-              title={isTerminal ? "Show as a chat" : "Show as terminal output"}
-              onClick={toggleTerminal}
-            >
-              {isTerminal ? <MessageSquare /> : <SquareTerminal />}
-              <span className="max-sm:sr-only">{isTerminal ? "Chat" : "Terminal"}</span>
-            </Button>
             {renderGraph && (
               <Button
                 variant="ghost"
@@ -733,7 +705,7 @@ export function ChatView({
                 onClick={onMoveToFactory}
               >
                 <FolderInput />
-                <span className="max-xl:sr-only">Move to factory</span>
+                <span className="sr-only">Move to factory</span>
               </Button>
             )}
             <Button
@@ -749,7 +721,6 @@ export function ChatView({
             >
               <Info />
             </Button>
-            <ThemeToggle className="lg:hidden" />
           </div>
         </header>
         <StageStrip
@@ -807,15 +778,11 @@ export function ChatView({
                   </Link>
                 </p>
               )}
-              {isTerminal ? (
-                <TerminalList turns={chat.turns} isTimed={!isSampleMode} />
-              ) : (
-                <TurnList
-                  turns={chat.turns}
-                  isOpen={state !== "pr" && state !== "done"}
-                  isTimed={!isSampleMode}
-                />
-              )}
+              <TurnList
+                turns={chat.turns}
+                isOpen={state !== "pr" && state !== "done"}
+                isTimed={!isSampleMode}
+              />
 
               {pending.map(
                 ({ gate, answer }) =>

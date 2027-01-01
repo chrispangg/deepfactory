@@ -223,6 +223,7 @@ export function FactoryConfigEditor({
       {effectiveFactory && (
         <div
           data-testid={`${testId}-effective`}
+          title={effectiveFactory.reason}
           className="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs"
         >
           <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
@@ -238,17 +239,16 @@ export function FactoryConfigEditor({
               </Badge>
             )}
           </div>
-          <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground" title={effectiveFactory.reason}>
-            {effectiveFactory.reason}
-          </p>
         </div>
       )}
 
       {config && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[10px] text-muted-foreground">
-          <span>snapshot: {config.snapshotId}</span>
-          <span>updated: {new Date(config.updatedAt).toLocaleString()}</span>
-        </div>
+        <details className="font-mono text-[10px] text-muted-foreground">
+          <summary className="w-fit cursor-pointer outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal">
+            Snapshot · updated {new Date(config.updatedAt).toLocaleString()}
+          </summary>
+          <p className="mt-1 break-all">snapshot: {config.snapshotId}</p>
+        </details>
       )}
 
       {disabled && disabledReason && (
@@ -268,11 +268,6 @@ export function FactoryConfigEditor({
         </Badge>
       )}
 
-      {isSampleMode && (
-        <p className="rounded-md border border-border bg-muted/30 px-3 py-1.5 font-mono text-[10px] text-muted-foreground">
-          Sample preview · read-only
-        </p>
-      )}
 
       <button
         type="button"

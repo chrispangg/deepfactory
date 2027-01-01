@@ -72,14 +72,6 @@ export function SessionStrip({
               {session.isRoot ? "Factory Foreman" : session.workerName}
             </span>
             {stages && <span className="hidden truncate opacity-70 sm:inline">{stages}</span>}
-            {session.model && (
-              <span className="hidden truncate opacity-60 lg:inline">{session.model}</span>
-            )}
-            {session.tokens > 0 && (
-              <span className="hidden font-mono opacity-60 2xl:inline">
-                {tokens} tok{session.costUsd > 0 ? ` · ${cost}` : ""}
-              </span>
-            )}
             {session.status === "running" && (
               <span className="text-signal-text" aria-label="working">
                 ●

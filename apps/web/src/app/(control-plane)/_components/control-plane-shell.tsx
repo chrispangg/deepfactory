@@ -249,7 +249,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
 
       {/* Sample Data Preview Banner */}
       {isSampleMode && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-status-warn/40 bg-status-warn-surface px-4 py-2 text-xs text-foreground">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-status-warn/40 bg-status-warn-surface px-3 py-1.5 text-xs text-foreground sm:px-4">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Badge
               variant="outline"
@@ -257,10 +257,9 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
             >
               Sample Data Preview
             </Badge>
-            <span className={cn("text-foreground/90", isChat && "hidden sm:inline")}>
-              Exploring interactive sample data with no live Control Plane backend connected.
+            <span className="text-foreground/90">
               Self-host with{" "}
-              <code className="rounded-md border border-border bg-background px-1 py-0.5 font-mono text-[11px] text-foreground">
+              <code className="rounded border border-border bg-background px-1 font-mono text-[11px] text-foreground">
                 deepfactory serve
               </code>{" "}
               to run live agents.
@@ -268,7 +267,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           </div>
           <Link
             href="/docs"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 font-mono text-xs font-medium text-foreground transition-colors hover:border-signal hover:text-signal-text"
+            className="inline-flex shrink-0 items-center gap-1.5 font-mono text-xs font-medium text-foreground underline underline-offset-4 hover:text-signal-text"
           >
             <BookOpen className="h-3.5 w-3.5" />
             Read Docs
@@ -282,7 +281,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           role="alert"
           className="shrink-0 border-b border-status-warn/40 bg-status-warn-surface px-4 py-1.5 font-mono text-xs text-status-warn"
         >
-          Sign-in is off. Anyone who can reach this server can start runs and read your code.{" "}
+          Sign-in is off. Anyone who can reach this server can run code.{" "}
           <Link
             href="/docs/self-hosting/security-and-networking#when-no-keys-are-set"
             className="underline underline-offset-4 hover:text-foreground"

@@ -18,7 +18,6 @@ import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -265,7 +264,7 @@ export function AccountView({
           ) : (
             <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted-foreground">
               {isSampleMode
-                ? "You're looking at sample data, so there's no account."
+                ? "No account — you're browsing read-only sample data."
                 : "Sign-in is off. Anyone who can reach this server can use everything on it."}{" "}
               <Link
                 href="/docs/self-hosting/security-and-networking"
@@ -371,12 +370,20 @@ export function AccountView({
                 <h2 className="font-mono text-xs font-semibold tracking-wider text-muted-foreground uppercase">
                   Personal API keys
                 </h2>
-                <p className="mt-1 max-w-2xl text-xs leading-relaxed text-muted-foreground">
-                  Use a personal API token with the <code className="font-mono">deepfactory</code> CLI
-                  or the REST API (<code className="font-mono">Authorization: Bearer &lt;key&gt;</code>{" "}
-                  or <code className="font-mono">X-API-Key</code>). Keys act as your own account and
-                  permissions. They are hashed at rest and shown only once when created.
+                <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
+                  For the <code className="font-mono">deepfactory</code> CLI or REST API
+                  (<code className="font-mono">Authorization: Bearer &lt;key&gt;</code> or{" "}
+                  <code className="font-mono">X-API-Key</code>).
                 </p>
+                <details className="mt-1 text-[11px] text-muted-foreground">
+                  <summary className="w-fit cursor-pointer outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal">
+                    Key details
+                  </summary>
+                  <p className="mt-1 max-w-2xl">
+                    Keys act as your own account and permissions. They are hashed at rest and shown
+                    only once when created.
+                  </p>
+                </details>
               </div>
 
               <Card className="border-border bg-card">
@@ -385,9 +392,6 @@ export function AccountView({
                     <Plus className="h-4 w-4 text-signal-text" />
                     Create a personal API key
                   </CardTitle>
-                  <CardDescription className="text-xs">
-                    Give it a label so you can recognize where it is used.
-                  </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <div className="flex flex-col gap-2 sm:flex-row">
@@ -422,7 +426,7 @@ export function AccountView({
                       <div className="flex items-start gap-2 text-xs text-foreground">
                         <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-ok" />
                         <span>
-                          Copy this key now. It is shown once and cannot be recovered later.
+                          Copy this key now; it won't be shown again.
                         </span>
                       </div>
                       <div className="flex flex-col gap-2 sm:flex-row">

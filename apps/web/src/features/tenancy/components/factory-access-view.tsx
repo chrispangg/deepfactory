@@ -1028,6 +1028,7 @@ export function FactoryAccessView({
                   {factoryEffective && (
                     <div
                       data-testid="factory-effective-factory"
+                      title={factoryEffective.reason}
                       className="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs"
                     >
                       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
@@ -1043,29 +1044,22 @@ export function FactoryAccessView({
                           </Badge>
                         )}
                       </div>
-                      <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground" title={factoryEffective.reason}>
-                        {factoryEffective.reason}
-                      </p>
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-3 py-2 font-mono text-[11px] text-muted-foreground">
-                    <span>
-                      Shared: <strong className="text-foreground">Tasks · Library · Repos · Runs</strong>
-                      {" · "}Private: <strong className="text-foreground">Manager chat</strong>
-                    </span>
+                  <div className="flex flex-wrap items-center justify-end gap-2 font-mono text-[11px]">
                     <Link
                       href={managerRoute(selectedFactoryMeta.id)}
-                      className="inline-flex items-center gap-1 font-mono text-[11px] text-signal-text underline-offset-4 hover:underline"
+                      className="inline-flex items-center gap-1 text-signal-text underline-offset-4 hover:underline"
                     >
                       <Settings2 className="size-3" aria-hidden />
-                      Factory factory settings
+                      Open Factory Manager
                     </Link>
                   </div>
 
                   {selectedFactoryMeta.kind === "private" && (
                     <p className="rounded-md border border-border bg-muted/30 px-3 py-2 font-mono text-[10px] text-muted-foreground">
-                      Private — only you can access this Factory until you add members or share an invite link.
+                      Private — only you can access this Factory.
                     </p>
                   )}
                   <MembersInvitePanel
@@ -1096,9 +1090,6 @@ export function FactoryAccessView({
             <h1 className="font-display text-[32px] leading-tight text-foreground">
               Factories &amp; access
             </h1>
-            <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-              Organizations → Teams → Factories · one-time invite links
-            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -1152,9 +1143,6 @@ export function FactoryAccessView({
                   <h2 className="font-mono text-xs font-semibold tracking-wider text-foreground uppercase">
                     Your Factories
                   </h2>
-                  <p className="mt-1 font-mono text-[10px] text-muted-foreground">
-                    Private standalone Factories and org/team Factories you belong to
-                  </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {providerSharedMetas.map((factory) => (
@@ -1181,9 +1169,8 @@ export function FactoryAccessView({
                 className="space-y-2 rounded-md border border-border bg-card p-5"
               >
                 <h2 className="font-display text-xl text-foreground">No factories yet</h2>
-                <p className="max-w-2xl font-mono text-[11px] leading-relaxed text-muted-foreground">
-                  Create a Factory to get started. New Factories are private to you — only you can
-                  see one until you add members, invite people, or attach it to an organization or team.
+                <p className="font-mono text-[11px] text-muted-foreground">
+                  New Factories are private to you until you add members or a team.
                 </p>
                 <Button
                   type="button"
@@ -1198,10 +1185,13 @@ export function FactoryAccessView({
             )}
             {factoryPanel}
             <section className="rounded-md border border-border bg-card p-5">
-              <h2 className="font-display text-xl text-foreground">Create an organization</h2>
-              <p className="mt-1 font-mono text-[10px] text-muted-foreground">
-                Organizations group teams and shared Factories.
-              </p>
+              <h2
+                title="Organizations group teams and shared Factories."
+                className="font-display text-xl text-foreground"
+              >
+                Create an organization
+                <span className="sr-only">Organizations group teams and shared Factories.</span>
+              </h2>
               {canCreateOrg && (
                 <form onSubmit={(e) => void handleCreateOrg(e)} className="mt-3 flex max-w-md gap-2">
                   <Input
@@ -1278,9 +1268,13 @@ export function FactoryAccessView({
 
               <section className="space-y-2 rounded-md border border-border bg-card p-3">
                 <div className="flex items-center justify-between">
-                  <h2 className="flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-wider text-foreground uppercase">
+                  <h2
+                    title="Team membership does not grant Factory access by itself."
+                    className="flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-wider text-foreground uppercase"
+                  >
                     <Users className="size-3.5 text-muted-foreground" aria-hidden />
                     Teams
+                    <span className="sr-only">Team membership does not grant Factory access by itself.</span>
                   </h2>
                   <span className="font-mono text-[10px] text-muted-foreground">{orgTeams.length}</span>
                 </div>
@@ -1405,9 +1399,12 @@ export function FactoryAccessView({
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <h2 className="font-display text-2xl text-foreground">{org.name}</h2>
-                      <p className="font-mono text-[11px] text-muted-foreground">
-                        slug: {org.slug}
-                      </p>
+                      <details className="font-mono text-[10px] text-muted-foreground">
+                        <summary className="w-fit cursor-pointer outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal">
+                          Organization details
+                        </summary>
+                        <p className="mt-1">slug: {org.slug}</p>
+                      </details>
                     </div>
                     <Badge variant="outline" className="font-mono text-[10px]">
                       {organizationRoleLabel(orgRole) || (isInstanceAdmin ? "Instance admin" : "Member")}
@@ -1442,8 +1439,8 @@ export function FactoryAccessView({
                     </div>
                     <p className="text-[11px] leading-snug text-muted-foreground">
                       {allowTeamOverride
-                        ? "Team admins can define an override that beats the organization default."
-                        : "Off by default · saved team overrides are ignored."}
+                        ? "Team admins can override the organization default."
+                        : "Saved team overrides are ignored."}
                     </p>
                   </div>
 
@@ -1528,9 +1525,6 @@ export function FactoryAccessView({
                       </Button>
                     </div>
                   </div>
-                  <p className="font-mono text-[10px] text-muted-foreground">
-                    Team membership does not grant Factory access by itself.
-                  </p>
                   <FactoryConfigEditor
                     key={`team-default-factory-${teamDetail.team.id}`}
                     title="Team Factory definition override"

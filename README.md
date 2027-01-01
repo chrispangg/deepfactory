@@ -43,7 +43,7 @@ A single container on port `4310` serves the REST API, SSE streams, Next.js 16 C
   <source media="(prefers-color-scheme: light)" srcset="./docs/assets/run-detail-light.png" />
   <img src="./docs/assets/run-detail-dark.png" alt="DeepFactory run detail view with staged chat transcript, stateless human approval gate, and side-by-side file diffs" width="100%" />
 </picture>
-<p align="center"><sub><b>Live Chat, Stateless Gate & Inline Diff (<code>/chat?id=...</code>)</b> — read each stage as chat or terminal output, inspect grouped diffs, approve, revise, or reply.</sub></p>
+<p align="center"><sub><b>Live Chat, Stateless Gate & Inline Diff (<code>/chat?id=...</code>)</b> — read each stage as chat, inspect grouped diffs, approve, revise, or reply.</sub></p>
 
 <table>
   <tr>
