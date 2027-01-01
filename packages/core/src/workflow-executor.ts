@@ -701,7 +701,10 @@ export class WorkflowExecutor {
     let stepAlreadyFinished = false;
     try {
       if (controller.signal.aborted) throw controller.signal.reason ?? new WorkflowCancelledError();
-      const validated = validateWorkflowAgentCall(rawCall, ctx.workerSpecs);
+      const graphNodeIds = job.graph
+        ? new Set(job.graph.nodes.map((node) => node.id))
+        : undefined;
+      const validated = validateWorkflowAgentCall(rawCall, ctx.workerSpecs, graphNodeIds);
       if (!validated.ok) {
         throw new Error(`Invalid agent() call: ${validated.problems.join(" ")}`);
       }
@@ -774,6 +777,7 @@ export class WorkflowExecutor {
             callHash,
             workerName: call.worker,
             ...(safeTitle ? { title: safeTitle } : { title: undefined }),
+            ...(call.nodeId ? { nodeId: call.nodeId } : { nodeId: undefined }),
             prompt: safePrompt,
             ...(call.schema ? { schema: call.schema } : { schema: undefined }),
             changes: call.changes,
@@ -793,6 +797,7 @@ export class WorkflowExecutor {
             callHash,
             workerName: call.worker,
             ...(safeTitle ? { title: safeTitle } : {}),
+            ...(call.nodeId ? { nodeId: call.nodeId } : {}),
             prompt: safePrompt,
             ...(call.schema ? { schema: call.schema } : {}),
             changes: call.changes,

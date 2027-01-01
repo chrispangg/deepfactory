@@ -112,6 +112,13 @@ describe("self-hosting root factory/", () => {
     expect(result.factory.workers.foreman?.prompt).toContain("Dynamic workflows (standalone Agent Runs)");
     expect(result.factory.workers.foreman?.prompt).toContain("run_workflow");
     expect(result.factory.workers.foreman?.prompt).toContain("wait_for_workflow");
+    expect(result.factory.workers.foreman?.prompt).toContain("graph?");
+    expect(result.factory.skills.find((skill) => skill.name === "workflow-planning")?.content).toContain(
+      "Plan Graph Metadata",
+    );
+    expect(result.factory.skills.find((skill) => skill.name === "workflow-planning")?.content).toContain(
+      "nodeId",
+    );
 
     for (const worker of Object.values(result.factory.workers)) {
       expect(worker.execution).toMatchObject({

@@ -695,6 +695,7 @@ CREATE TABLE IF NOT EXISTS workflow_jobs (
   script TEXT NOT NULL,
   args_json TEXT NOT NULL DEFAULT '{}',
   limits_json TEXT NOT NULL DEFAULT '{}',
+  graph_json TEXT,
   result_json TEXT,
   error TEXT,
   lease_owner TEXT,
@@ -726,6 +727,7 @@ CREATE TABLE IF NOT EXISTS workflow_steps (
   call_hash TEXT NOT NULL,
   worker_name TEXT NOT NULL,
   title TEXT,
+  node_id TEXT,
   prompt TEXT NOT NULL,
   schema_json TEXT,
   changes TEXT NOT NULL,
@@ -2234,6 +2236,7 @@ function mapWorkflowJobRow(row: Record<string, unknown>): WorkflowJobRecord {
     script: String(row.script),
     args: JSON.parse(String(row.args_json ?? "{}")),
     limits: JSON.parse(String(row.limits_json ?? "{}")) as WorkflowJobLimits,
+    ...(row.graph_json != null ? { graph: JSON.parse(String(row.graph_json)) } : {}),
     ...(row.result_json != null ? { result: JSON.parse(String(row.result_json)) } : {}),
     ...(row.error != null ? { error: String(row.error) } : {}),
     ...(row.lease_owner != null ? { leaseOwner: String(row.lease_owner) } : {}),
@@ -2265,6 +2268,7 @@ function mapWorkflowStepRow(row: Record<string, unknown>): WorkflowStepRecord {
     callHash: String(row.call_hash),
     workerName: String(row.worker_name),
     ...(row.title != null ? { title: String(row.title) } : {}),
+    ...(row.node_id != null ? { nodeId: String(row.node_id) } : {}),
     prompt: String(row.prompt),
     ...(row.schema_json != null
       ? { schema: JSON.parse(String(row.schema_json)) as Record<string, unknown> }
@@ -2578,6 +2582,8 @@ export class SqliteStateStore implements StateStore {
       ["factory_messages", [["user_id", "TEXT"]]],
       ["coordinator_events", [["user_id", "TEXT"]]],
       ["user_questions", [["user_id", "TEXT"]]],
+      ["workflow_jobs", [["graph_json", "TEXT"]]],
+      ["workflow_steps", [["node_id", "TEXT"]]],
     ];
     for (const [table, columns] of extraColumns) {
       const existing = new Set(
@@ -5489,8 +5495,9 @@ export class SqliteStateStore implements StateStore {
     this.sqlite
       .query(
         `INSERT INTO workflow_jobs
-         (id, parent_run_id, factory_id, plan_revision, status, script, args_json, limits_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, parent_run_id, factory_id, plan_revision, status, script, args_json, limits_json,
+          graph_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.id,
@@ -5501,6 +5508,7 @@ export class SqliteStateStore implements StateStore {
         input.script,
         JSON.stringify(input.args ?? {}),
         JSON.stringify(input.limits ?? {}),
+        input.graph !== undefined ? JSON.stringify(input.graph) : null,
         createdAt,
         updatedAt,
       );
@@ -5680,13 +5688,14 @@ export class SqliteStateStore implements StateStore {
     this.sqlite
       .query(
         `INSERT INTO workflow_steps
-         (id, job_id, parent_run_id, ordinal, call_hash, worker_name, title, prompt, schema_json,
+         (id, job_id, parent_run_id, ordinal, call_hash, worker_name, title, node_id, prompt, schema_json,
           changes, child_run_id, status, result_json, error, usage_json, created_at, started_at, finished_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(job_id, ordinal) DO UPDATE SET
            call_hash = excluded.call_hash,
            worker_name = excluded.worker_name,
            title = excluded.title,
+           node_id = excluded.node_id,
            prompt = excluded.prompt,
            schema_json = excluded.schema_json,
            changes = excluded.changes,
@@ -5706,6 +5715,7 @@ export class SqliteStateStore implements StateStore {
         step.callHash,
         step.workerName,
         step.title ?? null,
+        step.nodeId ?? null,
         step.prompt,
         step.schema !== undefined ? JSON.stringify(step.schema) : null,
         step.changes,
@@ -5755,6 +5765,7 @@ export class SqliteStateStore implements StateStore {
     if (patch.callHash !== undefined) add("call_hash", patch.callHash);
     if (patch.workerName !== undefined) add("worker_name", patch.workerName);
     if (patch.title !== undefined) add("title", patch.title);
+    if (patch.nodeId !== undefined) add("node_id", patch.nodeId);
     if (patch.prompt !== undefined) add("prompt", patch.prompt);
     if (patch.schema !== undefined) {
       add("schema_json", patch.schema === null ? null : JSON.stringify(patch.schema));

@@ -56,7 +56,7 @@ Only a root standalone Agent Run (no `parentRunId`, not a Blueprint run) with wo
 
 | MCP Tool | Arguments | Purpose |
 | --- | --- | --- |
-| `run_workflow` | `workers`, `code`, `args?`, `limits?` (`maxAgents?`, `maxParallel?`) | Validate and confine the plan, persist the job/workers and enqueue it. Returns immediately with `{ jobId, status, planRevision, workers, limits }`; validation failures throw a readable list of problems and create nothing |
+| `run_workflow` | `workers`, `code`, `args?`, `limits?` (`maxAgents?`, `maxParallel?`), `graph?` | Validate and confine the plan, persist the job/workers (and optional display-only plan graph) and enqueue it. Returns immediately with `{ jobId, status, planRevision, workers, limits }`; validation failures throw a readable list of problems and create nothing |
 | `wait_for_workflow` | `jobId`, `timeoutSec?` (`1`–`110`, default `60`) | Wait for the job to reach a terminal status and return status/result/error, clamped step summaries and recent logs. While waiting the foreman **lends its worker concurrency slot** (like `wait_for_children`), so child runs start even at `worker.concurrency: 1`. It never creates or duplicates work |
 | `list_workflow_jobs` | — | List this root run's jobs with status, `planRevision`, worker names, step count, clamped result/error summary, timestamps and usage (no scripts or prompts) |
 | `cancel_workflow` | `jobId` | Cancel one job owned by this root run and its queued/running child runs; the root run continues |
@@ -69,9 +69,25 @@ Only a root standalone Agent Run (no `parentRunId`, not a Blueprint run) with wo
   workers: DynamicWorkerSpec[],   // 1..maxWorkersPerPlan; unique names; never "foreman"
   code: string,                   // async-function body, 1..maxScriptBytes
   args?: unknown,                 // JSON value (default {}), <= 64 KiB serialized
-  limits?: { maxAgents?: number, maxParallel?: number } // positive ints, clamped to server caps
+  limits?: { maxAgents?: number, maxParallel?: number }, // positive ints, clamped to server caps
+  graph?: {                       // optional, display-only DAG metadata (never changes script execution)
+    phases?: Array<{ id: string, title: string }>, // 1..12, unique ids
+    nodes: Array<{                // 1..48, unique ids, worker must exist in workers
+      id: string, worker: string, title: string,
+      phase?: string,             // must reference a declared phase
+      kind?: "agent" | "verify" | "synthesize" | "loop" | "revise",
+      notes?: string              // <= 240 chars
+    }>,
+    edges?: Array<{               // <= 96, unique ids
+      id: string, from: string, to: string,
+      kind?: "next" | "loop" | "revise" | "branch",
+      label?: string              // <= 80 chars
+    }>
+  }
 }
 ```
+
+`graph` is validated strictly (unknown keys, duplicate ids, unknown workers/phases/nodes, self-edges, non-JSON values, bounds `12` phases/`48` nodes/`96` edges/`32 KiB` are rejected) and is display-only: it never changes which workers run, what they may access, or how the script behaves. Nodes in the same phase render as parallel lanes; `loop`/`revise` edges draw as back-edges. Plan graph metadata is persisted with the job (`graph_json`) and returned in `GET /api/v1/runs/:id` `workflowJobs[].graph`; jobs without metadata still work and render a live fallback DAG from phases, steps and timing.
 
 Worker specs follow [Run-Scoped Dynamic Workers](#run-scoped-dynamic-workers): `name`, `systemPrompt`, optional `description`/`role` (`implement | review | verify | research`)/`harness`/`model`/`reasoningLevel`/`skills`/`applyChanges` (default `false`). They can never add `secrets`, `networkPolicy`, `mcpServers`, `hooks`, `runner`, `spawnableBy`, `requiredRepos`, unknown keys or the `foreman` role; skills must exist in the root run's pinned factory snapshot.
 
@@ -80,7 +96,7 @@ The script runs in an isolated **QuickJS/WASM** runtime as an async function bod
 | Global | Semantics |
 | --- | --- |
 | `args` | Deep-frozen copy of the plan's `args` |
-| `await agent({ worker, prompt, title?, schema?, changes?, timeoutSec? })` | Dispatch one child Agent Run; resolves to parsed JSON when `schema` is given, else the child's final summary. Throws on validation failure, child failure/cancellation, schema retry exhaustion or apply conflict |
+| `await agent({ worker, prompt, title?, nodeId?, schema?, changes?, timeoutSec? })` | Dispatch one child Agent Run. Optional `nodeId` names the `graph.nodes[].id` this call displays under (validated against the plan graph when present); resolves to parsed JSON when `schema` is given, else the child's final summary. Throws on validation failure, child failure/cancellation, schema retry exhaustion or apply conflict |
 | `await parallel(tasks)` | `Promise.all` helper for `agent()` promises or zero-arg functions; resolves in input order, rejects on first rejection |
 | `await pipeline(items, fn)` | Runs `fn(item, index)` with bounded concurrency (`limits.maxParallel`), preserves input order, rejects on first rejection |
 | `phase(title)` | Records a phase marker (≤ 120 chars) on the job events |
@@ -88,15 +104,16 @@ The script runs in an isolated **QuickJS/WASM** runtime as an async function bod
 
 `import()`, `require`, `process`, `fetch`, filesystem, network, shell, timers, `Date`/`new Date()`/`Date.now()`, `Math.random` and `console` are unavailable and throw; only bridge APIs cross the runtime boundary, with JSON-serializable values only. QuickJS memory, stack, per-slice CPU and total CPU limits interrupt runaway scripts without pinning the server; waiting on child runs is not CPU time. `agent()` ordinals are assigned in invocation order and each step's `call_hash` is the SHA-256 of `{ ordinal, worker, prompt, title, schema, changes }`.
 
-`changes: "apply"` (or the worker's `applyChanges: true` default) merges the child's changes into the root workspace through `getChildChanges`/`applyChildChanges(rootRunId, childRunId, { allowConflicts: false })`. Applies are serialized by step ordinal, so parallel apply steps wait for earlier ordinals; conflicts fail the step with the conflicting file list and are never force-resolved. Read-only steps never touch the root workspace. If the root workspace is no longer active when an apply is needed, the step/job fail and remaining children are cancelled.
+Live steps map deterministically onto graph nodes: exact `nodeId` first, then matching worker + title, then the first unused node of that worker (loop/revise nodes may repeat); unmatched live steps are appended to the graph rather than hidden. `changes: "apply"` (or the worker's `applyChanges: true` default) merges the child's changes into the root workspace through `getChildChanges`/`applyChildChanges(rootRunId, childRunId, { allowConflicts: false })`. Applies are serialized by step ordinal, so parallel apply steps wait for earlier ordinals; conflicts fail the step with the conflicting file list and are never force-resolved. Read-only steps never touch the root workspace. If the root workspace is no longer active when an apply is needed, the step/job fail and remaining children are cancelled.
 
 ### Durable Steps, Resume and Cancellation
 
-- **Step cache:** steps are persisted in `workflow_steps` (and workers in `workflow_workers`, jobs in `workflow_jobs`) in both SQLite and PostgreSQL (migration `0032`). After a restart or lease expiry a second pass replays the script from the start: a completed step with the same ordinal and `call_hash` returns its saved result without spawning a child; a running step adopts its existing `child_run_id` (or the child run tagged with the same `externalRef`); a changed hash starts a new child and invalidates later cached ordinals. Completed work is never duplicated.
+- **Step cache:** steps are persisted in `workflow_steps` (with optional `node_id` mapping) and workers in `workflow_workers`, jobs in `workflow_jobs` (with optional `graph_json` metadata) in both SQLite and PostgreSQL (migrations `0032` and `0033`). After a restart or lease expiry a second pass replays the script from the start: a completed step with the same ordinal and `call_hash` returns its saved result without spawning a child; a running step adopts its existing `child_run_id` (or the child run tagged with the same `externalRef`); a changed hash starts a new child and invalidates later cached ordinals. Completed work is never duplicated.
 - **Caps and budgets:** server `runtime.yaml` `workflow:` limits bound workers/plan, script bytes, `agent()` calls (`maxStepsPerPlan`), concurrent child runs (`maxParallel`), plans per root run (`maxPlansPerRun`) and total workflow child runs per root run (`maxAgentsPerRun`). Child runs also go through existing usage/budget limits (`findReachedLimit`) and repo-factory child caps with their existing clear errors; a reached budget refuses new children but doesn't kill running ones.
 - **Cancellation:** cancelling the root run marks its queued/running workflow jobs `cancelled`, cancels their non-terminal child runs and stops the script; `cancel_workflow` does the same for one job only. Job terminal statuses are `completed`, `failed` and `cancelled`.
 - **No recursion:** child runs have `inputs.dynamicWorker` pinned and `triggerSource: workflow:<jobId>`; they are leaves and cannot spawn children, subagents or workflows.
-- **Events and audit:** workflow progress is persisted and streamed on the root run as `workflow_job_started`, `workflow_phase`, `workflow_log`, `workflow_step_started`, `workflow_step_completed` and `workflow_job_completed` (all redacted, old clients ignore unknown kinds). `GET /api/v1/runs/:id` exposes bounded `workflowJobs` with script, worker specs, steps, result/error and timestamps; `[]` when the run has none.
+- **Events and audit:** workflow progress is persisted and streamed on the root run as `workflow_job_started`, `workflow_phase`, `workflow_log`, `workflow_step_started`, `workflow_step_completed` and `workflow_job_completed` (all redacted, old clients ignore unknown kinds). `GET /api/v1/runs/:id` exposes bounded `workflowJobs` with script, worker specs, optional display-only `graph`, steps (including optional `nodeId`), result/error and timestamps; `[]` when the run has none.
+- **Workflow UI:** `/chat?id=<rootRunId>` renders each job's **Plan graph** (shared React Flow plan graph with phase columns, parallel lanes, status node borders/icons, planned/used/loop/revise edges and legend, plus a live fallback when no metadata exists), plus workers, phases & logs and ordinal step cards. A **Workflow sessions** strip lists the standalone foreman conversation first (user-facing label **Default**; the internal worker name/role stays `foreman`) and then each workflow step's child run. Selecting a DAG node, session tab or step card lazily loads that child run's read-only transcript (same turn/tool/subagent grammar as Blueprint sessions, with its structured final result and a link to `/chat?id=<childRunId>`) using `GET /api/v1/runs/:childRunId` and `/events`; running children refresh live on workflow reloads/events. Ordinary runs without workflow jobs render no workflow UI.
 - **Structured output:** `schema` on an `agent()` call is validated as JSON Schema draft 2020-12 (≤ 16 KiB) and uses the same [validated structured output](#validated-structured-output-responseschema) retry path (`workflow.schemaMaxRetries`, default 2), failing the step with `RESPONSE_SCHEMA_INVALID` when retries are exhausted.
 
 ## In-Sandbox Subagents (Shared Workspace)
@@ -209,7 +226,7 @@ A token stops working when its run ends, and after 24 hours at most. A follow-up
 | `message_foreman` | `text`, `question?` | Blueprint worker runs only: send a message or question to the task's Factory Foreman conversation |
 | `AskUserQuestion` | `questions` (each with `question`, `options`, optional `header`/`multiSelect`) | Ask the user up to 4 multiple-choice questions with 2–4 options each, then wait for their answers. Every question always has exactly one recommended option labelled `... (Recommended)`; the first option is marked automatically if the agent didn't mark one. The user can click an option or write their own answer in the run's chat |
 | `wait_for_user_answer` | `questionId`, `timeoutSec?` | Keep waiting for the user to answer an `AskUserQuestion` call that timed out (up to 110 seconds per call) |
-| `run_workflow` | `workers`, `code`, `args?`, `limits?` | Root foreman only: validate/enqueue a dynamic workflow job (see [Dynamic Workflows](#dynamic-workflows)) |
+| `run_workflow` | `workers`, `code`, `args?`, `limits?`, `graph?` | Root foreman only: validate/enqueue a dynamic workflow job with optional display-only plan graph metadata (see [Dynamic Workflows](#dynamic-workflows)) |
 | `wait_for_workflow` | `jobId`, `timeoutSec?` | Root foreman only: wait for a workflow job while lending the foreman's worker slot |
 | `list_workflow_jobs` | — | Root foreman only: list this root run's workflow jobs |
 | `cancel_workflow` | `jobId` | Root foreman only: cancel one job and its running children |

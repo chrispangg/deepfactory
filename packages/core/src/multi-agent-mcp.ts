@@ -1241,6 +1241,9 @@ export class MultiAgentMcpServer {
     const createdAt = new Date().toISOString();
     const safeScript = this.redactWorkflowText(plan.code);
     const safeArgs = this.redactWorkflowValue(plan.args ?? {});
+    const safeGraph = plan.graph
+      ? (this.redactWorkflowValue(plan.graph) as WorkflowJobRecord["graph"])
+      : undefined;
     const safeSpecs = plan.workers.map((worker) => {
       const spec = workerSpecForPlan(worker);
       return this.redactWorkflowValue(spec) as Record<string, unknown>;
@@ -1254,6 +1257,7 @@ export class MultiAgentMcpServer {
       script: safeScript,
       args: safeArgs,
       limits: plan.limits,
+      ...(safeGraph ? { graph: safeGraph } : {}),
       createdAt,
       updatedAt: createdAt,
     });

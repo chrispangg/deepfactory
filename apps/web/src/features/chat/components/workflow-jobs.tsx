@@ -1,10 +1,12 @@
-import { CircleAlert, CircleCheck, CircleX, Loader2, Workflow } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleX, Layers, Loader2, Workflow } from "lucide-react";
 import Link from "next/link";
 import { useMemo } from "react";
 import { formatDuration } from "@/lib/format-duration";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
 import type { EventRecord, WorkflowJobRecord, WorkflowJobStatus, WorkflowStepStatus } from "@/types/api";
+import type { WorkflowSessionTab, WorkflowTranscriptSelection } from "../utils/workflow-transcript";
+import { WorkflowDag } from "./workflow-graph";
 import {
   buildWorkflowJobViews,
   isWorkflowJobActive,
@@ -20,6 +22,8 @@ interface WorkflowJobsPanelProps {
   /** Root run events that carry the job's `workflow_phase` and `workflow_log` lines. */
   events: EventRecord[];
   isSampleMode?: boolean;
+  selection?: WorkflowTranscriptSelection;
+  onSelect?: (selection: WorkflowTranscriptSelection) => void;
 }
 
 function formatTime(iso: string | undefined): string | undefined {
@@ -218,7 +222,15 @@ function Timeline({ items }: { items: WorkflowTimelineItem[] }) {
   );
 }
 
-function StepCard({ step }: { step: WorkflowStepView }) {
+function StepCard({
+  step,
+  isSelected = false,
+  onSelectStep,
+}: {
+  step: WorkflowStepView;
+  isSelected?: boolean;
+  onSelectStep?: () => void;
+}) {
   const started = formatTime(step.startedAt);
   const finished = formatTime(step.finishedAt);
   return (
@@ -226,14 +238,35 @@ function StepCard({ step }: { step: WorkflowStepView }) {
       data-testid="workflow-step"
       data-ordinal={step.ordinal}
       data-status={step.status}
+      data-selected={isSelected || undefined}
       aria-label={`Step ${step.stepNumber}: ${step.title ?? step.workerName}`}
-      className="min-w-0 space-y-1.5 rounded-md border border-border bg-card px-2.5 py-2"
+      onClick={
+        onSelectStep
+          ? (event) => {
+              const target = event.target as HTMLElement;
+              if (target.closest("a, button, summary, input, select, textarea")) return;
+              onSelectStep();
+            }
+          : undefined
+      }
+      className={cn(
+        "min-w-0 space-y-1.5 rounded-md border border-border bg-card px-2.5 py-2",
+        onSelectStep && "cursor-pointer",
+        isSelected && "border-signal/60 ring-1 ring-signal",
+      )}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="font-mono text-[10px] text-muted-foreground">#{step.stepNumber}</span>
-        <span className="min-w-0 font-mono text-xs font-medium break-words text-foreground">
+        <button
+          type="button"
+          aria-pressed={isSelected}
+          aria-label={`${isSelected ? "Showing" : "Show"} transcript for step ${step.stepNumber}: ${step.title ?? step.workerName}`}
+          onClick={onSelectStep}
+          disabled={!onSelectStep}
+          className="min-w-0 rounded-md font-mono text-xs font-medium break-words text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-default disabled:no-underline"
+        >
           {step.title ?? step.workerName}
-        </span>
+        </button>
         <StatusBadge status={step.status} label={step.statusLabel} />
         <span className="font-mono text-[11px] text-muted-foreground">{step.workerName}</span>
         {step.workerRoleLabel && (
@@ -281,7 +314,15 @@ function StepCard({ step }: { step: WorkflowStepView }) {
   );
 }
 
-function Steps({ steps }: { steps: WorkflowStepView[] }) {
+function Steps({
+  steps,
+  selectedStepId,
+  onSelectStep,
+}: {
+  steps: WorkflowStepView[];
+  selectedStepId?: string;
+  onSelectStep?: (stepId: string) => void;
+}) {
   return (
     <section aria-label="Steps" className="space-y-1.5">
       <h4 className="font-mono text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
@@ -292,7 +333,12 @@ function Steps({ steps }: { steps: WorkflowStepView[] }) {
       ) : (
         <ol aria-label="Workflow steps" className="space-y-2">
           {steps.map((step) => (
-            <StepCard key={step.id} step={step} />
+            <StepCard
+              key={step.id}
+              step={step}
+              isSelected={selectedStepId === step.id}
+              {...(onSelectStep ? { onSelectStep: () => onSelectStep(step.id) } : {})}
+            />
           ))}
         </ol>
       )}
@@ -300,9 +346,22 @@ function Steps({ steps }: { steps: WorkflowStepView[] }) {
   );
 }
 
-function JobCard({ job }: { job: WorkflowJobView }) {
+function JobCard({
+  job,
+  selection,
+  onSelect,
+}: {
+  job: WorkflowJobView;
+  selection?: WorkflowTranscriptSelection;
+  onSelect?: (selection: WorkflowTranscriptSelection) => void;
+}) {
   const started = formatTime(job.startedAt ?? job.createdAt);
   const finished = formatTime(job.finishedAt);
+  const selectedThisJob = selection && selection.kind !== "root" && selection.jobId === job.id;
+  const selectedStepId =
+    selectedThisJob && selection.kind === "step" ? selection.stepId : undefined;
+  const selectedNodeId =
+    selectedThisJob && selection.kind === "node" ? selection.nodeId : undefined;
   return (
     <article
       aria-label={`Workflow job, plan revision ${job.planRevision}`}
@@ -324,6 +383,7 @@ function JobCard({ job }: { job: WorkflowJobView }) {
         {job.usage?.tokens && <span>{job.usage.tokens}</span>}
         {job.usage?.cost && <span>{job.usage.cost}</span>}
       </p>
+      <WorkflowDag job={job} selection={selection} onSelect={onSelect} />
       {job.error && (
         <p
           role="alert"
@@ -335,7 +395,16 @@ function JobCard({ job }: { job: WorkflowJobView }) {
       {job.result && <ResultBlock label="Job result" result={job.result} />}
       <WorkerList workers={job.workers} />
       <Timeline items={job.timeline} />
-      <Steps steps={job.steps} />
+      <Steps
+        steps={job.steps}
+        selectedStepId={selectedStepId}
+        {...(onSelect ? { onSelectStep: (stepId: string) => onSelect({ kind: "step", jobId: job.id, stepId }) } : {})}
+      />
+      {onSelect && selectedNodeId && (
+        <p className="sr-only">
+          Selected plan node {selectedNodeId}
+        </p>
+      )}
     </article>
   );
 }
@@ -344,7 +413,13 @@ function JobCard({ job }: { job: WorkflowJobView }) {
  * Dynamic workflow jobs planned by a root foreman run. Renders nothing for ordinary runs;
  * live job records come from run detail (`workflowJobs`) and phases/logs from root run events.
  */
-export function WorkflowJobsPanel({ jobs, events, isSampleMode = false }: WorkflowJobsPanelProps) {
+export function WorkflowJobsPanel({
+  jobs,
+  events,
+  isSampleMode = false,
+  selection,
+  onSelect,
+}: WorkflowJobsPanelProps) {
   const hasActive = useMemo(
     () =>
       jobs.some(
@@ -379,9 +454,95 @@ export function WorkflowJobsPanel({ jobs, events, isSampleMode = false }: Workfl
       </header>
       <div className="min-w-0 space-y-3">
         {views.map((job) => (
-          <JobCard key={job.id} job={job} />
+          <JobCard key={job.id} job={job} selection={selection} onSelect={onSelect} />
         ))}
       </div>
     </section>
+  );
+}
+
+
+/** Blueprint-style agent selector: the standalone foreman conversation ("Default") first, then each step's child run. */
+export function WorkflowSessionStrip({
+  tabs,
+  selection,
+  onSelect,
+}: {
+  tabs: WorkflowSessionTab[];
+  selection: WorkflowTranscriptSelection;
+  onSelect: (selection: WorkflowTranscriptSelection) => void;
+}) {
+  if (tabs.length === 0) return null;
+  return (
+    <nav
+      aria-label="Workflow sessions"
+      className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-card/40 px-4 py-1.5 font-mono text-xs"
+    >
+      {tabs.map((tab) => {
+        const active =
+          tab.kind === "root"
+            ? selection.kind === "root"
+            : selection.kind === "step" &&
+              selection.jobId === tab.jobId &&
+              selection.stepId === tab.stepId;
+        const statusLabel =
+          tab.status === "running"
+            ? "Running"
+            : tab.status === "succeeded"
+              ? "Succeeded"
+              : tab.status === "failed"
+                ? "Failed"
+                : tab.status === "cancelled"
+                  ? "Cancelled"
+                  : tab.status === "pending"
+                    ? "Pending"
+                    : undefined;
+        return (
+          <button
+            key={tab.key}
+            type="button"
+            data-testid={`workflow-session-${tab.kind === "root" ? "root" : tab.stepId}`}
+            aria-current={active ? "page" : undefined}
+            aria-pressed={active}
+            title={[
+              tab.kind === "root" ? "Default (standalone foreman)" : tab.workerLabel,
+              tab.planRevision !== undefined ? `Plan revision ${tab.planRevision}` : undefined,
+              statusLabel,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+            onClick={() =>
+              onSelect(
+                tab.kind === "root"
+                  ? { kind: "root" }
+                  : { kind: "step", jobId: tab.jobId!, stepId: tab.stepId! },
+              )
+            }
+            className={cn(
+              "flex max-w-full min-w-0 items-center gap-1.5 rounded-md border px-2 py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-signal",
+              active
+                ? "border-signal/60 bg-secondary text-foreground"
+                : "border-transparent text-muted-foreground hover:border-border hover:text-foreground",
+            )}
+          >
+            {tab.kind === "root" && <Layers className="size-3 shrink-0" aria-hidden />}
+            <span className="truncate">{tab.label}</span>
+            {tab.kind === "step" && tab.workerLabel !== tab.label && (
+              <span className="hidden truncate opacity-70 sm:inline">{tab.workerLabel}</span>
+            )}
+            {tab.status === "running" && (
+              <span className="text-signal-text" aria-label="working">
+                ●
+              </span>
+            )}
+            {tab.status === "failed" && (
+              <span className="text-status-fail" aria-label="failed">
+                ●
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </nav>
   );
 }

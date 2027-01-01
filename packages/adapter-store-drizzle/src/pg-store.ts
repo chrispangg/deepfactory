@@ -344,6 +344,7 @@ function mapWorkflowJobRow(row: Record<string, unknown>): WorkflowJobRecord {
     script: String(row.script),
     args: parseJson<unknown>(row.args_json ?? "{}"),
     limits: parseJson<WorkflowJobLimits>(row.limits_json ?? "{}"),
+    ...(row.graph_json != null ? { graph: parseJson<WorkflowJobRecord["graph"]>(row.graph_json) } : {}),
     ...(row.result_json != null ? { result: parseJson<unknown>(row.result_json) } : {}),
     ...(row.error != null ? { error: String(row.error) } : {}),
     ...(row.lease_owner != null ? { leaseOwner: String(row.lease_owner) } : {}),
@@ -375,6 +376,7 @@ function mapWorkflowStepRow(row: Record<string, unknown>): WorkflowStepRecord {
     callHash: String(row.call_hash),
     workerName: String(row.worker_name),
     ...(row.title != null ? { title: String(row.title) } : {}),
+    ...(row.node_id != null ? { nodeId: String(row.node_id) } : {}),
     prompt: String(row.prompt),
     ...(row.schema_json != null
       ? { schema: parseJson<Record<string, unknown>>(row.schema_json) }
@@ -3012,8 +3014,9 @@ export class PgStateStore implements StateStore {
   async createWorkflowJob(input: WorkflowJobInput): Promise<WorkflowJobRecord> {
     const res = await this.pg.query(
       `INSERT INTO workflow_jobs
-       (id, parent_run_id, factory_id, plan_revision, status, script, args_json, limits_json, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz, $10::timestamptz)
+       (id, parent_run_id, factory_id, plan_revision, status, script, args_json, limits_json,
+        graph_json, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz, $11::timestamptz)
        RETURNING *`,
       [
         input.id,
@@ -3024,6 +3027,7 @@ export class PgStateStore implements StateStore {
         input.script,
         JSON.stringify(input.args ?? {}),
         JSON.stringify(input.limits ?? {}),
+        input.graph !== undefined ? JSON.stringify(input.graph) : null,
         input.createdAt,
         input.updatedAt ?? input.createdAt,
       ],
@@ -3163,14 +3167,15 @@ export class PgStateStore implements StateStore {
   async upsertWorkflowStep(step: WorkflowStepRecord): Promise<WorkflowStepRecord> {
     const res = await this.pg.query(
       `INSERT INTO workflow_steps
-       (id, job_id, parent_run_id, ordinal, call_hash, worker_name, title, prompt, schema_json,
+       (id, job_id, parent_run_id, ordinal, call_hash, worker_name, title, node_id, prompt, schema_json,
         changes, child_run_id, status, result_json, error, usage_json, created_at, started_at, finished_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-               $16::timestamptz, $17::timestamptz, $18::timestamptz)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+               $17::timestamptz, $18::timestamptz, $19::timestamptz)
        ON CONFLICT (job_id, ordinal) DO UPDATE SET
          call_hash = EXCLUDED.call_hash,
          worker_name = EXCLUDED.worker_name,
          title = EXCLUDED.title,
+         node_id = EXCLUDED.node_id,
          prompt = EXCLUDED.prompt,
          schema_json = EXCLUDED.schema_json,
          changes = EXCLUDED.changes,
@@ -3190,6 +3195,7 @@ export class PgStateStore implements StateStore {
         step.callHash,
         step.workerName,
         step.title ?? null,
+        step.nodeId ?? null,
         step.prompt,
         step.schema !== undefined ? JSON.stringify(step.schema) : null,
         step.changes,
@@ -3238,6 +3244,7 @@ export class PgStateStore implements StateStore {
     if (patch.callHash !== undefined) add("call_hash", patch.callHash);
     if (patch.workerName !== undefined) add("worker_name", patch.workerName);
     if (patch.title !== undefined) add("title", patch.title);
+    if (patch.nodeId !== undefined) add("node_id", patch.nodeId);
     if (patch.prompt !== undefined) add("prompt", patch.prompt);
     if (patch.schema !== undefined) {
       add("schema_json", patch.schema === null ? null : JSON.stringify(patch.schema));

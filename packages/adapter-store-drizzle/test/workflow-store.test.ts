@@ -40,6 +40,11 @@ async function openStore(database: (typeof DATABASES)[number]): Promise<StateSto
 describe.each(DATABASES)("workflow storage (%s)", (database) => {
   test("creates, lists, updates jobs and workers idempotently", async () => {
     const store = await openStore(database);
+    const graph = {
+      phases: [{ id: "review", title: "Fan-out review" }],
+      nodes: [{ id: "review", worker: "reviewer", title: "Review", phase: "review" }],
+      edges: [],
+    };
     const created = await store.createWorkflowJob({
       id: "wfj_10000001",
       parentRunId: "run-root",
@@ -48,6 +53,7 @@ describe.each(DATABASES)("workflow storage (%s)", (database) => {
       script: "return 1;",
       args: { n: 1 },
       limits: { maxAgents: 3, maxParallel: 2 },
+      graph,
       createdAt: "2026-01-01T00:00:00.000Z",
     });
     expect(created).toMatchObject({
@@ -59,8 +65,9 @@ describe.each(DATABASES)("workflow storage (%s)", (database) => {
       script: "return 1;",
       args: { n: 1 },
       limits: { maxAgents: 3, maxParallel: 2 },
+      graph,
     });
-    expect(await store.getWorkflowJob("wfj_10000001")).toMatchObject({ id: "wfj_10000001" });
+    expect(await store.getWorkflowJob("wfj_10000001")).toMatchObject({ id: "wfj_10000001", graph });
 
     await store.createWorkflowJob({
       id: "wfj_10000002",
@@ -144,15 +151,19 @@ describe.each(DATABASES)("workflow storage (%s)", (database) => {
       ordinal: 0,
       callHash: "hash-0",
       title: "Review auth.ts",
+      nodeId: "review",
     });
     expect(step0).toMatchObject({
       id: "wfs_0",
       ordinal: 0,
       callHash: "hash-0",
+      nodeId: "review",
       schema: { type: "object", required: ["verdict"] },
       changes: "none",
       status: "running",
     });
+    const updatedNode = await store.updateWorkflowStep("wfs_0", { nodeId: "review-2" });
+    expect(updatedNode?.nodeId).toBe("review-2");
     const step1 = await store.upsertWorkflowStep({
       ...base,
       id: "wfs_1",
