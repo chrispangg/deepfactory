@@ -3,7 +3,6 @@
 import {
   ArrowUpRight,
   BookOpen,
-  FolderKanban,
   Loader2,
   PanelLeftOpen,
   RefreshCw,
@@ -30,7 +29,6 @@ import {
 } from "@/lib/control-plane-routes";
 import { cn } from "@/lib/utils";
 import { DemoBar } from "./demo-bar";
-import { AppFactorySwitcher } from "./factory-switcher";
 
 function TopBarLink({
   href,
@@ -71,7 +69,6 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
     requiresLogin,
     handleAuthenticated,
     factoryData,
-    coordinatorEnabled,
     loading,
     error,
     setError,
@@ -173,8 +170,11 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
   // Chat and Factory Manager have their own header and sidebar, and scroll internally. Home uses
   // the same sidebar on desktop; its shell header stays only for phone widths.
   const isChat = pathname.startsWith(CHAT_PATH) || pathname.startsWith(MANAGER_PATH);
+  // Settings keeps its own sidebar navigation and has no shared top bar.
+  const isSettings =
+    normalizedPathname === SETTINGS_ROUTE || normalizedPathname.startsWith(`${SETTINGS_ROUTE}/`);
   // The onboarding wizard is full-screen too: no header, no page chrome.
-  const isFullScreen = isChat || isHome || isOnboarding;
+  const isFullScreen = isChat || isHome || isOnboarding || isSettings;
 
   return (
     <div
@@ -187,6 +187,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
     >
       {(!isFullScreen || isHome) && (
         <header
+          data-testid="control-plane-top-bar"
           className={cn(
             "flex h-12 shrink-0 items-center gap-1 border-b border-border bg-background px-2 sm:px-4",
             isHome && "lg:hidden",
@@ -201,11 +202,6 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           </Link>
 
           <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
-            {coordinatorEnabled && !isOnboarding && !process.env.NEXT_PUBLIC_DEMO_REQUEST && (
-              <div className="hidden sm:block">
-                <AppFactorySwitcher variant="topbar" />
-              </div>
-            )}
             {isHome && (
               <button
                 type="button"
@@ -218,16 +214,6 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
               >
                 <PanelLeftOpen className="h-4 w-4" aria-hidden />
               </button>
-            )}
-            {coordinatorEnabled && !process.env.NEXT_PUBLIC_DEMO_REQUEST && (
-              <TopBarLink
-                href={MANAGER_PATH}
-                active={pathname.startsWith(MANAGER_PATH)}
-                label="Factory Manager"
-              >
-                <FolderKanban className="h-4 w-4 sm:hidden" aria-hidden />
-                <span className="hidden sm:inline">Factory Manager</span>
-              </TopBarLink>
             )}
             <TopBarLink href="/?q=" label="Search runs">
               <Search className="h-4 w-4" />

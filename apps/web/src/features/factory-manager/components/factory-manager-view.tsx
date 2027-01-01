@@ -352,7 +352,6 @@ export function FactoryManagerView({
   answering,
   answeringQuestions,
   headerStart,
-  mobileHeaderStart,
   error,
   isStale,
   onDismissError,
@@ -397,7 +396,6 @@ export function FactoryManagerView({
   answering: ReadonlyMap<string, FactoryManagerGateAnswer>;
   answeringQuestions?: ReadonlySet<string>;
   headerStart?: ReactNode;
-  mobileHeaderStart?: ReactNode;
   error: string | null;
   isStale: boolean;
   onDismissError: () => void;
@@ -1538,9 +1536,6 @@ export function FactoryManagerView({
             </Link>
           </Button>
           <div className="ml-auto flex items-center gap-0.5">
-            {mobileHeaderStart && (
-              <div className="mr-1 min-w-[8rem] max-w-[11rem] lg:hidden">{mobileHeaderStart}</div>
-            )}
             {canCreateFactory && onNewFactory && (
               <Button
                 type="button"
