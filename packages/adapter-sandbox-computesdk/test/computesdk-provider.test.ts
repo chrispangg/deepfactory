@@ -511,4 +511,222 @@ describe("ComputeSdkSandboxProvider", () => {
     await provider.release({ sandboxId: "sbx-1", providerId: "computesdk", runId: "run-1", workspaceDir: "/workspace" });
     expect(instance.destroyed).toBe(true);
   });
+
+  test("allocates with a per-run idempotency key and retries an unresolved create with the same key", async () => {
+    const instance = new FakeInstance();
+    const keys: string[] = [];
+    let calls = 0;
+    const provider = new ComputeSdkSandboxProvider({
+      apiKey: "csdk_test_key",
+      createRetryBaseDelayMs: 1,
+      createRetryMaxDelayMs: 2,
+      createRetryDeadlineMs: 1000,
+      client: {
+        instances: {
+          create: async (options) => {
+            calls += 1;
+            keys.push(String(options?.idempotencyKey ?? ""));
+            if (calls === 1) {
+              throw Object.assign(
+                new Error(
+                  "Sandbox create is unresolved; retry the same idempotency key (requestId: req-1)",
+                ),
+                { name: "PlatformApiError", status: 503, retryable: false },
+              );
+            }
+            return instance;
+          },
+          getById: async () => instance,
+          destroy: async () => {
+            instance.destroyed = true;
+          },
+        },
+      },
+    });
+    const target = await provider.resolveRunner(runner);
+
+    const handle = await provider.allocate({ runId: "run-1", target, env: {} });
+    expect(handle.sandboxId).toBe("sbx-1");
+    expect(calls).toBe(2);
+    expect(keys[0]).toMatch(/^deepfactory:run-1:/);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  test("retries SDK-retryable HTTP errors with the same key and honours retryAfterMs", async () => {
+    const instance = new FakeInstance();
+    const keys: string[] = [];
+    let calls = 0;
+    const provider = new ComputeSdkSandboxProvider({
+      apiKey: "csdk_test_key",
+      createRetryBaseDelayMs: 1,
+      createRetryMaxDelayMs: 2,
+      createRetryDeadlineMs: 1000,
+      client: {
+        instances: {
+          create: async (options) => {
+            calls += 1;
+            keys.push(String(options?.idempotencyKey ?? ""));
+            if (calls === 1) {
+              throw Object.assign(new Error("rate limited"), {
+                name: "PlatformApiError",
+                status: 429,
+                retryable: true,
+                retryAfterMs: 15,
+              });
+            }
+            return instance;
+          },
+          getById: async () => instance,
+          destroy: async () => {
+            instance.destroyed = true;
+          },
+        },
+      },
+    });
+    const target = await provider.resolveRunner(runner);
+    const started = Date.now();
+
+    const handle = await provider.allocate({ runId: "run-2", target, env: {} });
+    expect(handle.sandboxId).toBe("sbx-1");
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(10);
+  });
+
+  test("adopts the pending create key across allocate attempts after computesdk.create-unresolved", async () => {
+    const instance = new FakeInstance();
+    const keys: string[] = [];
+    let succeed = false;
+    let failCalls = 0;
+    const provider = new ComputeSdkSandboxProvider({
+      apiKey: "csdk_test_key",
+      createRetryBaseDelayMs: 2,
+      createRetryMaxDelayMs: 4,
+      createRetryDeadlineMs: 25,
+      client: {
+        instances: {
+          create: async (options) => {
+            keys.push(String(options?.idempotencyKey ?? ""));
+            if (!succeed) {
+              failCalls += 1;
+              throw new Error(
+                "Sandbox create is unresolved; retry the same idempotency key (requestId: req-2)",
+              );
+            }
+            return instance;
+          },
+          getById: async () => instance,
+          destroy: async () => {
+            instance.destroyed = true;
+          },
+        },
+      },
+    });
+    const target = await provider.resolveRunner(runner);
+
+    const error = await provider
+      .allocate({ runId: "run-3", target, env: {} })
+      .then(() => undefined, (err) => err);
+    expect(error).toBeInstanceOf(ComputeSdkSandboxError);
+    expect(error).toMatchObject({
+      code: "computesdk.create-unresolved",
+      classification: "temporary",
+      temporary: true,
+    });
+    expect(failCalls).toBeGreaterThan(1);
+    const pendingKey = keys[0];
+    expect(keys.every((key) => key === pendingKey)).toBe(true);
+    expect(error.metadata).toMatchObject({ idempotencyKey: pendingKey });
+
+    succeed = true;
+    const handle = await provider.allocate({ runId: "run-3", target, env: {} });
+    expect(handle.sandboxId).toBe("sbx-1");
+    expect(keys.every((key) => key === pendingKey)).toBe(true);
+  });
+
+  test("uses a fresh create key after a create resolves and drops a pending key on release", async () => {
+    const instance = new FakeInstance();
+    const keys: string[] = [];
+    let unresolved = false;
+    const provider = new ComputeSdkSandboxProvider({
+      apiKey: "csdk_test_key",
+      createRetryBaseDelayMs: 1,
+      createRetryMaxDelayMs: 1,
+      createRetryDeadlineMs: 15,
+      client: {
+        instances: {
+          create: async (options) => {
+            keys.push(String(options?.idempotencyKey ?? ""));
+            if (unresolved) {
+              throw new Error(
+                "Sandbox create is unresolved; retry the same idempotency key (requestId: req-3)",
+              );
+            }
+            return instance;
+          },
+          getById: async () => instance,
+          destroy: async () => {
+            instance.destroyed = true;
+          },
+        },
+      },
+    });
+    const target = await provider.resolveRunner(runner);
+
+    await provider.allocate({ runId: "run-4", target, env: {} });
+    const firstKey = keys[0];
+    await provider.allocate({ runId: "run-4", target, env: {} });
+    expect(keys[1]).not.toBe(firstKey);
+
+    unresolved = true;
+    await provider.allocate({ runId: "run-5", target, env: {} }).catch(() => undefined);
+    const pendingKey = keys.at(-1);
+    expect(pendingKey).toBeDefined();
+    await provider.release({
+      sandboxId: "sbx-1",
+      providerId: "computesdk",
+      runId: "run-5",
+      workspaceDir: "/workspace",
+    });
+
+    unresolved = false;
+    await provider.allocate({ runId: "run-5", target, env: {} });
+    expect(keys.at(-1)).not.toBe(pendingKey);
+  });
+
+  test("throws computesdk.create-unresolved after the create retry attempt cap", async () => {
+    const instance = new FakeInstance();
+    let calls = 0;
+    const provider = new ComputeSdkSandboxProvider({
+      apiKey: "csdk_test_key",
+      createRetryBaseDelayMs: 0,
+      createRetryMaxDelayMs: 0,
+      createRetryDeadlineMs: 60_000,
+      client: {
+        instances: {
+          create: async () => {
+            calls += 1;
+            throw new Error(
+              "Sandbox create is unresolved; retry the same idempotency key (requestId: req-4)",
+            );
+          },
+          getById: async () => instance,
+          destroy: async () => {
+            instance.destroyed = true;
+          },
+        },
+      },
+    });
+    const target = await provider.resolveRunner(runner);
+
+    const error = await provider
+      .allocate({ runId: "run-6", target, env: {} })
+      .then(() => undefined, (err) => err);
+    expect(error).toBeInstanceOf(ComputeSdkSandboxError);
+    expect(error).toMatchObject({
+      code: "computesdk.create-unresolved",
+      classification: "temporary",
+    });
+    expect(calls).toBe(30);
+  });
 });

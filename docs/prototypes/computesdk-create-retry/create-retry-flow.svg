@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="620" viewBox="0 0 960 620" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+    </marker>
+    <style>
+      .title { font-size: 20px; font-weight: 700; fill: #0f172a; }
+      .sub { font-size: 13px; fill: #475569; }
+      .box-title { font-size: 14px; font-weight: 650; fill: #0f172a; }
+      .box-text { font-size: 12px; fill: #334155; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; fill: #334155; }
+      .edge { stroke: #475569; stroke-width: 1.8; fill: none; marker-end: url(#arrow); }
+      .edge-dash { stroke: #64748b; stroke-width: 1.6; fill: none; stroke-dasharray: 6 4; marker-end: url(#arrow); }
+      .label { font-size: 11px; fill: #475569; }
+    </style>
+  </defs>
+  <rect width="960" height="620" fill="#f8fafc"/>
+  <text x="32" y="40" class="title">ComputeSDK sandbox create — unresolved retry with one idempotency key</text>
+  <text x="32" y="62" class="sub">allocate(runId) sends deepfactory:&lt;runId&gt;:&lt;uuid&gt; and adopts the pending key across retries and pre-agent retries.</text>
+
+  <!-- allocate -->
+  <rect x="32" y="92" width="220" height="86" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="48" y="118" class="box-title">allocate(runId)</text>
+  <text x="48" y="140" class="box-text">pendingCreateKeys.get(runId)</text>
+  <text x="48" y="160" class="box-text">else new deepfactory:&lt;runId&gt;:&lt;uuid&gt;</text>
+
+  <!-- router create -->
+  <rect x="312" y="92" width="250" height="86" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="328" y="118" class="box-title">Router POST /sandboxes</text>
+  <text x="328" y="140" class="mono">idempotencyKey: deepfactory:run-1:…</text>
+  <text x="328" y="160" class="box-text">upstream create may take &gt; 5 min</text>
+
+  <!-- resolved -->
+  <rect x="640" y="92" width="288" height="86" rx="10" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>
+  <text x="656" y="118" class="box-title">Resolved → drop pending key</text>
+  <text x="656" y="140" class="box-text">preflight / setupCommands → SandboxHandle</text>
+  <text x="656" y="160" class="box-text">next allocate after failed preflight = new sandbox</text>
+
+  <!-- retry loop -->
+  <rect x="312" y="246" width="250" height="126" rx="10" fill="#fff7ed" stroke="#f97316" stroke-width="1.5"/>
+  <text x="328" y="272" class="box-title">Retry SAME idempotency key</text>
+  <text x="328" y="294" class="box-text">“Sandbox create is unresolved; retry the</text>
+  <text x="328" y="311" class="box-text">same idempotency key (requestId: …)”</text>
+  <text x="328" y="333" class="box-text">or SDK-retryable HTTP error</text>
+  <text x="328" y="355" class="box-text">backoff 2s → 15s · honour retryAfterMs</text>
+
+  <!-- budget -->
+  <rect x="32" y="246" width="220" height="126" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="48" y="272" class="box-title">Retry budget</text>
+  <text x="48" y="296" class="box-text">deadline 6 min</text>
+  <text x="48" y="316" class="box-text">createRetryDeadlineMs</text>
+  <text x="48" y="338" class="box-text">attempt cap 30</text>
+  <text x="48" y="358" class="box-text">same key every attempt</text>
+
+  <!-- exhausted -->
+  <rect x="640" y="246" width="288" height="126" rx="10" fill="#fef2f2" stroke="#ef4444" stroke-width="1.5"/>
+  <text x="656" y="272" class="box-title">Deadline or attempt cap reached</text>
+  <text x="656" y="294" class="box-text">throw ComputeSdkSandboxError</text>
+  <text x="656" y="312" class="mono">code: computesdk.create-unresolved</text>
+  <text x="656" y="332" class="box-text">classification: temporary</text>
+  <text x="656" y="352" class="box-text">pending key KEPT for the next attempt</text>
+
+  <!-- pre-agent retry -->
+  <rect x="312" y="446" width="616" height="112" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+  <text x="328" y="472" class="box-title">Pre-agent retry on a fresh attempt (maxAttempts = 3)</text>
+  <text x="328" y="496" class="box-text">classifyPreAgentError recognises “sandbox create is unresolved” / “retry the same idempotency key”</text>
+  <text x="328" y="514" class="box-text">→ transient SANDBOX_TRANSIENT_ERROR, or typed computesdk.create-unresolved (temporary)</text>
+  <text x="328" y="536" class="box-text">→ next allocate(runId) ADOPTS the pending key, so the router resumes the same in-flight create.</text>
+
+  <!-- edges -->
+  <path d="M 252 135 L 306 135" class="edge"/>
+  <path d="M 562 135 L 634 135" class="edge"/>
+  <text x="574" y="126" class="label">success</text>
+
+  <path d="M 437 178 L 437 240" class="edge"/>
+  <text x="447" y="205" class="label">unresolved / retryable</text>
+
+  <path d="M 562 282 L 634 282" class="edge"/>
+  <text x="570" y="273" class="label">exhausted</text>
+
+  <path d="M 784 372 L 784 440" class="edge"/>
+  <text x="794" y="405" class="label">pre-agent retry</text>
+
+  <path d="M 312 492 C 150 492 120 430 120 378" class="edge-dash"/>
+  <text x="150" y="480" class="label">adopt same key on next allocate(runId)</text>
+
+  <path d="M 142 218 L 142 240" class="edge-dash"/>
+  <text x="152" y="232" class="label">key budget</text>
+</svg>

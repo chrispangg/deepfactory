@@ -176,7 +176,7 @@ const CONFIG_FATAL =
 const TRANSIENT_NETWORK =
   /\b(ECONNREFUSED|ECONNRESET|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|ENETUNREACH|EHOSTUNREACH|EAGAIN)\b/i;
 const TRANSIENT_DETAIL =
-  /could not resolve host|temporary failure in name resolution|name or service not known|network is unreachable|failed to connect|connection (?:refused|reset|timed out|closed|aborted)|operation timed out|timed?\s*out|timeout|tls handshake|ssl.*(?:connect|handshake)|handshake timeout|early eof|unexpected disconnect|remote end hung up|rpc failed|index-pack failed|the requested url returned error: (?:5\d\d|429)|sandbox (?:disconnected|unavailable)|seed daemon: command timed out|daemond:.*(?:timed out|timeout|unavailable)|destination path .* already exists|workspace .*not empty|resource temporarily unavailable/i;
+  /could not resolve host|temporary failure in name resolution|name or service not known|network is unreachable|failed to connect|connection (?:refused|reset|timed out|closed|aborted)|operation timed out|timed?\s*out|timeout|tls handshake|ssl.*(?:connect|handshake)|handshake timeout|early eof|unexpected disconnect|remote end hung up|rpc failed|index-pack failed|the requested url returned error: (?:5\d\d|429)|sandbox (?:disconnected|unavailable)|seed daemon: command timed out|daemond:.*(?:timed out|timeout|unavailable)|destination path .* already exists|workspace .*not empty|resource temporarily unavailable|sandbox create (?:is )?unresolved|retry the same idempotency key|sandbox create outcome unknown|create_outcome_unknown/i;
 
 function codeFromTypedError(error: ErrorLike): string | undefined {
   return typeof error.code === "string" && error.code.length > 0 ? error.code : undefined;
