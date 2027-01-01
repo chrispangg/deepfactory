@@ -1001,7 +1001,7 @@ function mapFactoryRow(row: typeof schema.factories.$inferSelect): FactoryRecord
     ...(row.organizationId != null ? { organizationId: row.organizationId } : {}),
     ...(row.teamId != null ? { teamId: row.teamId } : {}),
     ...(row.ownerUserId != null ? { ownerUserId: row.ownerUserId } : {}),
-    kind: (row.kind === "personal" ? "personal" : "shared") as FactoryKind,
+    kind: (row.kind === "private" ? "private" : "shared") as FactoryKind,
     repos: JSON.parse(row.reposJson || "[]") as RunRepoSpec[],
     status: row.status as FactoryStatus,
     version: row.version,
@@ -1517,7 +1517,7 @@ function mapRawFactoryRecord(row: Record<string, unknown>): FactoryRecord {
     ...(row.organization_id != null ? { organizationId: String(row.organization_id) } : {}),
     ...(row.team_id != null ? { teamId: String(row.team_id) } : {}),
     ...(row.owner_user_id != null ? { ownerUserId: String(row.owner_user_id) } : {}),
-    kind: (row.kind === "personal" ? "personal" : "shared") as FactoryKind,
+    kind: (row.kind === "private" ? "private" : "shared") as FactoryKind,
     repos: JSON.parse(String(row.repos_json || "[]")) as RunRepoSpec[],
     status: String(row.status ?? "active") as FactoryStatus,
     version: Number(row.version ?? 0),
@@ -1578,32 +1578,6 @@ function createSqliteTenancyStore(sqlite: Database): TenancyStore {
   };
 
   const store: TenancyStore = {
-    async ensurePersonalFactory(input) {
-      const existing = get("SELECT * FROM factories WHERE kind = 'personal' AND owner_user_id = ? LIMIT 1", input.userId);
-      if (existing) {
-        const now = new Date().toISOString();
-        insertFactoryMember(String(existing.id), input.userId, "owner", now);
-        const refreshed = get("SELECT * FROM factories WHERE id = ?", String(existing.id));
-        return mapRawFactoryRecord(refreshed!);
-      }
-      const now = new Date().toISOString();
-      const id = `pf-${randomUUID().slice(0, 8)}`;
-      const label = input.userName?.trim() || input.email?.trim() || "Personal";
-      run(
-        `INSERT INTO factories
-         (id, name, definition_mode, repos_json, status, version, wake_count_window, next_task_seq, organization_id, team_id, owner_user_id, kind, created_at, updated_at)
-         VALUES (?, ?, 'auto', '[]', 'active', 0, 0, 1, NULL, NULL, ?, 'personal', ?, ?)`,
-        id,
-        `${label}'s Personal Factory`,
-        input.userId,
-        now,
-        now,
-      );
-      insertFactoryMember(id, input.userId, "owner", now);
-      const saved = get("SELECT * FROM factories WHERE id = ?", id);
-      return mapRawFactoryRecord(saved!);
-    },
-
     async ensureDefaultOrganization(input) {
       const membership = get<Record<string, unknown>>(
         `SELECT o.* FROM organizations o
@@ -1615,7 +1589,7 @@ function createSqliteTenancyStore(sqlite: Database): TenancyStore {
       const now = new Date().toISOString();
       const unownedCount = Number(
         get<{ count: number }>(
-          "SELECT COUNT(*) AS count FROM factories WHERE organization_id IS NULL AND (kind IS NULL OR kind != 'personal')",
+          "SELECT COUNT(*) AS count FROM factories WHERE organization_id IS NULL AND COALESCE(kind, 'shared') = 'shared'",
         )?.count ?? 0,
       );
       const legacyMigration = unownedCount > 0;
@@ -1709,7 +1683,7 @@ function createSqliteTenancyStore(sqlite: Database): TenancyStore {
       }
       // Assign any legacy shared factories without an organization to this default org/team.
       const unowned = all<Record<string, unknown>>(
-        "SELECT * FROM factories WHERE organization_id IS NULL AND (kind IS NULL OR kind != 'personal')",
+        "SELECT * FROM factories WHERE organization_id IS NULL AND COALESCE(kind, 'shared') = 'shared'",
       );
       for (const factory of unowned) {
         const owner = factory.owner_user_id ? String(factory.owner_user_id) : input.ownerUserId;
@@ -2244,7 +2218,66 @@ export class SqliteStateStore implements StateStore {
     this.db = drizzle(this.sqlite, { schema });
     this.auth = createSqliteAuthStore(this.sqlite, this.db);
     this.tenancy = createSqliteTenancyStore(this.sqlite);
+    this.migratePersonalFactories();
     this.migrateTenancyDefaults();
+  }
+
+  private migratePersonalFactories(): void {
+    const personal = this.sqlite
+      .query<{ id: string; owner_user_id: string | null }, []>(
+        "SELECT id, owner_user_id FROM factories WHERE kind = 'personal'",
+      )
+      .all();
+    if (personal.length === 0) return;
+    const tx = this.sqlite.transaction(() => {
+      const now = new Date().toISOString();
+      const tableHasRows = (table: string, id: string): boolean =>
+        Number(
+          this.sqlite
+            .query<{ count: number }, [string]>(`SELECT COUNT(*) AS count FROM ${table} WHERE factory_id = ?`)
+            .get(id)?.count ?? 0,
+        ) > 0;
+      for (const factory of personal) {
+        const hasContent =
+          tableHasRows("tasks", factory.id) ||
+          tableHasRows("blueprint_runs", factory.id) ||
+          tableHasRows("runs", factory.id) ||
+          tableHasRows("factory_messages", factory.id) ||
+          tableHasRows("library_documents", factory.id);
+        const members = this.sqlite
+          .query<{ user_id: string; role: string }, [string]>(
+            "SELECT user_id, role FROM factory_members WHERE factory_id = ?",
+          )
+          .all(factory.id);
+        const hasOtherMembers = members.some(
+          (member) => member.user_id !== factory.owner_user_id || member.role !== "owner",
+        );
+        if (!hasContent && !hasOtherMembers) {
+          this.sqlite.query("DELETE FROM factories WHERE id = ?").run(factory.id);
+          continue;
+        }
+        const owner =
+          factory.owner_user_id ??
+          members.find((member) => member.role === "owner")?.user_id ??
+          members[0]?.user_id ??
+          null;
+        this.sqlite
+          .query(
+            "UPDATE factories SET kind = 'private', organization_id = NULL, team_id = NULL, owner_user_id = COALESCE(owner_user_id, ?), updated_at = ? WHERE id = ?",
+          )
+          .run(owner, now, factory.id);
+        if (owner) {
+          this.sqlite
+            .query(
+              `INSERT INTO factory_members (factory_id, user_id, role, created_at)
+               VALUES (?, ?, 'owner', ?)
+               ON CONFLICT(factory_id, user_id) DO UPDATE SET role = 'owner'`,
+            )
+            .run(factory.id, owner, now);
+        }
+      }
+    });
+    tx();
   }
 
   private migrateTenancyDefaults(): void {
@@ -2266,7 +2299,7 @@ export class SqliteStateStore implements StateStore {
     const legacyCount = Number(
       this.sqlite
         .query<{ count: number }, []>(
-          "SELECT COUNT(*) AS count FROM factories WHERE organization_id IS NULL AND (kind IS NULL OR kind != 'personal')",
+          "SELECT COUNT(*) AS count FROM factories WHERE organization_id IS NULL AND COALESCE(kind, 'shared') = 'shared'",
         )
         .get()?.count ?? 0,
     );
@@ -2275,15 +2308,6 @@ export class SqliteStateStore implements StateStore {
         .ensureDefaultOrganization({
           ownerUserId: owner.id,
           ownerName: owner.name,
-        })
-        .catch(() => {});
-    }
-    for (const user of users) {
-      void this.tenancy
-        .ensurePersonalFactory({
-          userId: user.id,
-          userName: user.name,
-          email: user.email,
         })
         .catch(() => {});
     }
@@ -3842,7 +3866,7 @@ export class SqliteStateStore implements StateStore {
         organizationId: workspace.organizationId ?? null,
         teamId: workspace.teamId ?? null,
         ownerUserId: workspace.ownerUserId ?? null,
-        kind: workspace.kind ?? "shared",
+        kind: workspace.kind ?? (workspace.organizationId || workspace.teamId ? "shared" : "private"),
         reposJson: JSON.stringify(workspace.repos ?? []),
         status: workspace.status ?? "active",
         version: 0,

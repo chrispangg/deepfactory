@@ -79,7 +79,7 @@ export interface AuthenticatedPrincipal {
   method: "bearer" | "api-key" | "query-token" | "session-cookie";
   /** Undefined = all factories (global key); non-empty = only these factory IDs. */
   factories?: string[];
-  /** Explicit Factory memberships (including personal Factory ownership) for the user. */
+  /** Explicit Factory memberships (including private Factory ownership) for the user. */
   factoryRoles?: Record<string, FactoryRole>;
   /** Explicit organization memberships for the user. */
   organizationRoles?: Record<string, OrganizationRole>;
@@ -879,9 +879,9 @@ function deniedAuthorization(
  * Central factory authorization helper. Auth-off allows everything. Factory-scoped static keys
  * must include the factory ID and satisfy their factory role capability matrix. Unscoped
  * principals (instance admin, member, legacy operator/viewer, personal API keys and sessions)
- * only access factories where they have an explicit Factory membership (or own the personal
- * Factory); instance admins get no implicit content access. Creating a Factory is allowed for
- * standard unscoped users and instance admins, never for factory-scoped keys.
+ * only access factories where they have an explicit Factory membership; instance admins get no
+ * implicit content access. Creating a Factory is allowed for standard unscoped users and
+ * instance admins, never for factory-scoped keys.
  */
 export function authorizeFactory(
   _req: Request | null | undefined,

@@ -987,7 +987,7 @@ export interface OnboardingUpdateRequest {
 export type FactoryStatus = "active" | "paused" | "archived";
 export type FactoryDefinitionMode = "auto" | "repo" | "server";
 export type FactoryMessageRole = "user" | "assistant" | "system";
-export type FactoryKind = "personal" | "shared";
+export type FactoryKind = "private" | "shared";
 export type FactoryRole = "owner" | "manager" | "approver" | "viewer";
 export type OrganizationRole = "owner" | "admin" | "member";
 export type TeamRole = "admin" | "member";

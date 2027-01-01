@@ -343,11 +343,6 @@ export function ChatPageClient() {
         factory={factoryData?.factory}
         organizations={organizations}
         teams={teams}
-        defaultOrganizationId={
-          activeFactoryId
-            ? workspaces.find((item) => item.factory.id === activeFactoryId)?.factory.organizationId
-            : undefined
-        }
         onCreate={async (payload) => {
           const created = await handleCreateWorkspace(payload);
           if (!created) return false;

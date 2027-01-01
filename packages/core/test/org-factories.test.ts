@@ -623,35 +623,39 @@ describe("organization default Factory definition, team override and resolution"
       expect(refused.status).toBe(400);
       expect(refused.body.code).toBe("REPO_FACTORY_REFUSED");
 
-      // 7. Personal Factory always resolves to the server default.
-      const meFactories = await ctx.request("/api/v1/me/factories", {
+      // 7. Private standalone Factory resolves to the server default and works normally.
+      const privateFactory = await ctx.request("/api/v1/factories", {
+        method: "POST",
         headers: ctx.auth("alice-admin-key"),
+        body: JSON.stringify({ name: "Standalone Private Factory" }),
       });
-      expect(meFactories.status).toBe(200);
-      const personal = (meFactories.body.factories as FactoryRecord[]).find(
-        (factory) => factory.kind === "personal",
-      );
-      expect(personal).toBeTruthy();
-      const personalEffective = await ctx.request(
-        `/api/v1/factories/${personal!.id}/effective-factory`,
+      expect(privateFactory.status, privateFactory.raw).toBe(201);
+      expect(privateFactory.body.factory.kind).toBe("private");
+      expect(privateFactory.body.factory.organizationId).toBeUndefined();
+      expect(privateFactory.body.factory.teamId).toBeUndefined();
+      const privateEffective = await ctx.request(
+        `/api/v1/factories/${privateFactory.body.factory.id}/effective-factory`,
         { headers: ctx.auth("alice-admin-key") },
       );
-      expect(personalEffective.body.effectiveFactory.source).toBe("instance");
-      expect(personalEffective.body.effectiveFactory.reason).toContain("Personal Factory");
-      const personalTask = await ctx.request(
-        `/api/v1/factories/${personal!.id}/tasks?sync=false`,
+      expect(privateEffective.status, privateEffective.raw).toBe(200);
+      expect(privateEffective.body.effectiveFactory.source).toBe("instance");
+      expect(privateEffective.body.effectiveFactory.reason).toContain(
+        "No organization is associated with this Factory",
+      );
+      const privateTask = await ctx.request(
+        `/api/v1/factories/${privateFactory.body.factory.id}/tasks?sync=false`,
         {
           method: "POST",
           headers: ctx.auth("alice-admin-key"),
           body: JSON.stringify({
-            title: "Personal task",
-            start: { kind: "agent", worker: "foreman", prompt: "Personal run" },
+            title: "Private task",
+            start: { kind: "agent", worker: "foreman", prompt: "Private run" },
           }),
         },
       );
-      expect(personalTask.status, personalTask.raw).toBe(201);
-      expect(personalTask.body.task.factoryResolution?.source).toBe("instance");
-      expect(personalTask.body.task.factoryResolution?.factoryName).toBe("acme-engineering");
+      expect(privateTask.status, privateTask.raw).toBe(201);
+      expect(privateTask.body.task.factoryResolution?.source).toBe("instance");
+      expect(privateTask.body.task.factoryResolution?.factoryName).toBe("acme-engineering");
     } finally {
       ctx.close();
     }

@@ -341,7 +341,7 @@ function mapFactoryRow(row: Record<string, unknown>): FactoryRecord {
     ...(row.organization_id != null ? { organizationId: String(row.organization_id) } : {}),
     ...(row.team_id != null ? { teamId: String(row.team_id) } : {}),
     ...(row.owner_user_id != null ? { ownerUserId: String(row.owner_user_id) } : {}),
-    kind: (row.kind === "personal" ? "personal" : "shared") as FactoryKind,
+    kind: (row.kind === "private" ? "private" : "shared") as FactoryKind,
     repos: row.repos_json != null ? parseJson<RunRepoSpec[]>(row.repos_json) : [],
     status: String(row.status ?? "active") as FactoryStatus,
     version: Number(row.version ?? 0),
@@ -813,35 +813,6 @@ function createPgTenancyStore(pg: PgQueryExecutor): TenancyStore {
   };
 
   return {
-    async ensurePersonalFactory(input) {
-      const existing = await pg.query(
-        `SELECT * FROM factories WHERE kind = 'personal' AND owner_user_id = $1 LIMIT 1`,
-        [input.userId],
-      );
-      if (existing.rows[0]) {
-        const now = new Date().toISOString();
-        await pg.query(
-          `INSERT INTO factory_members (factory_id, user_id, role, created_at)
-           VALUES ($1, $2, 'owner', $3::timestamptz)
-           ON CONFLICT (factory_id, user_id) DO NOTHING`,
-          [String(existing.rows[0].id), input.userId, now],
-        );
-        return mapFactoryRow(existing.rows[0]);
-      }
-      const now = new Date().toISOString();
-      const id = `pf-${randomUUID().slice(0, 8)}`;
-      const label = input.userName?.trim() || input.email?.trim() || "Personal";
-      const res = await pg.query(
-        `INSERT INTO factories
-         (id, name, definition_mode, repos_json, status, version, wake_count_window, next_task_seq, organization_id, team_id, owner_user_id, kind, created_at, updated_at)
-         VALUES ($1, $2, 'auto', '[]', 'active', 0, 0, 1, NULL, NULL, $3, 'personal', $4::timestamptz, $4::timestamptz)
-         RETURNING *`,
-        [id, `${label}'s Personal Factory`, input.userId, now],
-      );
-      await upsertFactoryMember(id, input.userId, "owner", now);
-      return mapFactoryRow(res.rows[0]!);
-    },
-
     async ensureDefaultOrganization(input) {
       const membership = await pg.query(
         `SELECT o.* FROM organizations o
@@ -853,7 +824,7 @@ function createPgTenancyStore(pg: PgQueryExecutor): TenancyStore {
       const now = new Date().toISOString();
       const unownedCountRes = await pg.query(
         `SELECT COUNT(*)::int AS count FROM factories
-         WHERE organization_id IS NULL AND COALESCE(kind, 'shared') <> 'personal'`,
+         WHERE organization_id IS NULL AND COALESCE(kind, 'shared') = 'shared'`,
       );
       const legacyMigration = Number(unownedCountRes.rows[0]?.count ?? 0) > 0;
       let org: OrganizationRecord;
@@ -903,7 +874,7 @@ function createPgTenancyStore(pg: PgQueryExecutor): TenancyStore {
         [team.id, input.ownerUserId, now],
       );
       const unowned = await pg.query(
-        `SELECT * FROM factories WHERE organization_id IS NULL AND COALESCE(kind, 'shared') <> 'personal'`,
+        `SELECT * FROM factories WHERE organization_id IS NULL AND COALESCE(kind, 'shared') = 'shared'`,
       );
       for (const factory of unowned.rows) {
         const owner = factory.owner_user_id ? String(factory.owner_user_id) : input.ownerUserId;
@@ -3203,7 +3174,7 @@ export class PgStateStore implements StateStore {
         workspace.organizationId ?? null,
         workspace.teamId ?? null,
         workspace.ownerUserId ?? null,
-        workspace.kind ?? "shared",
+        workspace.kind ?? (workspace.organizationId || workspace.teamId ? "shared" : "private"),
         JSON.stringify(workspace.repos ?? []),
         workspace.status ?? "active",
         workspace.leaseOwner ?? null,

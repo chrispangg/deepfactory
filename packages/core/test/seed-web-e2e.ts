@@ -12,6 +12,9 @@ const accounts = [
   { name: "omar", email: "omar@example.com", role: "member", key: "e2e-operator-key" },
   { name: "vera", email: "vera@example.com", role: "viewer", key: "e2e-viewer-key" },
   { name: "sam", email: "sam@example.com", role: "member", key: "e2e-sam-key" },
+  // Start with zero Factories for the private-by-default / no Personal Factory tests.
+  { name: "nora", email: "nora@example.com", role: "member", key: "e2e-nora-key" },
+  { name: "nina", email: "nina@example.com", role: "member", key: "e2e-nina-key" },
 ];
 // Shared Factory used by signed-in browser tests so the viewer reads work the operator starts
 // through an explicit Factory viewer membership. Keep in sync with SHARED_FACTORY_ID in
@@ -53,8 +56,8 @@ for (const account of accounts) {
       );
   }
 }
-// Sign-in tests need more than each account's private Personal Factory: give omar's shared
-// Factory an explicit viewer membership for vera (and no implicit global content access for ada).
+// Sign-in tests need a shared Factory with explicit memberships for vera/sam (nora stays at zero
+// Factories, and ada has no implicit global content access).
 const shared = await store.getFactory(SHARED_FACTORY_ID);
 if (!shared) {
   const { organization, team } = await store.tenancy!.ensureDefaultOrganization({

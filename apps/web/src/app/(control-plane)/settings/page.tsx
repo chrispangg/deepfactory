@@ -10,6 +10,7 @@ export default function AccountPage() {
     loggingOut,
     handleLogout,
     factoryData,
+    workspaces,
     stateStoreName,
     sseConnected,
     setBanner,
@@ -22,6 +23,7 @@ export default function AccountPage() {
       loggingOut={loggingOut}
       handleLogout={handleLogout}
       factoryData={factoryData}
+      workspaces={workspaces}
       stateStoreName={stateStoreName}
       sseConnected={sseConnected}
       onNotice={(message) => setBanner(message)}

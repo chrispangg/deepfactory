@@ -763,6 +763,11 @@ describe("packages/adapter-store-drizzle", () => {
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS scoped_invitations"))).toBe(true);
     expect(executed.some((s) => s.includes("factories ADD COLUMN IF NOT EXISTS organization_id"))).toBe(true);
     expect(executed.some((s) => s.includes("org-default") && s.includes("team-default"))).toBe(true);
+    expect(
+      executed.some(
+        (s) => s.includes("WHERE kind = 'personal'") && s.includes("DELETE FROM factories"),
+      ),
+    ).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS workspaces"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS workspace_messages"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS coordinator_events"))).toBe(true);

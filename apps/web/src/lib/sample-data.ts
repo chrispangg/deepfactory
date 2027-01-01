@@ -3131,11 +3131,11 @@ export const SAMPLE_TEAMS: TeamRecord[] = [
 export const SAMPLE_WORKSPACES: FactorySummaryItem[] = [
   {
     factory: {
-      id: "pf-sample-ada",
-      name: "Ada's Personal Factory",
-      kind: "personal",
+      id: "ws-sample-private",
+      name: "scratchpad",
+      kind: "private",
       ownerUserId: "usr_sample_ada",
-      goal: "Private notes and personal automation.",
+      goal: "Private notes and experiments.",
       definitionMode: "auto",
       definitionName: "acme-engineering",
       repos: [],
@@ -3315,24 +3315,23 @@ export function getSampleWorkspaceDetail(factoryId: string): FactoryDetailRespon
   }
   return {
     factory: summary.factory,
-    effectiveFactory:
-      summary.factory.kind === "personal"
-        ? {
-            source: "instance",
-            reason:
-              "Personal Factory always uses the server default Factory definition 'acme-engineering'.",
-            factoryName: "acme-engineering",
-            factoryId,
-          }
-        : {
-            source: "organization",
-            reason: `Factory definition mode is '${summary.factory.definitionMode}'; using the organization default Factory definition 'acme-engineering' for 'Acme Engineering'.`,
-            factoryName: "acme-engineering",
-            factorySnapshotId: "snap-sample-org-default",
-            factoryId,
-            organizationId: summary.factory.organizationId,
-            teamId: summary.factory.teamId,
-          },
+    effectiveFactory: summary.factory.organizationId
+      ? {
+          source: "organization",
+          reason: `Factory definition mode is '${summary.factory.definitionMode}'; using the organization default Factory definition 'acme-engineering' for 'Acme Engineering'.`,
+          factoryName: "acme-engineering",
+          factorySnapshotId: "snap-sample-org-default",
+          factoryId,
+          organizationId: summary.factory.organizationId,
+          ...(summary.factory.teamId ? { teamId: summary.factory.teamId } : {}),
+        }
+      : {
+          source: "instance",
+          reason:
+            "No organization is associated with this Factory; using the server default Factory definition 'acme-engineering'.",
+          factoryName: "acme-engineering",
+          factoryId,
+        },
     role: "owner",
     managerContext: {
       factoryId,
