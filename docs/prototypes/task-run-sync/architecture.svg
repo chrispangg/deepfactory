@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="840" viewBox="0 0 1400 840">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#15803d"/>
+    </marker>
+    <marker id="arrow-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect width="1400" height="840" fill="#f8fafc"/>
+  <style>
+    .title { font: 700 28px 'DejaVu Sans', Arial, sans-serif; fill: #0f172a; }
+    .sub { font: 400 15px 'DejaVu Sans', Arial, sans-serif; fill: #475569; }
+    .h { font: 700 18px 'DejaVu Sans', Arial, sans-serif; fill: #0f172a; }
+    .b { font: 400 14px 'DejaVu Sans', Arial, sans-serif; fill: #1e293b; }
+    .mono { font: 400 13px 'DejaVu Sans Mono', monospace; fill: #0f172a; }
+    .small { font: 400 12px 'DejaVu Sans', Arial, sans-serif; fill: #475569; }
+    .bad { font: 700 14px 'DejaVu Sans', Arial, sans-serif; fill: #b91c1c; }
+    .good { font: 700 14px 'DejaVu Sans', Arial, sans-serif; fill: #15803d; }
+    .box { fill: #ffffff; stroke: #cbd5e1; stroke-width: 2; rx: 12; }
+    .box-bad { fill: #fef2f2; stroke: #fca5a5; stroke-width: 2; rx: 12; }
+    .box-good { fill: #f0fdf4; stroke: #86efac; stroke-width: 2; rx: 12; }
+    .box-core { fill: #eff6ff; stroke: #93c5fd; stroke-width: 2; rx: 12; }
+    .box-dark { fill: #0f172a; stroke: #334155; stroke-width: 2; rx: 12; }
+    .pill { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; rx: 8; }
+  </style>
+
+  <text x="48" y="52" class="title">Architecture pass: one linked-Task sync policy</text>
+  <text x="48" y="78" class="sub">task-run-sync.ts keeps its exported API; four copy-pasted update loops collapse into one engine with one status resolver.</text>
+
+  <!-- BEFORE -->
+  <rect x="36" y="104" width="1328" height="270" class="box-bad"/>
+  <text x="60" y="136" class="h">Before — four callers own four copies of the policy</text>
+  <text x="60" y="158" class="bad">Each loop re-implements match → append link → merge PRs → status guard → patch &amp; callback; changes must be made 4× or they drift.</text>
+
+  <rect x="60" y="180" width="288" height="72" class="box"/>
+  <text x="76" y="206" class="mono">linkRunToTask</text>
+  <text x="76" y="228" class="small">append link + queued→in_progress</text>
+
+  <rect x="372" y="180" width="288" height="72" class="box"/>
+  <text x="388" y="206" class="mono">syncRunOutcomeToTasks</text>
+  <text x="388" y="228" class="small">match + PR merge + status + patch</text>
+
+  <rect x="684" y="180" width="288" height="72" class="box"/>
+  <text x="700" y="206" class="mono">syncBlueprintRunGateOpened…</text>
+  <text x="700" y="228" class="small">match + link + needs_you + patch</text>
+
+  <rect x="996" y="180" width="344" height="72" class="box"/>
+  <text x="1012" y="206" class="mono">syncBlueprintRunGateAnswered…</text>
+  <text x="1012" y="228" class="small">match needs_you + in_progress + patch</text>
+
+  <rect x="372" y="276" width="600" height="72" class="box"/>
+  <text x="388" y="302" class="mono">syncBlueprintRunFinishedToTasks</text>
+  <text x="388" y="324" class="small">match + merge fresh runs + collect PRs + status + patch</text>
+
+  <line x1="204" y1="252" x2="204" y2="286" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow-gray)"/>
+  <line x1="516" y1="252" x2="516" y2="276" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow-gray)"/>
+  <line x1="828" y1="252" x2="828" y2="286" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow-gray)"/>
+  <line x1="1168" y1="252" x2="1168" y2="286" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow-gray)"/>
+  <path d="M 204 286 H 372" fill="none" stroke="#94a3b8" stroke-width="2"/>
+  <path d="M 828 286 H 972 V 296 H 996" fill="none" stroke="#94a3b8" stroke-width="2"/>
+
+  <!-- AFTER -->
+  <rect x="36" y="396" width="1328" height="408" class="box-good"/>
+  <text x="60" y="428" class="h">After — thin entry points over one shared sync engine</text>
+  <text x="60" y="450" class="good">Policy lives once: find linked tasks, apply one minimal patch, resolve status through one terminal/active-work guard.</text>
+
+  <!-- entry points -->
+  <rect x="60" y="472" width="286" height="58" class="box"/>
+  <text x="76" y="496" class="mono">linkRunToTask</text>
+  <text x="76" y="516" class="small">link + status resolver</text>
+
+  <rect x="60" y="542" width="286" height="58" class="box"/>
+  <text x="76" y="566" class="mono">syncRunOutcomeToTasks</text>
+  <text x="76" y="586" class="small">outcome + PR refs</text>
+
+  <rect x="60" y="612" width="286" height="58" class="box"/>
+  <text x="76" y="636" class="mono">syncBlueprintRunGateOpened…</text>
+  <text x="76" y="656" class="small">force needs_you</text>
+
+  <rect x="60" y="682" width="286" height="58" class="box"/>
+  <text x="76" y="706" class="mono">syncBlueprintRunGateAnswered…</text>
+  <text x="76" y="726" class="small">needs_you → in_progress</text>
+
+  <rect x="60" y="752" width="286" height="0" class="box"/>
+
+  <!-- engine -->
+  <rect x="424" y="472" width="398" height="228" class="box-core"/>
+  <text x="444" y="502" class="h">task-run-sync.ts internals</text>
+  <rect x="444" y="518" width="358" height="66" class="pill"/>
+  <text x="460" y="544" class="mono">findLinkedTasks()</text>
+  <text x="460" y="564" class="small">listTasks → linkedRunIds / legacy task link</text>
+  <rect x="444" y="596" width="358" height="86" class="pill"/>
+  <text x="460" y="622" class="mono">applyTaskSync()</text>
+  <text x="460" y="642" class="small">links + mergePrRefs + resolveStatus</text>
+  <text x="460" y="662" class="small">minimal patch + updatedAt + callback</text>
+
+  <line x1="346" y1="620" x2="424" y2="620" stroke="#15803d" stroke-width="2.5" marker-end="url(#arrow-green)"/>
+  <text x="350" y="608" class="small" fill="#15803d">all five callers</text>
+
+  <!-- status resolver -->
+  <rect x="892" y="472" width="448" height="228" class="box-core"/>
+  <text x="912" y="502" class="h">resolveLinkedTaskStatus()</text>
+  <rect x="912" y="518" width="408" height="44" class="pill"/>
+  <text x="928" y="545" class="small">human done / cancelled or cancelled run → unchanged</text>
+  <rect x="912" y="572" width="408" height="44" class="pill"/>
+  <text x="928" y="599" class="small">failed → needs_you only when no other linked work is active</text>
+  <rect x="912" y="626" width="408" height="44" class="pill"/>
+  <text x="928" y="653" class="small">completed + PR → in_review</text>
+  <rect x="912" y="680" width="408" height="44" class="pill"/>
+  <text x="928" y="707" class="small">completed, no PR → done only when no other work is active</text>
+  <line x1="822" y1="620" x2="892" y2="620" stroke="#15803d" stroke-width="2.5" marker-end="url(#arrow-green)"/>
+  <text x="831" y="608" class="small" fill="#15803d">status</text>
+
+  <!-- shared footer -->
+  <rect x="424" y="720" width="916" height="60" class="box-dark"/>
+  <text x="444" y="746" class="b" fill="#e2e8f0">Blueprint finish adds mergeRunsById() + collectIncomingPrRefs() — fresh stage lookup, PR aggregation, same patch path.</text>
+  <text x="444" y="768" class="small" fill="#94a3b8">Exported functions and persisted Task shape unchanged; behavior locked by task-run-unification, workspace-store-tools-sandbox, and new task-run-sync tests.</text>
+</svg>

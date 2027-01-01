@@ -1,5 +1,6 @@
 # Cloud Agent Runs
 
+- Linked Task status and PR-ref syncing from standalone runs and Blueprint gates/finish: `packages/core/test/task-run-sync.test.ts`.
 - `CloudAgentRunEngine` + `RunWorkerPool` (`FOR UPDATE SKIP LOCKED` / SQLite leases), `WorkspaceSnapshotBundle` v3 (raw `git bundle` commit artifact `snapshots/<runId>/<messageId>.bundle` + base64 `--binary` `worktreePatch`, capped at 25 MiB with `COMMIT_BUNDLE_TOO_LARGE`, plus legacy v2 patch fallback), git diff + untracked file + harness session snapshots, `GitHubCodeForgeAdapter` opt-in PR delivery (`autoCreatePr`), and the unified `/api/v1/runs` HTTP & SSE API (`POST/GET`, `stream`, `diff`, `files`, `followups`, `cancel`, `retry`, `scores`, `score`, `interrupt`) resolving both Agent Runs (`kind: "agent"`) and Blueprint Runs (`kind: "blueprint"`): `packages/core/test/cloud-agent.test.ts`, `packages/core/test/task-run-unification.test.ts`, and `packages/core/test/blueprint-stage-commits.test.ts`.
 - `SandboxProvider.execStream` `AbortSignal` cancellation in the `local`, `docker` and `azure-aca-sessions` sandboxes.
 - `0003_cloud_agent_runs_pg.sql` + SQLite `run_messages` and nullable `task_id` migrations: `packages/adapter-store-drizzle/test/store.test.ts`.
