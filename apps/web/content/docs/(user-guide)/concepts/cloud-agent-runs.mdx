@@ -115,7 +115,7 @@ These aren't part of the version:
 `worker.concurrency` (default `4`) is how many agents a server runs at once. These share it:
 
 - Queued runs and replies
-- Child runs, which can also use the [place of a parent that waits for them](/docs/cloud-runs/multi-agent-orchestration#several-children-on-a-small-server)
+- Child runs (including dynamic workflow child runs), which can also use the [place of a parent that waits for them](/docs/cloud-runs/multi-agent-orchestration#several-children-on-a-small-server) — including a root foreman waiting in `wait_for_workflow`
 - Blueprint stages
 
 Work that starts again after a restart waits for a place like anything else.

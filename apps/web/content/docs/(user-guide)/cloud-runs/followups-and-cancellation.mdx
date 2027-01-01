@@ -104,7 +104,7 @@ DeepFactory propagates cooperative `AbortSignal` cancellation down into `Sandbox
 
 | Action | Endpoint | CLI | Behavior |
 | --- | --- | --- | --- |
-| **Cancel an Agent Run** | `POST /api/v1/runs/:id/cancel` | `deepfactory agent cancel <run-id>` | Marks the run `cancelling` (or immediately `cancelled` if still `queued`), aborts the active sandbox turn, records `cancelRequestedAt`, and transitions the run to `cancelled` |
+| **Cancel an Agent Run** | `POST /api/v1/runs/:id/cancel` | `deepfactory agent cancel <run-id>` | Marks the run `cancelling` (or immediately `cancelled` if still `queued`), aborts the active sandbox turn, records `cancelRequestedAt`, and transitions the run to `cancelled`. If it is a root foreman run, its queued/running [dynamic workflow jobs](/docs/cloud-runs/multi-agent-orchestration#dynamic-workflows) are marked `cancelled` and their non-terminal child runs are cancelled too |
 | **Cancel a Blueprint Run** | `POST /api/v1/runs/:id/cancel` (legacy `POST /api/tasks/:id/cancel`) | `deepfactory stop <task-id>` or `deepfactory task cancel <task-id>` | Stops [a Blueprint Run](/docs/concepts/blueprints-and-gates#stopping-a-task), with all its runs and their child runs (`202 { run, kind: "blueprint" }`) |
 | **Retry a Blueprint Run** | `POST /api/v1/runs/:id/retry` (legacy `POST /api/tasks/:id/retry`) | `deepfactory task retry <task-id>` | Retries a failed/stopped Blueprint Run with optional `{ budget? }`; `?sync=true` waits. Agent Runs resume via `/followups` (`400 code: "RETRY_NOT_SUPPORTED"`) |
 | **Interrupt** | `POST /api/v1/runs/:id/interrupt` | REST, or **Send now** in the chat | Interrupts an actively running turn (`409` if not currently `running`) so you can immediately steer the agent with a follow-up message |

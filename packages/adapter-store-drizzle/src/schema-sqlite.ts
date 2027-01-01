@@ -802,6 +802,76 @@ export const factorySchedules = sqliteTable(
   ],
 );
 
+export const workflowJobs = sqliteTable(
+  "workflow_jobs",
+  {
+    id: text("id").primaryKey(),
+    parentRunId: text("parent_run_id").notNull(),
+    factoryId: text("factory_id"),
+    planRevision: integer("plan_revision").notNull(),
+    status: text("status").notNull(),
+    script: text("script").notNull(),
+    argsJson: text("args_json").notNull().default("{}"),
+    limitsJson: text("limits_json").notNull().default("{}"),
+    resultJson: text("result_json"),
+    error: text("error"),
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: text("lease_expires_at"),
+    createdAt: text("created_at").notNull(),
+    startedAt: text("started_at"),
+    finishedAt: text("finished_at"),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    index("idx_workflow_jobs_parent").on(t.parentRunId, t.createdAt),
+    index("idx_workflow_jobs_status_lease").on(t.status, t.leaseExpiresAt),
+  ],
+);
+
+export const workflowWorkers = sqliteTable(
+  "workflow_workers",
+  {
+    id: text("id").primaryKey(),
+    jobId: text("job_id").notNull(),
+    parentRunId: text("parent_run_id").notNull(),
+    name: text("name").notNull(),
+    specJson: text("spec_json").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("idx_workflow_workers_job_name").on(t.jobId, t.name),
+    index("idx_workflow_workers_job").on(t.jobId),
+  ],
+);
+
+export const workflowSteps = sqliteTable(
+  "workflow_steps",
+  {
+    id: text("id").primaryKey(),
+    jobId: text("job_id").notNull(),
+    parentRunId: text("parent_run_id").notNull(),
+    ordinal: integer("ordinal").notNull(),
+    callHash: text("call_hash").notNull(),
+    workerName: text("worker_name").notNull(),
+    title: text("title"),
+    prompt: text("prompt").notNull(),
+    schemaJson: text("schema_json"),
+    changes: text("changes").notNull(),
+    childRunId: text("child_run_id"),
+    status: text("status").notNull(),
+    resultJson: text("result_json"),
+    error: text("error"),
+    usageJson: text("usage_json"),
+    createdAt: text("created_at").notNull(),
+    startedAt: text("started_at"),
+    finishedAt: text("finished_at"),
+  },
+  (t) => [
+    uniqueIndex("idx_workflow_steps_job_ordinal").on(t.jobId, t.ordinal),
+    index("idx_workflow_steps_job").on(t.jobId),
+  ],
+);
+
 export const auditEvents = sqliteTable(
   "audit_events",
   {

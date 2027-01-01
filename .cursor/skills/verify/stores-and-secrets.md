@@ -14,6 +14,10 @@
 
 - Audit event storage on SQLite + PostgreSQL (`audit_events`, migration `0029_audit_log_pg.sql`): append newest-first, action/actor/target/Factory/org/team/since/until filters, opaque cursor pagination, `excludeFactoryScoped`, redacted metadata preservation, and PostgreSQL migration idempotency: `packages/adapter-store-drizzle/test/audit-store.test.ts`, `packages/adapter-store-drizzle/test/store.test.ts`, `packages/core/test/factory-tenancy-acl.test.ts`.
 
+## Dynamic workflows
+
+- `workflow_jobs`, `workflow_workers` and `workflow_steps` in SQLite DDL + drizzle schemas and PostgreSQL migration `0032_dynamic_workflows_pg.sql` (registered in `pg-client.ts`), with `StateStore` methods implemented in `sqlite-store.ts` and `pg-store.ts`: job create/get/list/claim/lease renewal/update/cancel-for-run, idempotent worker insert, per-ordinal step upsert/update and later-ordinal invalidation. Store parity tests: `packages/adapter-store-drizzle/test/workflow-store.test.ts` (PostgreSQL when `DEEPFACTORY_TEST_POSTGRES_URL` is set).
+
 ## Factory schedules
 
 - `factory_schedules` table in SQLite DDL + `schema-sqlite.ts`/`schema-pg.ts` and `0031_factory_schedules_pg.sql` (registered in `pg-client.ts`), with `StateStore` CRUD/listEnabled methods implemented in both `sqlite-store.ts` and `pg-store.ts`. Store tests: `packages/adapter-store-drizzle/test/factory-schedules-store.test.ts`.

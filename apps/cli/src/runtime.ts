@@ -43,6 +43,7 @@ import {
   RepoFactories,
   RepoSecretStore,
   resolveInlineSubagentsConfig,
+  resolveWorkflowConfig,
   ScorerEngine,
   setActiveProviderCredentialStore,
   UsageLimits,
@@ -53,7 +54,9 @@ import {
   type LlmCompletionClient,
   type ProviderCredentialStore,
   type ResolvedInlineSubagentsConfig,
+  type ResolvedWorkflowConfig,
   type RuntimeProfileConfig,
+  type RuntimeWorkflowConfig,
   type RuntimeRepoFactoriesConfig,
 } from "@deepagentsdk/factory-core";
 import type {
@@ -111,6 +114,8 @@ export interface BootstrappedRuntime {
   blueprintForeman?: "agent" | "rules";
   maxForemanTurns?: number;
   inlineSubagents: ResolvedInlineSubagentsConfig;
+  /** Resolved dynamic workflow server limits (spec §4.6). */
+  workflow: ResolvedWorkflowConfig;
   forceHarnessType?: string;
   host: string;
   port: number;
@@ -204,6 +209,33 @@ function applyInlineSubagentEnvOverrides(
       throw new Error(`${envName} must be a number above 0, not '${raw}'.`);
     }
     next[key] = Math.max(1, Math.floor(value));
+  }
+  return next;
+}
+
+const WORKFLOW_NUMBER_ENV = [
+  ["DEEPFACTORY_WORKFLOW_MAX_AGENTS_PER_RUN", "maxAgentsPerRun"],
+  ["DEEPFACTORY_WORKFLOW_MAX_PLANS", "maxPlansPerRun"],
+  ["DEEPFACTORY_WORKFLOW_MAX_WORKERS", "maxWorkersPerPlan"],
+  ["DEEPFACTORY_WORKFLOW_MAX_PARALLEL", "maxParallel"],
+  ["DEEPFACTORY_WORKFLOW_MAX_STEPS", "maxStepsPerPlan"],
+  ["DEEPFACTORY_WORKFLOW_MAX_SCRIPT_BYTES", "maxScriptBytes"],
+  ["DEEPFACTORY_WORKFLOW_SCHEMA_MAX_RETRIES", "schemaMaxRetries"],
+] as const;
+
+function applyWorkflowEnvOverrides(
+  current: RuntimeWorkflowConfig | undefined,
+  env: Record<string, string | undefined>,
+): RuntimeWorkflowConfig {
+  const next: RuntimeWorkflowConfig = { ...(current ?? {}) };
+  for (const [envName, key] of WORKFLOW_NUMBER_ENV) {
+    const raw = env[envName]?.trim();
+    if (!raw) continue;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
+      throw new Error(`${envName} must be a whole number above 0, not '${raw}'.`);
+    }
+    next[key] = value;
   }
   return next;
 }
@@ -344,6 +376,11 @@ export function resolveEffectiveRuntimeProfile(
   const inlineSubagents = applyInlineSubagentEnvOverrides(profile.inlineSubagents, env);
   if (profile.inlineSubagents !== undefined || Object.keys(inlineSubagents).length > 0) {
     profile.inlineSubagents = inlineSubagents;
+  }
+
+  const workflow = applyWorkflowEnvOverrides(profile.workflow, env);
+  if (profile.workflow !== undefined || Object.keys(workflow).length > 0) {
+    profile.workflow = workflow;
   }
 
   // Apply explicit CLI overrides cleanly on top of runtime.yaml
@@ -801,6 +838,7 @@ export async function bootstrapRuntime(
   }
   const maxForemanTurns = profile.blueprint?.maxForemanTurns;
   const inlineSubagents = resolveInlineSubagentsConfig(profile.inlineSubagents);
+  const workflow = resolveWorkflowConfig(profile.workflow);
 
   const runtimeInfo: ControlPlaneRuntimeInfo = {
     state: stateStore.id,
@@ -830,6 +868,7 @@ export async function bootstrapRuntime(
     blueprintForeman,
     maxForemanTurns,
     inlineSubagents,
+    workflow,
     forceHarnessType,
     host,
     port,

@@ -250,6 +250,10 @@ describe("Unified BlueprintOrchestrator + In-Sandbox Multi-Agent MCP Bridge", ()
         "wait_for_children",
         "AskUserQuestion",
         "wait_for_user_answer",
+        "run_workflow",
+        "wait_for_workflow",
+        "list_workflow_jobs",
+        "cancel_workflow",
       ]);
 
       // 3. spawn_child_run (wait: true) executes implementer child synchronously

@@ -1,0 +1,121 @@
+{
+  "kind": "agent",
+  "run": {
+    "id": "run-workflow-evidence",
+    "scopePath": [],
+    "triggerSource": "api",
+    "workerName": "foreman",
+    "harnessType": "mock",
+    "status": "succeeded",
+    "inputs": {
+      "prompt": "Review the change and verify it"
+    },
+    "outputs": {
+      "summary": "Workflow finished"
+    },
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "startedAt": "2026-01-01T00:00:00.000Z",
+    "finishedAt": "2026-01-01T00:01:00.000Z",
+    "updatedAt": "2026-01-01T00:01:00.000Z",
+    "kind": "agent"
+  },
+  "messages": [],
+  "eventsCount": 0,
+  "scores": [],
+  "missingScores": [],
+  "children": [
+    {
+      "id": "run-evidence-child1",
+      "parentRunId": "run-workflow-evidence",
+      "scopePath": [],
+      "triggerSource": "workflow:wfj_evid0001",
+      "externalRef": "wfj_evid0001:0:hash0",
+      "workerName": "reviewer",
+      "harnessType": "mock",
+      "status": "succeeded",
+      "inputs": {
+        "dynamicWorker": {
+          "jobId": "wfj_evid0001",
+          "workerName": "reviewer",
+          "role": "review",
+          "systemPrompt": "Review the diff carefully.",
+          "skills": [],
+          "applyChanges": false
+        }
+      },
+      "outputs": {
+        "summary": "Looks good"
+      },
+      "usage": {
+        "inputTokens": 120,
+        "outputTokens": 30,
+        "costUsd": 0.002
+      },
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "startedAt": "2026-01-01T00:00:00.000Z",
+      "finishedAt": "2026-01-01T00:00:20.000Z",
+      "updatedAt": "2026-01-01T00:00:20.000Z"
+    }
+  ],
+  "subagents": [],
+  "mailbox": [],
+  "questions": [],
+  "workflowJobs": [
+    {
+      "id": "wfj_evid0001",
+      "planRevision": 1,
+      "status": "completed",
+      "script": "phase(\"review\");\nconst reviews = await parallel([agent({ worker: \"reviewer\", prompt: \"Review auth.ts\", title: \"Review auth.ts\" }), agent({ worker: \"reviewer\", prompt: \"Review pool.ts\", title: \"Review pool.ts\" })]);\nreturn { reviews };",
+      "args": {},
+      "limits": {
+        "maxAgents": 2,
+        "maxParallel": 2
+      },
+      "workers": [
+        {
+          "name": "reviewer",
+          "systemPrompt": "Review the diff carefully.",
+          "role": "review",
+          "skills": [],
+          "applyChanges": false
+        }
+      ],
+      "steps": [
+        {
+          "id": "wfs_evid0001",
+          "ordinal": 0,
+          "callHash": "hash0",
+          "workerName": "reviewer",
+          "title": "Review auth.ts",
+          "prompt": "Review auth.ts",
+          "changes": "none",
+          "childRunId": "run-evidence-child1",
+          "status": "succeeded",
+          "result": "Looks good",
+          "usage": {
+            "inputTokens": 120,
+            "outputTokens": 30,
+            "costUsd": 0.002
+          },
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "startedAt": "2026-01-01T00:00:00.000Z",
+          "finishedAt": "2026-01-01T00:00:20.000Z"
+        }
+      ],
+      "result": {
+        "reviews": [
+          "Looks good"
+        ]
+      },
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "startedAt": "2026-01-01T00:00:00.000Z",
+      "finishedAt": "2026-01-01T00:00:30.000Z",
+      "updatedAt": "2026-01-01T00:00:30.000Z",
+      "usage": {
+        "inputTokens": 120,
+        "outputTokens": 30,
+        "costUsd": 0.002
+      }
+    }
+  ]
+}

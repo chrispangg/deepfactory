@@ -206,6 +206,23 @@ inlineSubagents:
 
 The block is strict: unknown keys throw at startup. Numbers are whole numbers of at least 1 (fractional or below-1 values are floored to the `positiveInt` floor), and `enabled` must be `true` or `false`. The matching [environment variables](/docs/reference/environment-variables) (`DEEPFACTORY_INLINE_SUBAGENTS_ENABLED`, `DEEPFACTORY_INLINE_SUBAGENT_MAX_CONCURRENT`, `DEEPFACTORY_INLINE_SUBAGENT_MAX_PER_RUN`, `DEEPFACTORY_INLINE_SUBAGENT_TIMEOUT_MS`, `DEEPFACTORY_INLINE_SUBAGENT_MAX_SUMMARY_CHARS`) win over this block.
 
+### `workflow`
+
+Configure server-side **dynamic workflows** started by a root foreman Agent Run (`run_workflow` / the [multi-agent MCP bridge](/docs/cloud-runs/multi-agent-orchestration#dynamic-workflows)). Limits apply across all root runs on this server:
+
+```yaml title="runtime.yaml"
+workflow:
+  maxAgentsPerRun: 50 # default; all workflow child runs per root run
+  maxPlansPerRun: 8 # default; accepted run_workflow jobs per root run
+  maxWorkersPerPlan: 12 # default; dynamic workers per job
+  maxParallel: 4 # default; concurrent workflow child runs per job
+  maxStepsPerPlan: 50 # default; agent() calls per job
+  maxScriptBytes: 65536 # default; strategy script size in bytes
+  schemaMaxRetries: 2 # default; structured-output retries per child run
+```
+
+The block is strict: unknown keys and non-whole/non-positive values throw at startup. Per-plan `limits.maxAgents` and `limits.maxParallel` supplied to `run_workflow` are clamped to `maxStepsPerPlan` / `maxParallel` and the root run's remaining `maxAgentsPerRun` budget. The matching [environment variables](/docs/reference/environment-variables) (`DEEPFACTORY_WORKFLOW_MAX_AGENTS_PER_RUN`, `DEEPFACTORY_WORKFLOW_MAX_PLANS`, `DEEPFACTORY_WORKFLOW_MAX_WORKERS`, `DEEPFACTORY_WORKFLOW_MAX_PARALLEL`, `DEEPFACTORY_WORKFLOW_MAX_STEPS`, `DEEPFACTORY_WORKFLOW_MAX_SCRIPT_BYTES`, `DEEPFACTORY_WORKFLOW_SCHEMA_MAX_RETRIES`) win over this block.
+
 ### `coordinator`
 
 Configure the Factory Manager API (`/api/v1/factories`, with legacy `/api/v1/workspaces` aliases), turn execution mode, wake loop, spend caps, and Factory Library storage quotas:
