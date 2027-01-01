@@ -492,6 +492,71 @@ export interface UserQuestionRecord {
   answeredAt?: string;
 }
 
+export type DynamicWorkerRole = "implement" | "review" | "verify" | "research";
+
+export type WorkflowJobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+
+export type WorkflowStepStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
+
+/** A run-scoped dynamic worker spec pinned on a workflow job. */
+export interface WorkflowWorkerSpec {
+  name: string;
+  description?: string;
+  systemPrompt: string;
+  role?: DynamicWorkerRole;
+  harness?: string;
+  model?: string;
+  reasoningLevel?: string;
+  skills?: string[];
+  applyChanges?: boolean;
+}
+
+export interface WorkflowUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens?: number;
+  costUsd?: number;
+}
+
+/** One `agent()` call in a workflow strategy script. */
+export interface WorkflowStepRecord {
+  id: string;
+  ordinal: number;
+  callHash?: string;
+  workerName: string;
+  title?: string;
+  prompt: string;
+  schema?: Record<string, unknown>;
+  changes: "apply" | "none";
+  childRunId?: string;
+  status: WorkflowStepStatus;
+  result?: unknown;
+  error?: string;
+  usage?: WorkflowUsage;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+/** One `run_workflow` job on a root foreman Agent Run. */
+export interface WorkflowJobRecord {
+  id: string;
+  planRevision: number;
+  status: WorkflowJobStatus;
+  script?: string;
+  args?: unknown;
+  limits?: Record<string, unknown>;
+  workers: WorkflowWorkerSpec[];
+  steps: WorkflowStepRecord[];
+  result?: unknown;
+  error?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  updatedAt?: string;
+  usage?: WorkflowUsage;
+}
+
 export interface RunDetailResponse {
   kind?: RunKind;
   run: RunRecord;
@@ -504,6 +569,8 @@ export interface RunDetailResponse {
   subagents?: InlineSubagentRecord[];
   mailbox?: RunMailboxMessage[];
   questions?: UserQuestionRecord[];
+  /** Dynamic workflow jobs planned by a root foreman run; `[]` when it has none. */
+  workflowJobs?: WorkflowJobRecord[];
 }
 
 export interface BenchmarkSuiteSummary {
