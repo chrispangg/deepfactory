@@ -262,6 +262,9 @@ function read(path: string, search: URLSearchParams, recording: Recording): Resp
       return json({ runs: runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt)) });
     case "/api/v1/factories":
       return json({ factories: [] });
+    case "/api/v1/admin/audit":
+    case "/api/v1/audit":
+      return json({ events: [] });
     case "/api/scores":
       return json(getScores(frames));
     case "/api/v1/analytics/spend":
@@ -273,6 +276,10 @@ function read(path: string, search: URLSearchParams, recording: Recording): Resp
         repoFactoriesEnabled: false,
         repoFactoriesOffReason: "This is a browser demo.",
       });
+  }
+
+  if (/^\/api\/v1\/(factories|organizations)\/[^/]+\/audit$/.test(path)) {
+    return json({ events: [] });
   }
 
   const [, runId = "", part] = /^\/api\/v1\/runs\/([^/]+)(?:\/(diff|files|events|factory))?$/.exec(path) ?? [];

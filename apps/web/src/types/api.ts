@@ -1578,3 +1578,36 @@ export interface NotificationDeliveryActionResponse {
   id: string;
   status: NotificationDeliveryStatus;
 }
+
+// Security audit log (/api/v1/factories/:id/audit, /api/v1/organizations/:id/audit, /api/v1/admin/audit)
+export interface AuditEvent {
+  id: string;
+  timestamp: string;
+  actorUserId?: string;
+  actorName?: string;
+  actorEmail?: string;
+  actorRole?: string;
+  action: string;
+  targetType: string;
+  targetId?: string;
+  factoryId?: string;
+  organizationId?: string;
+  teamId?: string;
+  metadata: Record<string, unknown>;
+  userAgent?: string;
+}
+
+export interface AuditEventListResponse {
+  events: AuditEvent[];
+  nextCursor?: string;
+}
+
+export interface AuditQuery {
+  action?: string;
+  actor?: string;
+  targetType?: string;
+  since?: string;
+  until?: string;
+  cursor?: string;
+  limit?: number;
+}
