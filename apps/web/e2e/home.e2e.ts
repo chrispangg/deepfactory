@@ -293,7 +293,7 @@ test("the home sidebar opens other sessions and factories and can be hidden", as
     await openHomeDrawer(page);
     await expect(sidebar).toBeVisible();
     await expect(sidebar.getByRole("link", { name: "New run" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
     await expectNewFactoryDialog(page, sidebar);
     await expectNoSidewaysScroll(page);
     return;

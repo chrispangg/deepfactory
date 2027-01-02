@@ -1239,7 +1239,7 @@ test.describe("with sign-in on", () => {
     );
     await signIn(page, VIEWER_KEY);
     if (isMobile) await openHomeDrawer(page);
-    await expect(page.getByRole("link", { name: "Settings" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
     await page.goto(`/chat?id=${task.id}`);
     await expect(page.getByText("Your account can't approve this.")).toBeVisible();
     await expect(page.getByRole("form", { name: "Message" })).toBeHidden();

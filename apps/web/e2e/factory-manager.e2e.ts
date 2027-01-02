@@ -16,16 +16,19 @@ async function openPanel(
 ) {
   if (isMobile) {
     const addPanel = page.getByRole("button", { name: "Add panel" });
+    const openPanels = page.getByRole("button", { name: "Open panels" });
+    const label = name === "Settings" ? "Factory Settings" : name;
+    const link = page
+      .getByRole("navigation", { name: "Factory", exact: true })
+      .getByRole("link", { name: label, exact: true });
+    // Wait for the workspace to choose its mobile shell: Simple nav or Advanced panels.
+    await expect(link.or(addPanel).or(openPanels).first()).toBeVisible({ timeout: 15_000 });
+    if (await link.isVisible()) {
+      await link.click();
+      return;
+    }
     if (!(await addPanel.isVisible())) {
-      const factoryNav = page.getByRole("navigation", { name: "Factory", exact: true });
-      if (await factoryNav.isVisible()) {
-        const label = name === "Settings" ? "Factory Settings" : name;
-        const link = factoryNav.getByRole("link", { name: label, exact: true });
-        await expect(link).toBeVisible();
-        await link.click();
-        return;
-      }
-      await page.getByRole("button", { name: "Open panels" }).click();
+      await openPanels.click();
       await expect(addPanel).toBeVisible();
     }
   }
@@ -661,7 +664,7 @@ test("loads sample factory in static preview mode with Tasks, Library, and zero 
   const sampleNotes = "Waiting on schema_signoff gate for 0014_idempotency_ledger.sql.";
   await expect(sampleTasksPanel).not.toContainText(sampleDescription);
   await expect(sampleTasksPanel).not.toContainText(sampleNotes);
-  await sampleTasksPanel.getByRole("button", { name: /^Add idempotency keys/ }).click();
+  await sampleTasksPanel.getByRole("button", { name: /Add idempotency keys/ }).click();
   const taskDetail = page.locator('[data-slot="task-detail-dialog"]');
   await expect(taskDetail).toBeVisible();
   await expect(taskDetail).toContainText(sampleDescription);
