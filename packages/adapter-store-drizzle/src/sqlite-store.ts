@@ -84,6 +84,9 @@ import type {
   AuditEventRecord,
   AuditEventInput,
   AuditEventListFilter,
+  BudgetSettingsOverrides,
+  BudgetSettingsSaveInput,
+  SavedBudgetSettingsRecord,
   PageCursor,
   FactoryDefinitionMode,
   FactoryKind,
@@ -490,6 +493,14 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 CREATE TABLE IF NOT EXISTS settings (
   name TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS budget_settings (
+  id TEXT PRIMARY KEY,
+  payload_json TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT
 );
 
 CREATE TABLE IF NOT EXISTS idempotency_keys (
@@ -1139,6 +1150,12 @@ function mapCoordinatorEventRow(
     createdAt: row.createdAt,
     ...(row.processedAt != null ? { processedAt: row.processedAt } : {}),
   };
+}
+
+function parseBudgetSettingsPayload(raw: string): BudgetSettingsOverrides {
+  const parsed = JSON.parse(raw) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  return parsed as BudgetSettingsOverrides;
 }
 
 function mapFactoryUserContextRow(row: Record<string, unknown>): FactoryUserContextRecord {
@@ -4001,6 +4018,65 @@ export class SqliteStateStore implements StateStore {
   async saveSettingOnce(name: string, value: string): Promise<string> {
     await this.db.insert(schema.settings).values({ name, value }).onConflictDoNothing();
     return (await this.getSetting(name))!;
+  }
+
+  async getBudgetSettings(): Promise<SavedBudgetSettingsRecord | null> {
+    const row = this.sqlite
+      .query<{
+        payload_json: string;
+        version: number;
+        updated_at: string;
+        updated_by: string | null;
+      }, []>(
+        `SELECT payload_json, version, updated_at, updated_by FROM budget_settings WHERE id = 'default'`,
+      )
+      .get();
+    if (!row) return null;
+    return {
+      ...parseBudgetSettingsPayload(row.payload_json),
+      version: row.version,
+      updatedAt: row.updated_at,
+      ...(row.updated_by != null ? { updatedBy: row.updated_by } : {}),
+    };
+  }
+
+  async saveBudgetSettings(
+    input: BudgetSettingsSaveInput,
+  ): Promise<SavedBudgetSettingsRecord | null> {
+    const payload = JSON.stringify(input.overrides);
+    const tx = this.sqlite.transaction((): SavedBudgetSettingsRecord | null => {
+      const current = this.sqlite
+        .query<{ version: number }, []>(
+          `SELECT version FROM budget_settings WHERE id = 'default'`,
+        )
+        .get();
+      if (input.expectedVersion === null) {
+        if (current) return null;
+        this.sqlite
+          .query(
+            `INSERT INTO budget_settings (id, payload_json, version, updated_at, updated_by)
+             VALUES ('default', ?, 1, ?, ?)`,
+          )
+          .run(payload, input.updatedAt, input.updatedBy ?? null);
+      } else {
+        if (!current || current.version !== input.expectedVersion) return null;
+        const res = this.sqlite
+          .query(
+            `UPDATE budget_settings
+             SET payload_json = ?, version = version + 1, updated_at = ?, updated_by = ?
+             WHERE id = 'default' AND version = ?`,
+          )
+          .run(payload, input.updatedAt, input.updatedBy ?? null, input.expectedVersion);
+        if (res.changes === 0) return null;
+      }
+      return {
+        ...parseBudgetSettingsPayload(payload),
+        version: input.expectedVersion === null ? 1 : input.expectedVersion + 1,
+        updatedAt: input.updatedAt,
+        ...(input.updatedBy != null ? { updatedBy: input.updatedBy } : {}),
+      };
+    });
+    return tx.immediate();
   }
 
   async addRepoSpending(repo: string, day: string, costUsd: number): Promise<number> {

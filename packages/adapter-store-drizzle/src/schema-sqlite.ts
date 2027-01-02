@@ -483,6 +483,14 @@ export const settings = sqliteTable("settings", {
   value: text("value").notNull(),
 });
 
+export const budgetSettings = sqliteTable("budget_settings", {
+  id: text("id").primaryKey(),
+  payloadJson: text("payload_json").notNull(),
+  version: integer("version").notNull(),
+  updatedAt: text("updated_at").notNull(),
+  updatedBy: text("updated_by"),
+});
+
 export const webhookDeliveries = sqliteTable(
   "webhook_deliveries",
   {
