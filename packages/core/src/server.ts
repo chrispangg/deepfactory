@@ -17,6 +17,7 @@ import type {
   TaskPrRef,
   TaskRecord,
   TaskStatus,
+  AttachmentRef,
   TaskUpdatePatch,
   RepoIdentity,
   RunMailboxKind,
@@ -204,6 +205,13 @@ import {
   FactoryLibraryError,
   type FactoryStoreQuotas,
 } from "./workspace-library.ts";
+import {
+  attachmentExtensionForContentType,
+  formatAttachmentsManifest,
+  isAllowedAttachmentContentType,
+  MAX_ATTACHMENT_BYTES,
+  validateAttachmentRefs,
+} from "./workspace-store-sandbox.ts";
 import {
   buildFactoryFiles,
   resolvePromoteTargetRepo,
@@ -3105,6 +3113,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         ...(prepared.resolution ? { factoryResolution: prepared.resolution } : {}),
         ...(prepared.budget ? { budget: prepared.budget as TaskBudget } : {}),
       });
+      if (task?.attachments && task.attachments.length > 0) {
+        await deps.stateStore.updateBlueprintRun(bp.id, { attachments: task.attachments });
+        bp.attachments = task.attachments;
+      }
       publishBlueprintRunCreated(bp);
       await (publishTaskCreation ?? linkExistingTask)?.(bp.id);
       if (opts.sync) {
@@ -8228,7 +8240,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
           );
         }
 
-        let body: { content?: unknown; author?: unknown };
+        let body: { content?: unknown; author?: unknown; attachments?: unknown };
         try {
           body = (await req.json()) as typeof body;
         } catch {
@@ -8240,6 +8252,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         if (body.author !== undefined && typeof body.author !== "string") {
           return sendFactory({ error: "Field 'author' must be a string." }, 400);
         }
+        const messageAttachmentsCheck = await validateAttachmentRefs(body.attachments, {
+          factoryId,
+          factoryLibrary: factoryLibrary ?? undefined,
+          fieldName: "attachments",
+        });
+        if (!messageAttachmentsCheck.ok) {
+          return sendFactory({ error: messageAttachmentsCheck.error }, 400);
+        }
+        const messageAttachments = messageAttachmentsCheck.attachments;
 
         const now = new Date().toISOString();
         const redactedContent = await redactWorkspaceText(body.content.trim());
@@ -8250,6 +8271,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
           factoryId,
           role: "user",
           content: redactedContent,
+          ...(messageAttachments.length > 0 ? { attachments: messageAttachments } : {}),
           ...(privateUserId ? { userId: privateUserId } : {}),
           createdAt: now,
         });
@@ -8264,6 +8286,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
             seq: message.seq,
             ...(author ? { author } : {}),
             content: redactedContent,
+            ...(messageAttachments.length > 0 ? { attachments: messageAttachments } : {}),
           },
           availableAt: now,
           createdAt: now,
@@ -9269,6 +9292,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
           linkedBlueprintRunIds?: unknown;
           linkedTaskIds?: unknown;
           prRefs?: unknown;
+          attachments?: unknown;
           start?: unknown;
         };
         try {
@@ -9286,6 +9310,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         if (body.notes !== undefined && typeof body.notes !== "string") {
           return sendFactory({ error: "Field 'notes' must be a string." }, 400);
         }
+        const taskAttachmentsCheck = await validateAttachmentRefs(body.attachments, {
+          factoryId,
+          factoryLibrary: factoryLibrary ?? undefined,
+          fieldName: "attachments",
+        });
+        if (!taskAttachmentsCheck.ok) {
+          return sendFactory({ error: taskAttachmentsCheck.error }, 400);
+        }
+        const taskAttachments = taskAttachmentsCheck.attachments;
 
         const status = (body.status ?? "queued") as TaskStatus;
         if (typeof status !== "string" || !PROJECT_TASK_STATUSES.has(status)) {
@@ -9379,10 +9412,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
               }
             }
           }
-          const fallbackPrompt = [
+          const baseTaskPrompt = [
             title,
             ...(description?.trim() ? [description.trim()] : []),
           ].join("\n\n");
+          const taskAttachmentManifest =
+            taskAttachments.length > 0 ? formatAttachmentsManifest(taskAttachments) : "";
+          const fallbackPrompt = taskAttachmentManifest
+            ? `${baseTaskPrompt}\n\n${taskAttachmentManifest}`
+            : baseTaskPrompt;
           try {
             preparedStart = await prepareStartObject(body.start, {
               factoryId,
@@ -9428,6 +9466,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
           priority,
           tags,
           ...(notes !== undefined ? { notes } : {}),
+          ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
           linkedRunIds,
           prRefs,
           ...(taskResolution ? { factoryResolution: taskResolution } : {}),
@@ -9569,10 +9608,17 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
             }
           }
         }
-        const fallbackPrompt = [
+        const baseRunPrompt = [
           task.title,
           ...(task.description?.trim() ? [task.description.trim()] : []),
         ].join("\n\n");
+        const runAttachmentManifest =
+          task.attachments && task.attachments.length > 0
+            ? formatAttachmentsManifest(task.attachments)
+            : "";
+        const fallbackPrompt = runAttachmentManifest
+          ? `${baseRunPrompt}\n\n${runAttachmentManifest}`
+          : baseRunPrompt;
         let prepared: PreparedStart;
         try {
           prepared = await prepareStartObject(body, {
@@ -9650,6 +9696,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
           linkedBlueprintRunIds?: unknown;
           linkedTaskIds?: unknown;
           prRefs?: unknown;
+          attachments?: unknown;
           expectedVersion?: unknown;
         };
         try {
@@ -9765,6 +9812,15 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
           const v = validateProjectTaskPrRefs(body.prRefs);
           if (!v.ok) return sendFactory({ error: v.error }, 400);
           patch.prRefs = v.prRefs;
+        }
+        if (body.attachments !== undefined) {
+          const v = await validateAttachmentRefs(body.attachments, {
+            factoryId,
+            factoryLibrary: factoryLibrary ?? undefined,
+            fieldName: "attachments",
+          });
+          if (!v.ok) return sendFactory({ error: v.error }, 400);
+          patch.attachments = v.attachments;
         }
 
         const expectedVersionCheck = parseExpectedVersionField(body.expectedVersion);
@@ -10136,6 +10192,120 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
               409,
             );
           }
+          if (err instanceof FactoryLibraryError) {
+            return sendFactory(
+              {
+                error: err.message,
+                code: conflictCodeFor(err.code),
+                ...(err.details ? { details: err.details } : {}),
+              },
+              err.status,
+            );
+          }
+          throw err;
+        }
+      }
+
+      const workspaceAttachmentsMatch = factoryApiPath.match(
+        /^\/api\/v1\/factories\/([^/]+)\/attachments$/,
+      );
+      if (workspaceAttachmentsMatch && req.method === "POST") {
+        const factoryId = decodeURIComponent(workspaceAttachmentsMatch[1]!);
+        const attachmentWriteAccess = denyFactoryAccess(factoryId, "manageLibrary");
+        if (attachmentWriteAccess) return attachmentWriteAccess;
+        const workspace = await deps.stateStore.getFactory(factoryId);
+        if (!workspace) {
+          return sendFactory({ error: `${entityLabel} '${factoryId}' not found.` }, 404);
+        }
+        if (workspace.status === "archived") {
+          return sendFactory(
+            { error: `Cannot upload attachments to an archived ${entityLabel.toLowerCase()}.` },
+            409,
+          );
+        }
+        if (!factoryLibrary) {
+          return sendFactory({ error: "ArtifactStore is not configured on this server." }, 501);
+        }
+
+        let body: { filename?: unknown; contentType?: unknown; dataBase64?: unknown };
+        try {
+          body = (await req.json()) as typeof body;
+        } catch {
+          return sendFactory({ error: "Invalid JSON body." }, 400);
+        }
+        if (typeof body.filename !== "string" || !body.filename.trim()) {
+          return sendFactory({ error: "Field 'filename' is required." }, 400);
+        }
+        const filename = body.filename.trim();
+        if (filename.length > 255 || /[\x00-\x1f\x7f]/.test(filename)) {
+          return sendFactory(
+            { error: "Field 'filename' must be at most 255 characters without control characters." },
+            400,
+          );
+        }
+        if (!isAllowedAttachmentContentType(body.contentType)) {
+          return sendFactory(
+            {
+              error:
+                "Field 'contentType' must be one of: image/png, image/jpeg, image/webp, image/gif.",
+            },
+            400,
+          );
+        }
+        const contentType = body.contentType;
+        if (typeof body.dataBase64 !== "string" || !body.dataBase64.trim()) {
+          return sendFactory({ error: "Field 'dataBase64' is required." }, 400);
+        }
+        const compactBase64 = body.dataBase64.replace(/\s+/g, "");
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compactBase64) || compactBase64.length % 4 !== 0) {
+          return sendFactory({ error: "Field 'dataBase64' must be valid base64." }, 400);
+        }
+        const bytes = new Uint8Array(Buffer.from(compactBase64, "base64"));
+        if (bytes.byteLength === 0) {
+          return sendFactory({ error: "Attachment data is empty." }, 400);
+        }
+        if (bytes.byteLength > MAX_ATTACHMENT_BYTES) {
+          return sendFactory(
+            { error: `Attachment exceeds the ${MAX_ATTACHMENT_BYTES}-byte (2 MiB) limit.` },
+            400,
+          );
+        }
+
+        const extension = attachmentExtensionForContentType(contentType);
+        const path = `media/attachments/${randomUUID()}.${extension}`;
+        try {
+          const redactors = await getWorkspaceRedactors();
+          const result = await factoryLibrary.writeDocument({
+            factoryId,
+            path,
+            content: bytes,
+            contentType,
+            authorKind: "human",
+            redactor: redactors,
+          });
+          eventBus.publish({
+            type: "library_document_updated",
+            factoryId,
+            payload: {
+              action: result.created ? "created" : "updated",
+              id: result.document.id,
+              path: result.document.path,
+              version: result.document.version,
+              etag: result.document.etag,
+              sizeBytes: result.document.sizeBytes,
+              contentType: result.document.contentType,
+              authorKind: result.document.authorKind,
+              updatedAt: result.document.updatedAt,
+            },
+          });
+          const attachment: AttachmentRef = {
+            path: result.document.path,
+            contentType,
+            sizeBytes: result.document.sizeBytes,
+            filename,
+          };
+          return sendFactory({ attachment }, 201);
+        } catch (err) {
           if (err instanceof FactoryLibraryError) {
             return sendFactory(
               {

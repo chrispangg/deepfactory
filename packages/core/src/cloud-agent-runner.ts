@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   ArtifactStore,
+  AttachmentRef,
   CodeForgeAdapter,
   EventRecord,
   FactoryResolution,
@@ -126,6 +127,8 @@ import {
   buildFactoryWorkerContextSection,
   harvestFactoryMediaFromSandbox,
   materializeFactoryStoreInSandbox,
+  stageAttachmentsInSandbox,
+  type StagedAttachment,
 } from "./workspace-store-sandbox.ts";
 import {
   captureWorkspaceSnapshot,
@@ -2877,6 +2880,79 @@ export class CloudAgentRunEngine {
   }
 
   /** The factory a run started with, or null for a run from before that was saved. */
+  /** Attachments linked through the run's Task, Blueprint Run, or originating Factory message. */
+  private async resolveRunAttachments(run: RunRecord): Promise<AttachmentRef[]> {
+    const out: AttachmentRef[] = [];
+    const seen = new Set<string>();
+    const add = (list: unknown) => {
+      if (!Array.isArray(list)) return;
+      for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        const ref = item as AttachmentRef;
+        if (typeof ref.path !== "string" || !ref.path || seen.has(ref.path)) continue;
+        seen.add(ref.path);
+        out.push(ref);
+      }
+    };
+
+    let factoryId = run.factoryId;
+    const inputs = run.inputs ?? {};
+    if (run.blueprintRunId) {
+      const blueprintRun = await this.stateStore
+        .getBlueprintRun(run.blueprintRunId)
+        .catch(() => null);
+      if (blueprintRun) {
+        if (!factoryId) factoryId = blueprintRun.factoryId;
+        add(blueprintRun.attachments);
+        const payload = blueprintRun.triggerPayload ?? {};
+        add(payload.attachments);
+        const payloadTaskId =
+          typeof payload._taskId === "string"
+            ? payload._taskId
+            : typeof payload._projectTaskId === "string"
+              ? payload._projectTaskId
+              : undefined;
+        if (payloadTaskId && factoryId) {
+          const task = await this.stateStore.getTask(factoryId, payloadTaskId).catch(() => null);
+          add(task?.attachments);
+        }
+        const payloadMessageId =
+          typeof payload.messageId === "string" ? payload.messageId : undefined;
+        if (payloadMessageId && factoryId) {
+          const messages = await this.stateStore
+            .listFactoryMessages(factoryId, { limit: 200 })
+            .catch(() => []);
+          add(messages.find((message) => message.id === payloadMessageId)?.attachments);
+        }
+      }
+    }
+
+    const taskId =
+      typeof inputs.taskId === "string"
+        ? inputs.taskId
+        : typeof inputs.projectTaskId === "string"
+          ? inputs.projectTaskId
+          : undefined;
+    if (taskId && factoryId) {
+      const task = await this.stateStore.getTask(factoryId, taskId).catch(() => null);
+      add(task?.attachments);
+    }
+
+    const messageId =
+      typeof inputs.messageId === "string"
+        ? inputs.messageId
+        : typeof inputs.factoryMessageId === "string"
+          ? inputs.factoryMessageId
+          : undefined;
+    if (messageId && factoryId) {
+      const messages = await this.stateStore
+        .listFactoryMessages(factoryId, { limit: 200 })
+        .catch(() => []);
+      add(messages.find((message) => message.id === messageId)?.attachments);
+    }
+    return out;
+  }
+
   private async findFactoryVersion(run: RunRecord): Promise<FactorySnapshotRecord | null> {
     const task =
       !run.factorySnapshotId && run.blueprintRunId ? await this.stateStore.getBlueprintRun(run.blueprintRunId) : null;
@@ -3558,6 +3634,30 @@ export class CloudAgentRunEngine {
                 redactor,
                 signal: runAbort.signal,
               });
+              const runAttachments = await this.resolveRunAttachments(initialRun).catch(() => []);
+              let stagedAttachments: StagedAttachment[] = [];
+              if (runAttachments.length > 0) {
+                try {
+                  const staged = await stageAttachmentsInSandbox({
+                    sandbox: this.sandboxProvider,
+                    handle,
+                    factoryLibrary: this.factoryLibrary,
+                    factoryId: effectiveWorkspaceId,
+                    attachments: runAttachments,
+                    signal: runAbort.signal,
+                  });
+                  stagedAttachments = staged.staged;
+                  for (const skipped of staged.skipped) {
+                    console.warn(
+                      `[cloud-agent-run] attachment skipped run=${runId} path=${skipped.path} reason=${skipped.reason}`,
+                    );
+                  }
+                } catch (err) {
+                  console.warn(
+                    `[cloud-agent-run] attachment staging failed run=${runId}: ${err instanceof Error ? err.message : String(err)}`,
+                  );
+                }
+              }
               workspaceContext = buildFactoryWorkerContextSection({
                 workspace: workspaceRecord,
                 runId,
@@ -3567,6 +3667,14 @@ export class CloudAgentRunEngine {
                 memoryContent: materialized.memoryContent,
                 allowedWritePaths,
                 mcpLibraryToolsAvailable: Boolean(mcpEnabled && mcpUrl && mcpRunToken),
+                ...(stagedAttachments.length > 0
+                  ? {
+                      attachments: stagedAttachments.map(({ sandboxPath, filename }) => ({
+                        sandboxPath,
+                        filename,
+                      })),
+                    }
+                  : {}),
                 redactor,
               });
               stagedSystemPrompt = `${stagedSystemPrompt.trim()}${workspaceContext}`;

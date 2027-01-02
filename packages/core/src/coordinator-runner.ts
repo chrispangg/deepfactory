@@ -1405,6 +1405,20 @@ export function buildCoordinatorSystemPrompt(
   return redactor.redactString(sections.join("\n"));
 }
 
+/** Text-only digest of attachments so the manager knows their filenames and Library paths exist. */
+export function formatAttachmentDigest(raw: unknown): string {
+  if (!Array.isArray(raw) || raw.length === 0) return "";
+  const parts: string[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const ref = item as Record<string, unknown>;
+    if (typeof ref.path !== "string" || !ref.path) continue;
+    const filename = typeof ref.filename === "string" && ref.filename.trim() ? ref.filename.trim() : "";
+    parts.push(filename ? `${filename} (${ref.path})` : ref.path);
+  }
+  return parts.length > 0 ? ` [attachments: ${parts.join(", ")}]` : "";
+}
+
 export function formatWakeEventsForPrompt(
   events: CoordinatorEventRecord[],
   redactor: SecretRedactor,
@@ -1415,7 +1429,8 @@ export function formatWakeEventsForPrompt(
     if (event.kind === "user_message") {
       const content = typeof p.content === "string" ? p.content : "";
       const author = typeof p.author === "string" ? ` (${p.author})` : "";
-      lines.push(`- user_message${author}: ${redactor.redactString(content).slice(0, 1200)}`);
+      const attachments = formatAttachmentDigest(p.attachments);
+      lines.push(`- user_message${author}: ${redactor.redactString(content).slice(0, 1200)}${attachments}`);
     } else if (event.kind === "child_run_finished") {
       const runId = String(p.runId ?? "unknown");
       const status = String(p.status ?? "finished");
@@ -1464,7 +1479,7 @@ function formatMessageForCompaction(msg: FactoryMessageRecord, redactor: SecretR
           .map((tc) => (tc && typeof tc === "object" && "name" in tc ? String((tc as { name: unknown }).name) : "tool"))
           .join(", ")}]`
       : "";
-  return `[#${msg.seq} ${msg.role}]${toolSuffix}: ${redactor.redactString(msg.content).slice(0, 500)}`;
+  return `[#${msg.seq} ${msg.role}]${toolSuffix}: ${redactor.redactString(msg.content).slice(0, 500)}${formatAttachmentDigest(msg.attachments)}`;
 }
 
 export interface CompactHistoryOptions {
@@ -1725,7 +1740,7 @@ function buildConversationMessages(
     } else {
       llmMessages.push({
         role: "user",
-        content: redactor.redactString(msg.content),
+        content: `${redactor.redactString(msg.content)}${formatAttachmentDigest(msg.attachments)}`,
       });
     }
   }

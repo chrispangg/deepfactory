@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  AttachmentRef,
   FactoryResolution,
   GateRecord,
   LibraryDocumentRecord,
@@ -27,6 +28,7 @@ import {
 } from "./task-run-sync.ts";
 import { getSpendingDay } from "./repo-budget.ts";
 import { normalizeUserQuestions } from "./user-questions.ts";
+import { ATTACHMENT_CONTENT_TYPES, validateAttachmentRefs } from "./workspace-store-sandbox.ts";
 import {
   assertFactoryLibraryReadAccess,
   assertFactoryLibraryWriteAccess,
@@ -272,6 +274,22 @@ export const BOARD_TOOLS: CoordinatorToolDef[] = [
           },
           description: "Optional manual pull request references for this Task.",
         },
+        attachments: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["path", "contentType", "sizeBytes"],
+            properties: {
+              path: { type: "string" },
+              contentType: { type: "string", enum: [...ATTACHMENT_CONTENT_TYPES] },
+              sizeBytes: { type: "number" },
+              filename: { type: "string" },
+            },
+          },
+          description:
+            "Optional attached images already uploaded to the Factory Library under media/attachments/.",
+        },
+
       },
     },
   },
@@ -337,6 +355,21 @@ export const BOARD_TOOLS: CoordinatorToolDef[] = [
             },
           },
           description: "Replacement list of pull request references.",
+        },
+        attachments: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["path", "contentType", "sizeBytes"],
+            properties: {
+              path: { type: "string" },
+              contentType: { type: "string", enum: [...ATTACHMENT_CONTENT_TYPES] },
+              sizeBytes: { type: "number" },
+              filename: { type: "string" },
+            },
+          },
+          description:
+            "Optional attached images already uploaded to the Factory Library under media/attachments/.",
         },
         expectedVersion: {
           type: "number",
@@ -1228,6 +1261,7 @@ function summarizeProjectTaskForTool(
     priority: task.priority,
     tags: task.tags,
     notes: task.notes !== undefined ? redactor.redactString(task.notes) : null,
+    ...(task.attachments && task.attachments.length > 0 ? { attachments: task.attachments } : {}),
     linkedRunIds: task.linkedRunIds,
     prRefs: task.prRefs,
     version: task.version,
@@ -1808,6 +1842,16 @@ export async function executeCoordinatorTool(
     const tags = args.tags !== undefined ? parseStringArrayArg(args.tags, "tags") : undefined;
     const linkedRunIds = parseLinkedRunIdsArg(args);
     const prRefs = args.prRefs !== undefined ? parsePrRefsArg(args.prRefs) : undefined;
+    let attachments: AttachmentRef[] | undefined;
+    if (args.attachments !== undefined) {
+      const checked = await validateAttachmentRefs(args.attachments, {
+        factoryId: ctx.workspace.id,
+        factoryLibrary: ctx.factoryLibrary ?? ctx.workspaceLibrary,
+        fieldName: "attachments",
+      });
+      if (!checked.ok) throw new Error(checked.error);
+      attachments = checked.attachments;
+    }
 
     let parentTaskId: string | undefined;
     if (typeof args.parentTaskId === "string" && args.parentTaskId.trim()) {
@@ -1830,6 +1874,7 @@ export async function executeCoordinatorTool(
       priority,
       ...(tags ? { tags } : {}),
       ...(notes !== undefined ? { notes } : {}),
+      ...(attachments !== undefined ? { attachments } : {}),
       ...(linkedRunIds ? { linkedRunIds } : {}),
       ...(prRefs ? { prRefs } : {}),
       createdAt: now,
@@ -1916,6 +1961,15 @@ export async function executeCoordinatorTool(
     }
     if (args.prRefs !== undefined) {
       patch.prRefs = parsePrRefsArg(args.prRefs);
+    }
+    if (args.attachments !== undefined) {
+      const checked = await validateAttachmentRefs(args.attachments, {
+        factoryId: ctx.workspace.id,
+        factoryLibrary: ctx.factoryLibrary ?? ctx.workspaceLibrary,
+        fieldName: "attachments",
+      });
+      if (!checked.ok) throw new Error(checked.error);
+      patch.attachments = checked.attachments;
     }
 
     let expectedVersion: number | undefined;

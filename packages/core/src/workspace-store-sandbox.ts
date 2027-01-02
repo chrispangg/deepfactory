@@ -2,6 +2,7 @@ import { posix } from "node:path";
 import { createHash } from "node:crypto";
 import {
   resolveInSandbox,
+  type AttachmentRef,
   type LibraryDocumentRecord,
   type SandboxHandle,
   type SandboxProvider,
@@ -30,6 +31,264 @@ export const DEFAULT_AUTO_CONTEXT_MEMORY_MAX_CHARS = 12_000;
 export const DEFAULT_MEDIA_HARVEST_MAX_FILES = 32;
 export const DEFAULT_MEDIA_HARVEST_MAX_FILE_BYTES = DEFAULT_MAX_DOCUMENT_BYTES;
 export const DEFAULT_MEDIA_HARVEST_MAX_TOTAL_BYTES = 25 * 1024 * 1024; // 25 MiB
+
+/** Attached images staged for a run's sandbox (separate budget from read-only Library docs). */
+export const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024; // 2 MiB
+export const MAX_ATTACHMENTS_PER_ITEM = 4;
+export const DEFAULT_ATTACHMENT_STAGE_MAX_FILES = 4;
+export const DEFAULT_ATTACHMENT_STAGE_MAX_TOTAL_BYTES = 8 * 1024 * 1024; // 8 MiB
+export const ATTACHMENT_LIBRARY_PREFIX = "media/attachments/";
+export const ATTACHMENT_CONTENT_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+] as const;
+export type AttachmentContentType = (typeof ATTACHMENT_CONTENT_TYPES)[number];
+
+const ATTACHMENT_EXTENSIONS: Record<AttachmentContentType, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+
+export function isAllowedAttachmentContentType(value: unknown): value is AttachmentContentType {
+  return typeof value === "string" && (ATTACHMENT_CONTENT_TYPES as readonly string[]).includes(value);
+}
+
+export function attachmentExtensionForContentType(contentType: AttachmentContentType): string {
+  return ATTACHMENT_EXTENSIONS[contentType];
+}
+
+/** Deterministic sandbox path for an attachment, outside the repo checkout. */
+export function attachmentSandboxPath(attachment: AttachmentRef, rootDir?: string): string {
+  const base = posix.basename(attachment.path);
+  return posix.join(resolveSandboxStoreDir(rootDir), "media", "attachments", base);
+}
+
+export function attachmentDisplayFilename(attachment: AttachmentRef): string {
+  const name = attachment.filename?.trim();
+  return name || posix.basename(attachment.path);
+}
+
+/** Short prompt/worker-context manifest listing attachments staged in the sandbox. */
+export function formatAttachmentsManifest(
+  attachments: AttachmentRef[],
+  rootDir?: string,
+): string {
+  if (attachments.length === 0) return "";
+  const lines = ["Attached images (staged in the sandbox):"];
+  for (const attachment of attachments) {
+    const label = attachment.filename?.trim();
+    lines.push(
+      `- \`${attachmentSandboxPath(attachment, rootDir)}\`${label ? ` (${label})` : ""}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+export type ValidateAttachmentsResult =
+  | { ok: true; attachments: AttachmentRef[] }
+  | { ok: false; error: string };
+
+/**
+ * Validates AttachmentRef entries against the Factory Library: each path must be an existing
+ * document under `media/attachments/` owned by the factory, with an allowed image content type
+ * and a size that matches the stored blob.
+ */
+export async function validateAttachmentRefs(
+  raw: unknown,
+  opts: { factoryId: string; factoryLibrary?: FactoryLibrary; fieldName?: string },
+): Promise<ValidateAttachmentsResult> {
+  const field = opts.fieldName ?? "attachments";
+  if (raw === undefined) return { ok: true, attachments: [] };
+  if (!Array.isArray(raw)) return { ok: false, error: `Field '${field}' must be an array.` };
+  if (raw.length > MAX_ATTACHMENTS_PER_ITEM) {
+    return {
+      ok: false,
+      error: `Field '${field}' accepts at most ${MAX_ATTACHMENTS_PER_ITEM} attachments.`,
+    };
+  }
+  if (raw.length === 0) return { ok: true, attachments: [] };
+  if (!opts.factoryLibrary) {
+    return { ok: false, error: "Factory Library is not configured on this server." };
+  }
+
+  const attachments: AttachmentRef[] = [];
+  for (let index = 0; index < raw.length; index++) {
+    const item = raw[index];
+    const prefix = `${field}[${index}]`;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { ok: false, error: `${prefix} must be an object.` };
+    }
+    const ref = item as Record<string, unknown>;
+    if (typeof ref.path !== "string" || !ref.path.trim()) {
+      return { ok: false, error: `${prefix}.path must be a non-empty string.` };
+    }
+    let normalizedPath: string;
+    try {
+      normalizedPath = normalizeFactoryLibraryPath(ref.path.trim());
+    } catch (err) {
+      return {
+        ok: false,
+        error: `${prefix}.path is invalid: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (!normalizedPath.startsWith(ATTACHMENT_LIBRARY_PREFIX)) {
+      return {
+        ok: false,
+        error: `${prefix}.path must be a Library document under '${ATTACHMENT_LIBRARY_PREFIX}'.`,
+      };
+    }
+    if (!isAllowedAttachmentContentType(ref.contentType)) {
+      return {
+        ok: false,
+        error: `${prefix}.contentType must be one of: ${ATTACHMENT_CONTENT_TYPES.join(", ")}.`,
+      };
+    }
+    if (
+      typeof ref.sizeBytes !== "number" ||
+      !Number.isInteger(ref.sizeBytes) ||
+      ref.sizeBytes <= 0
+    ) {
+      return { ok: false, error: `${prefix}.sizeBytes must be a positive integer.` };
+    }
+    if (ref.sizeBytes > MAX_ATTACHMENT_BYTES) {
+      return {
+        ok: false,
+        error: `${prefix}.sizeBytes exceeds the ${MAX_ATTACHMENT_BYTES}-byte attachment limit.`,
+      };
+    }
+    if (ref.filename !== undefined) {
+      if (typeof ref.filename !== "string" || !ref.filename.trim() || ref.filename.length > 255) {
+        return { ok: false, error: `${prefix}.filename must be a non-empty string (max 255 chars).` };
+      }
+    }
+
+    let read: Awaited<ReturnType<FactoryLibrary["readDocument"]>>;
+    try {
+      read = await opts.factoryLibrary.readDocument(opts.factoryId, { path: normalizedPath });
+    } catch (err) {
+      return {
+        ok: false,
+        error: `${prefix}.path could not be read: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (!read) {
+      return { ok: false, error: `${prefix}.path '${normalizedPath}' is not an existing Library document.` };
+    }
+    const storedContentType = read.document.contentType.split(";")[0]?.trim().toLowerCase();
+    if (storedContentType !== ref.contentType) {
+      return {
+        ok: false,
+        error: `${prefix}.contentType '${ref.contentType}' does not match the stored document ('${storedContentType ?? "unknown"}').`,
+      };
+    }
+    if (read.content.byteLength !== ref.sizeBytes || read.document.sizeBytes !== ref.sizeBytes) {
+      return {
+        ok: false,
+        error: `${prefix}.sizeBytes ${ref.sizeBytes} does not match the stored blob size (${read.content.byteLength}).`,
+      };
+    }
+    const contentType = ref.contentType;
+    attachments.push({
+      path: normalizedPath,
+      contentType,
+      sizeBytes: ref.sizeBytes,
+      ...(typeof ref.filename === "string" && ref.filename.trim()
+        ? { filename: ref.filename.trim() }
+        : {}),
+    });
+  }
+  return { ok: true, attachments };
+}
+
+export interface StageAttachmentsOptions {
+  sandbox: SandboxProvider;
+  handle: SandboxHandle;
+  factoryLibrary?: FactoryLibrary;
+  factoryId: string;
+  attachments?: AttachmentRef[];
+  maxFiles?: number;
+  maxTotalBytes?: number;
+  signal?: AbortSignal;
+}
+
+export interface StagedAttachment {
+  attachment: AttachmentRef;
+  sandboxPath: string;
+  filename: string;
+}
+
+export interface StageAttachmentsResult {
+  staged: StagedAttachment[];
+  skipped: Array<{ path: string; reason: string }>;
+}
+
+/**
+ * Stages attached images as binary files outside the repository checkout. Missing/unreadable blobs
+ * and entries over the separate attachment budget are skipped rather than failing the run.
+ */
+export async function stageAttachmentsInSandbox(
+  options: StageAttachmentsOptions,
+): Promise<StageAttachmentsResult> {
+  const attachments = options.attachments ?? [];
+  const staged: StagedAttachment[] = [];
+  const skipped: Array<{ path: string; reason: string }> = [];
+  if (attachments.length === 0) return { staged, skipped };
+  if (!options.factoryLibrary) {
+    for (const attachment of attachments) skipped.push({ path: attachment.path, reason: "no_library" });
+    return { staged, skipped };
+  }
+
+  const maxFiles = Math.max(1, options.maxFiles ?? DEFAULT_ATTACHMENT_STAGE_MAX_FILES);
+  const maxTotalBytes = Math.max(
+    1,
+    options.maxTotalBytes ?? DEFAULT_ATTACHMENT_STAGE_MAX_TOTAL_BYTES,
+  );
+  const filesToPut: Record<string, Uint8Array> = {};
+  let totalBytes = 0;
+
+  for (const attachment of attachments) {
+    if (staged.length >= maxFiles) {
+      skipped.push({ path: attachment.path, reason: "max_files" });
+      continue;
+    }
+    if (attachment.sizeBytes > maxTotalBytes || totalBytes + attachment.sizeBytes > maxTotalBytes) {
+      skipped.push({ path: attachment.path, reason: "max_total_bytes" });
+      continue;
+    }
+    try {
+      const read = await options.factoryLibrary.readDocument(options.factoryId, {
+        path: attachment.path,
+      });
+      if (!read?.content) {
+        skipped.push({ path: attachment.path, reason: "missing_blob" });
+        continue;
+      }
+      if (read.content.byteLength > maxTotalBytes || totalBytes + read.content.byteLength > maxTotalBytes) {
+        skipped.push({ path: attachment.path, reason: "max_total_bytes" });
+        continue;
+      }
+      const sandboxPath = attachmentSandboxPath(attachment, options.handle.rootDir);
+      filesToPut[sandboxPath] = read.content;
+      staged.push({
+        attachment,
+        sandboxPath,
+        filename: attachmentDisplayFilename(attachment),
+      });
+      totalBytes += read.content.byteLength;
+    } catch {
+      skipped.push({ path: attachment.path, reason: "missing_blob" });
+    }
+  }
+
+  if (Object.keys(filesToPut).length > 0) {
+    await options.sandbox.putFiles(options.handle, filesToPut);
+  }
+  return { staged, skipped };
+}
 
 /** Returns the portable sandbox directory where a worker run writes binary/media outputs for harvest. */
 export function buildSandboxMediaDir(runId: string, rootDir?: string): string {
@@ -371,6 +630,8 @@ export interface FactoryWorkerContextPromptOptions {
   memoryContent?: string;
   allowedWritePaths?: string[];
   mcpLibraryToolsAvailable?: boolean;
+  /** Attachments staged for this run, surfaced as a short path manifest. */
+  attachments?: Array<{ sandboxPath: string; filename?: string }>;
   redactor?: SecretRedactor;
   maxMemoryChars?: number;
 }
@@ -430,6 +691,13 @@ export function buildFactoryWorkerContextSection(
   lines.push(
     `- Binary/media drop directory: write screenshots, recordings, or generated binary artifacts to \`${mediaDir}/\` — files placed there are automatically harvested into \`media/${runId}/*\` in the Factory Library when your turn completes.`,
   );
+  if (options.attachments && options.attachments.length > 0) {
+    lines.push("", "Attached images (staged in the sandbox):");
+    for (const attachment of options.attachments) {
+      const label = attachment.filename?.trim();
+      lines.push(`- \`${attachment.sandboxPath}\`${label ? ` (${label})` : ""}`);
+    }
+  }
 
   if (allowedWritePaths && allowedWritePaths.length > 0) {
     lines.push(

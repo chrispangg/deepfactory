@@ -496,6 +496,15 @@ export interface TeamFactoryOverrideRecord {
   updatedAt: string;
 }
 
+export interface AttachmentRef {
+  /** Factory Library document path under `media/attachments/` (e.g. `media/attachments/<uuid>.png`). */
+  path: string;
+  /** `image/png`, `image/jpeg`, `image/webp`, or `image/gif`. */
+  contentType: string;
+  sizeBytes: number;
+  filename?: string;
+}
+
 export interface BlueprintRunRecord {
   id: string;
   snapshotId: string;
@@ -508,6 +517,7 @@ export interface BlueprintRunRecord {
   triggerSource: string;
   triggerPayload?: Record<string, unknown>;
   prompt: string;
+  attachments?: AttachmentRef[];
   status: BlueprintRunStatus;
   scopeStack: ScopeFrame[];
   /** Why the task failed, when none of its runs can say. */
@@ -690,6 +700,7 @@ export interface RunMessageRecord {
   role: "user" | "system";
   author?: string;
   content: string;
+  attachments?: AttachmentRef[];
   status: RunMessageStatus;
   snapshotKey?: string;
   createdAt: string;
@@ -849,6 +860,7 @@ export interface FactoryMessageRecord {
   seq: number;
   role: FactoryMessageRole;
   content: string;
+  attachments?: AttachmentRef[];
   /** User whose private Factory Manager conversation this message belongs to. */
   userId?: string;
   toolCalls?: unknown[];
@@ -933,6 +945,7 @@ export interface TaskRecord {
   priority: TaskPriority;
   tags: string[];
   notes?: string;
+  attachments?: AttachmentRef[];
   /** Top-level Run IDs (Agent `run-*` and Blueprint Run `task-*`) linked to this Task. */
   linkedRunIds: string[];
   prRefs: TaskPrRef[];
@@ -953,6 +966,7 @@ export interface TaskCreateInput {
   priority?: TaskPriority;
   tags?: string[];
   notes?: string;
+  attachments?: AttachmentRef[];
   linkedRunIds?: string[];
   /** @deprecated Blueprint Run link alias merged into `linkedRunIds`. */
   linkedBlueprintRunIds?: string[];
@@ -972,6 +986,7 @@ export interface TaskUpdatePatch {
   priority?: TaskPriority;
   tags?: string[];
   notes?: string | null;
+  attachments?: AttachmentRef[];
   linkedRunIds?: string[];
   /** @deprecated Blueprint Run link alias mapped into `linkedRunIds`. */
   linkedBlueprintRunIds?: string[];
@@ -1954,7 +1969,7 @@ export interface StateStore {
   createBlueprintRun(task: Omit<BlueprintRunRecord, "version">): Promise<void>;
   getBlueprintRun(id: string): Promise<BlueprintRunRecord | null>;
   listBlueprintRuns(limit?: number, cursor?: PageCursor): Promise<BlueprintRunRecord[]>;
-  updateBlueprintRun(id: string, patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>): Promise<void>;
+  updateBlueprintRun(id: string, patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "attachments" | "updatedAt">>): Promise<void>;
   /**
    * Leases one unfinished task that nobody is working on: its lease has run out, or it has none, no
    * run of it has a live lease, and it hasn't changed for `leaseTtlMs`. Includes a task still

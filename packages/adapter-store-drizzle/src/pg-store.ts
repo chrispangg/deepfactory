@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { drizzle as drizzlePgProxy } from "drizzle-orm/pg-proxy";
 import * as pgAuthSchema from "./schema-pg.ts";
 import type {
+  AttachmentRef,
   BenchmarkRunRecord,
   BenchmarkRunStatus,
   AuthInvitationInput,
@@ -150,6 +151,9 @@ function mapBlueprintRunRow(row: Record<string, unknown>): BlueprintRunRecord {
       ? { triggerPayload: parseJson<Record<string, unknown>>(row.trigger_payload) }
       : {}),
     prompt: String(row.prompt),
+    ...(row.attachments_json != null && row.attachments_json !== "[]"
+      ? { attachments: parseJson<AttachmentRef[]>(row.attachments_json) }
+      : {}),
     status: String(row.status) as BlueprintRunStatus,
     scopeStack: parseJson<ScopeFrame[]>(row.scope_stack),
     ...(row.error_message ? { errorMessage: String(row.error_message) } : {}),
@@ -240,6 +244,9 @@ function mapRunMessageRow(row: Record<string, unknown>): RunMessageRecord {
     role: String(row.role) as RunMessageRecord["role"],
     ...(row.author ? { author: String(row.author) } : {}),
     content: String(row.content),
+    ...(row.attachments_json != null && row.attachments_json !== "[]"
+      ? { attachments: parseJson<AttachmentRef[]>(row.attachments_json) }
+      : {}),
     status: String(row.status) as RunMessageRecord["status"],
     ...(row.snapshot_key ? { snapshotKey: String(row.snapshot_key) } : {}),
     createdAt: asIso(row.created_at),
@@ -434,6 +441,9 @@ function mapFactoryMessageRow(row: Record<string, unknown>): FactoryMessageRecor
     seq: Number(row.seq),
     role: String(row.role) as FactoryMessageRole,
     content: String(row.content),
+    ...(row.attachments_json != null && row.attachments_json !== "[]"
+      ? { attachments: parseJson<AttachmentRef[]>(row.attachments_json) }
+      : {}),
     ...(row.user_id != null ? { userId: String(row.user_id) } : {}),
     ...(row.tool_calls_json != null ? { toolCalls: parseJson<unknown[]>(row.tool_calls_json) } : {}),
     ...(row.trigger_event_ids_json != null
@@ -501,6 +511,9 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
     priority: String(row.priority ?? "medium") as TaskPriority,
     tags: row.tags_json != null ? parseJson<string[]>(row.tags_json) : [],
     ...(row.notes != null ? { notes: String(row.notes) } : {}),
+    ...(row.attachments_json != null && row.attachments_json !== "[]"
+      ? { attachments: parseJson<AttachmentRef[]>(row.attachments_json) }
+      : {}),
     linkedRunIds: row.linked_run_ids_json != null ? parseJson<string[]>(row.linked_run_ids_json) : [],
     prRefs: row.pr_refs_json != null ? parseJson<TaskPrRef[]>(row.pr_refs_json) : [],
     ...(row.factory_resolution != null
@@ -1402,8 +1415,8 @@ export class PgStateStore implements StateStore {
   async createBlueprintRun(task: Omit<BlueprintRunRecord, "version">): Promise<void> {
     await this.pg.query(
       `INSERT INTO blueprint_runs
-       (id, snapshot_id, factory_id, trigger_source, trigger_payload, prompt, status, scope_stack, error_message, budget, created_at, updated_at, definition_source, factory_resolution)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8::jsonb, $9, $10::jsonb, $11::timestamptz, $12::timestamptz, $13::jsonb, $14::jsonb)`,
+       (id, snapshot_id, factory_id, trigger_source, trigger_payload, prompt, attachments_json, status, scope_stack, error_message, budget, created_at, updated_at, definition_source, factory_resolution)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9::jsonb, $10, $11::jsonb, $12::timestamptz, $13::timestamptz, $14::jsonb, $15::jsonb)`,
       [
         task.id,
         task.snapshotId,
@@ -1411,6 +1424,7 @@ export class PgStateStore implements StateStore {
         task.triggerSource,
         task.triggerPayload ? JSON.stringify(task.triggerPayload) : null,
         task.prompt,
+        JSON.stringify(task.attachments ?? []),
         task.status,
         JSON.stringify(task.scopeStack),
         task.errorMessage ?? null,
@@ -1453,7 +1467,7 @@ export class PgStateStore implements StateStore {
 
   async updateBlueprintRun(
     id: string,
-    patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
+    patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "attachments" | "updatedAt">>,
   ): Promise<void> {
     const sets: string[] = [];
     const params: unknown[] = [];
@@ -1471,6 +1485,10 @@ export class PgStateStore implements StateStore {
     if (patch.errorMessage !== undefined) {
       sets.push(`error_message = $${idx++}`);
       params.push(patch.errorMessage);
+    }
+    if (patch.attachments !== undefined) {
+      sets.push(`attachments_json = $${idx++}`);
+      params.push(JSON.stringify(patch.attachments));
     }
     sets.push(`updated_at = $${idx++}::timestamptz`);
     params.push(patch.updatedAt ?? new Date().toISOString());
@@ -2111,11 +2129,11 @@ export class PgStateStore implements StateStore {
   async appendRunMessage(msg: Omit<RunMessageRecord, "id" | "seq">): Promise<RunMessageRecord> {
     const id = `msg-${randomUUID().slice(0, 8)}`;
     const res = await this.pg.query<{ seq: number }>(
-      `INSERT INTO run_messages (id, run_id, seq, role, author, content, status, snapshot_key, created_at, started_at, finished_at)
+      `INSERT INTO run_messages (id, run_id, seq, role, author, content, attachments_json, status, snapshot_key, created_at, started_at, finished_at)
        VALUES (
          $1, $2,
          COALESCE((SELECT MAX(seq) FROM run_messages WHERE run_id = $2), 0) + 1,
-         $3, $4, $5, $6, $7, $8::timestamptz, $9::timestamptz, $10::timestamptz
+         $3, $4, $5, $6, $7, $8, $9::timestamptz, $10::timestamptz, $11::timestamptz
        )
        RETURNING seq`,
       [
@@ -2124,6 +2142,7 @@ export class PgStateStore implements StateStore {
         msg.role,
         msg.author ?? null,
         msg.content,
+        JSON.stringify(msg.attachments ?? []),
         msg.status,
         msg.snapshotKey ?? null,
         msg.createdAt,
@@ -2137,9 +2156,9 @@ export class PgStateStore implements StateStore {
 
   private async insertRunMessage(msg: RunMessageRecord): Promise<void> {
     await this.pg.query(
-      `INSERT INTO run_messages (id, run_id, seq, role, author, content, status, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)`,
-      [msg.id, msg.runId, msg.seq, msg.role, msg.author ?? null, msg.content, msg.status, msg.createdAt],
+      `INSERT INTO run_messages (id, run_id, seq, role, author, content, attachments_json, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)`,
+      [msg.id, msg.runId, msg.seq, msg.role, msg.author ?? null, msg.content, JSON.stringify(msg.attachments ?? []), msg.status, msg.createdAt],
     );
   }
 
@@ -2171,6 +2190,10 @@ export class PgStateStore implements StateStore {
     if (patch.finishedAt !== undefined) {
       sets.push(`finished_at = $${idx++}::timestamptz`);
       params.push(patch.finishedAt);
+    }
+    if (patch.attachments !== undefined) {
+      sets.push(`attachments_json = $${idx++}`);
+      params.push(JSON.stringify(patch.attachments));
     }
     if (sets.length === 0) return;
 
@@ -3809,11 +3832,11 @@ export class PgStateStore implements StateStore {
       await pg.query(`SELECT id FROM factories WHERE id = $1 FOR UPDATE`, [msg.factoryId]);
       const res = await pg.query(
         `INSERT INTO factory_messages
-         (id, factory_id, seq, role, content, user_id, tool_calls_json, trigger_event_ids_json, usage_json, created_at)
+         (id, factory_id, seq, role, content, attachments_json, user_id, tool_calls_json, trigger_event_ids_json, usage_json, created_at)
          VALUES (
            $1, $2,
            COALESCE((SELECT MAX(seq) FROM factory_messages WHERE factory_id = $2), 0) + 1,
-           $3, $4, $5, $6, $7, $8, $9::timestamptz
+           $3, $4, $5, $6, $7, $8, $9, $10::timestamptz
          )
          RETURNING *`,
         [
@@ -3821,6 +3844,7 @@ export class PgStateStore implements StateStore {
           msg.factoryId,
           msg.role,
           msg.content,
+          JSON.stringify(msg.attachments ?? []),
           msg.userId ?? null,
           msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
           msg.triggerEventIds ? JSON.stringify(msg.triggerEventIds) : null,
@@ -3835,6 +3859,7 @@ export class PgStateStore implements StateStore {
         seq: 1,
         role: msg.role,
         content: msg.content,
+        ...(msg.attachments ? { attachments: msg.attachments } : {}),
         ...(msg.userId ? { userId: msg.userId } : {}),
         ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
         ...(msg.triggerEventIds ? { triggerEventIds: msg.triggerEventIds } : {}),
@@ -4231,8 +4256,8 @@ export class PgStateStore implements StateStore {
 
       const res = await pg.query(
         `INSERT INTO tasks
-         (id, factory_id, task_key, parent_task_id, title, description, status, priority, tags_json, notes, linked_run_ids_json, pr_refs_json, factory_resolution, version, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, 0, $14::timestamptz, $15::timestamptz)
+         (id, factory_id, task_key, parent_task_id, title, description, status, priority, tags_json, notes, attachments_json, linked_run_ids_json, pr_refs_json, factory_resolution, version, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, 0, $15::timestamptz, $16::timestamptz)
          RETURNING *`,
         [
           id,
@@ -4245,6 +4270,7 @@ export class PgStateStore implements StateStore {
           priority,
           JSON.stringify(tags),
           input.notes ?? null,
+          JSON.stringify(input.attachments ?? []),
           JSON.stringify(linkedRunIds),
           JSON.stringify(prRefs),
           input.factoryResolution ? JSON.stringify(input.factoryResolution) : null,
@@ -4264,6 +4290,7 @@ export class PgStateStore implements StateStore {
         priority,
         tags,
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
+        ...(input.attachments ? { attachments: input.attachments } : {}),
         linkedRunIds,
         prRefs,
         ...(input.factoryResolution ? { factoryResolution: input.factoryResolution } : {}),
@@ -4428,6 +4455,10 @@ export class PgStateStore implements StateStore {
       if (patch.notes !== undefined) {
         sets.push(`notes = $${idx++}`);
         params.push(patch.notes);
+      }
+      if (patch.attachments !== undefined) {
+        sets.push(`attachments_json = $${idx++}`);
+        params.push(JSON.stringify(patch.attachments));
       }
       if (
         patch.linkedRunIds !== undefined ||
