@@ -524,7 +524,7 @@ function TaskForm({
           id={notesId}
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
-          placeholder="Short status note visible on the board"
+          placeholder="Short status note shown in task details"
           disabled={busy}
           className="h-8 font-sans text-xs"
         />
@@ -673,12 +673,7 @@ function TaskCard({
         </ul>
       )}
 
-      {/* Live notes */}
-      {task.notes && (
-        <p className="border-l-2 border-border pl-2 font-sans text-xs leading-snug text-muted-foreground break-words">
-          {task.notes}
-        </p>
-      )}
+      {/* Description and live notes render only in the detail dialog after a click. */}
 
       {/* Linked Blueprint StageTrack */}
       {linked.stageRequest?.stages && linked.stageRequest.stages.length > 0 && (
