@@ -80,6 +80,13 @@ import {
 } from "./auth-guardrails.ts";
 import { createAccountsService, INVITE_COOKIE_NAME } from "./accounts.ts";
 import { recordAuditEvent, sanitizeAuditEvent } from "./audit-log.ts";
+import {
+  BudgetPolicy,
+  buildBudgetSettingsPayload,
+  parseBudgetSettingsInput,
+  resolveEffectiveBudgetPolicy,
+  type DeploymentBudgets,
+} from "./budget-policy.ts";
 import packageJson from "../package.json";
 import { AutomationDispatcher } from "./automation-dispatcher.ts";
 import { summarizeBenchmarkTrials, type BenchmarkEngine } from "./benchmark-engine.ts";
@@ -1984,6 +1991,99 @@ async function handleOnboardingApi(
     throw err;
   }
   return jsonResponse(onboardingPayload(store, ctx.authEnabled, ctx.principal));
+}
+
+/** `/api/v1/settings/budgets` — admin-only live budget defaults and repo ceilings. */
+async function handleBudgetSettingsApi(
+  req: Request,
+  url: URL,
+  ctx: {
+    stateStore: StateStore;
+    deploymentBudgets: DeploymentBudgets;
+    principal: AuthenticatedPrincipal | null;
+    onAudit: (action: string, metadata?: Record<string, unknown>) => Promise<unknown>;
+  },
+): Promise<Response> {
+  const policy = new BudgetPolicy({
+    stateStore: ctx.stateStore,
+    deploymentBudgets: ctx.deploymentBudgets,
+  });
+  const actor = ctx.principal?.user ?? "local";
+  const methodNotAllowed = () => jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+  const responseFor = async (status = 200) => {
+    const { policy: effective, saved } = await policy.getEffective();
+    return jsonResponse(buildBudgetSettingsPayload(effective, saved), status);
+  };
+  const conflict = async (message: string) => {
+    const { policy: effective, saved } = await policy.getEffective();
+    return jsonResponse(
+      {
+        error: message,
+        code: "BUDGET_SETTINGS_CONFLICT",
+        current: buildBudgetSettingsPayload(effective, saved),
+      },
+      409,
+    );
+  };
+
+  if (req.method === "GET") return responseFor();
+
+  if (req.method === "PUT") {
+    const parsedBody = await readProviderJsonBody(req);
+    if (!parsedBody.ok) return parsedBody.response;
+    const saved = await policy.getSaved();
+    const parsed = parseBudgetSettingsInput(parsedBody.body, saved, ctx.deploymentBudgets);
+    if (!parsed.ok) {
+      return jsonResponse({ error: parsed.error, code: parsed.code }, parsed.status);
+    }
+    const record = await policy.save({
+      expectedVersion: parsed.expectedVersion,
+      overrides: parsed.overrides,
+      updatedAt: new Date().toISOString(),
+      updatedBy: actor,
+    });
+    if (!record) {
+      return conflict("Budget settings changed elsewhere. Reload before saving.");
+    }
+    await ctx.onAudit("budget.settings_updated", {
+      version: record.version,
+      overrides: record,
+    });
+    return jsonResponse(buildBudgetSettingsPayload(resolveEffectiveBudgetPolicy(ctx.deploymentBudgets, record), record));
+  }
+
+  if (req.method === "DELETE") {
+    const rawExpected = url.searchParams.get("expectedVersion");
+    if (rawExpected === null || rawExpected.trim() === "" || !/^\d+$/.test(rawExpected.trim())) {
+      return jsonResponse(
+        {
+          error: "Query parameter 'expectedVersion' (a non-negative integer) is required to reset without overwriting changes made elsewhere.",
+          code: "INVALID_BUDGET_SETTINGS",
+        },
+        400,
+      );
+    }
+    const expectedVersion = Number(rawExpected);
+    const saved = await policy.getSaved();
+    const currentVersion = saved?.version ?? 0;
+    if (expectedVersion !== currentVersion) {
+      return conflict(
+        `Budget settings changed elsewhere (expected version ${expectedVersion}, current version ${currentVersion}). Reload before resetting.`,
+      );
+    }
+    if (!saved) return responseFor();
+    const record = await policy.save({
+      expectedVersion: currentVersion,
+      overrides: {},
+      updatedAt: new Date().toISOString(),
+      updatedBy: actor,
+    });
+    if (!record) return conflict("Budget settings changed elsewhere. Reload before resetting.");
+    await ctx.onAudit("budget.settings_reset", { version: record.version });
+    return jsonResponse(buildBudgetSettingsPayload(resolveEffectiveBudgetPolicy(ctx.deploymentBudgets, record), record));
+  }
+
+  return methodNotAllowed();
 }
 
 export interface ControlPlaneHandler {
@@ -12011,6 +12111,29 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
       }
 
       return jsonResponse({ error: `Method ${req.method} not allowed.` }, 405);
+    }
+
+    // === Server budget settings (/api/v1/settings/budgets, admin-only) ===
+    if (pathname === "/api/v1/settings/budgets") {
+      const adminCheck = requireAdminRole(authConfig.enabled, principal);
+      if (!adminCheck.ok) {
+        return jsonResponse({ error: adminCheck.error, code: adminCheck.code }, adminCheck.status);
+      }
+      const deploymentBudgets =
+        deps.runEngine?.usageLimits.getDeploymentBudgets() ?? {};
+      const budgetActor = principal?.user ?? "local";
+      return handleBudgetSettingsApi(req, url, {
+        stateStore: deps.stateStore,
+        deploymentBudgets,
+        principal,
+        onAudit: (action, metadata = {}) =>
+          audit({
+            action,
+            targetType: "server_budget",
+            targetId: "default",
+            metadata: { actor: budgetActor, ...metadata },
+          }),
+      });
     }
 
     // === Provider credentials API (/api/v1/providers, /api/v1/onboarding) ===

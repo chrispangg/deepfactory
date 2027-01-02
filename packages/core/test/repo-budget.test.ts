@@ -206,6 +206,43 @@ describe("a task of a repo's factory", () => {
     expect(limits).toEqual([5_000, 5_000, 5_000, 3_000].map((maxTaskTokens) => ({ maxTaskTokens, maxTaskCostUsd: 20 })));
   });
 
+  test("applies saved repo ceilings saved after startup and enforces them on retry", async () => {
+    const { adapters, engine, stateStore, start, createBlueprintRun } = setUp();
+    // Save a repo ceiling after the engine and UsageLimits were constructed.
+    const saved = await stateStore.saveBudgetSettings({
+      expectedVersion: null,
+      overrides: { repos: { maxTaskTokens: 2 * REPLY_TOKENS } },
+      updatedAt: new Date().toISOString(),
+      updatedBy: "ada",
+    });
+    expect(saved?.version).toBe(1);
+    await createBlueprintRun("task", SHOP, { maxTaskTokens: 9_000 });
+    const run = await start("ask one; ask two; ask three", SHOP, { blueprintRunId: "task" });
+    expect(run).toMatchObject({ status: "failed", errorCode: "TASK_LIMIT_REACHED" });
+    expect(run.errorMessage).toContain("reached its limit of 2,100 tokens");
+
+    // Retrying with a larger request budget cannot bypass the saved repo ceiling.
+    await stateStore.updateBlueprintRun("task", { status: "failed" });
+    const retry = new BlueprintOrchestrator(adapters).retryBlueprintRun("task", {
+      budget: { maxTaskTokens: 100_000 },
+    });
+    await expect(retry).rejects.toThrow(/reached its limit of 2,100 tokens/);
+
+    // Reset the saved ceiling: a new task uses the built-in default again.
+    await stateStore.saveBudgetSettings({
+      expectedVersion: 1,
+      overrides: {},
+      updatedAt: new Date().toISOString(),
+      updatedBy: "ada",
+    });
+    await createBlueprintRun("task-2", SHOP);
+    expect((await stateStore.getBlueprintRun("task-2"))!.budget).toBeUndefined();
+    expect((await engine.usageLimits.getTaskUsage((await stateStore.getBlueprintRun("task-2"))!)).limit).toEqual({
+      maxTaskTokens: 10_000_000,
+      maxTaskCostUsd: 20,
+    });
+  });
+
   test("doesn't tell people to raise a limit they can't raise", async () => {
     const { adapters, stateStore, createBlueprintRun, spend } = setUp();
     await createBlueprintRun("task", SHOP);

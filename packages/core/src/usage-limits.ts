@@ -9,8 +9,15 @@ import {
   type FactoryRecord,
 } from "@deepagentsdk/factory-protocol";
 import { estimateHighestUse, ModelReplyReader, type ModelPrices } from "./model-usage.ts";
-import { DEFAULT_REPO_BUDGET, describeReachedDayLimit, getSpendingDay, limitRepoTask, type RepoBudget } from "./repo-budget.ts";
-import { describeReachedLimit, resolveTaskLimit, sumTaskUsage, type TaskUsage } from "./task-limit.ts";
+import { describeReachedDayLimit, getSpendingDay, limitRepoTask } from "./repo-budget.ts";
+import { describeReachedLimit, sumTaskUsage, type TaskUsage } from "./task-limit.ts";
+import {
+  BudgetPolicy,
+  repoBudgetFromPolicy,
+  resolveTaskLimitWithPolicy,
+  type DeploymentBudgets,
+  type EffectiveBudgetPolicy,
+} from "./budget-policy.ts";
 
 type LimitedTask = Pick<BlueprintRunRecord, "id" | "definitionSource" | "budget">;
 type LimitedWorkspace = Pick<FactoryRecord, "id" | "definitionSource">;
@@ -34,7 +41,7 @@ export type CountReply = (reply: { body: string } | "not charged") => Promise<vo
 
 export interface UsageLimitsOptions {
   stateStore: StateStore;
-  budgets?: TaskBudget & { repos?: Partial<RepoBudget> };
+  budgets?: DeploymentBudgets;
   modelPrices?: ModelPrices;
 }
 
@@ -55,32 +62,60 @@ function subtractUsage(a: TaskUsage, b: TaskUsage): TaskUsage {
 /** What tasks, and the factories of repos, have used and may use. */
 export class UsageLimits {
   private readonly stateStore: StateStore;
-  private readonly budgets?: TaskBudget;
-  private readonly repoBudget: RepoBudget;
+  private readonly budgetPolicy: BudgetPolicy;
   private readonly modelPrices?: ModelPrices;
 
   constructor({ stateStore, budgets, modelPrices }: UsageLimitsOptions) {
     this.stateStore = stateStore;
-    this.budgets = budgets;
-    this.repoBudget = { ...DEFAULT_REPO_BUDGET, ...budgets?.repos };
+    this.budgetPolicy = new BudgetPolicy({ stateStore, deploymentBudgets: budgets });
     this.modelPrices = modelPrices;
+  }
+
+  /** The deployment-level ceilings passed at startup. */
+  getDeploymentBudgets(): DeploymentBudgets {
+    return this.budgetPolicy.getDeploymentBudgets();
+  }
+
+  /** One effective policy from deployment ceilings + saved admin settings, used for execution. */
+  async getEffectivePolicy(): Promise<EffectiveBudgetPolicy> {
+    return this.budgetPolicy.getEffectivePolicy();
   }
 
   /** What a task has used, and the limit that applies to it. */
   async getTaskUsage(task: LimitedTask): Promise<{ usage: TaskUsage; limit: TaskBudget }> {
-    return { usage: await this.getUsage({ task }), limit: this.resolveTaskLimit(task) };
+    const policy = await this.budgetPolicy.getEffectivePolicy();
+    return { usage: await this.getUsage({ task }), limit: this.limitWithPolicy(policy, task) };
   }
 
-  resolveTaskLimit(task?: Pick<LimitedTask, "budget" | "definitionSource">): TaskBudget {
-    const limit = resolveTaskLimit(this.budgets, task?.budget);
-    return task?.definitionSource ? limitRepoTask(limit, this.repoBudget) : limit;
+  private limitWithPolicy(
+    policy: EffectiveBudgetPolicy,
+    subject?: Pick<LimitedTask, "budget" | "definitionSource">,
+  ): TaskBudget {
+    const limit = resolveTaskLimitWithPolicy(policy, subject?.budget);
+    return subject?.definitionSource
+      ? limitRepoTask(limit, repoBudgetFromPolicy(policy))
+      : limit;
+  }
+
+  /** The whole-task limit that applies now, including any saved settings and deployment ceilings. */
+  async resolveTaskLimit(task?: Pick<LimitedTask, "budget" | "definitionSource">): Promise<TaskBudget> {
+    return this.limitWithPolicy(await this.budgetPolicy.getEffectivePolicy(), task);
   }
 
   /** Says that a repo's factory has spent all it may today, or returns undefined. */
   async findReachedDayLimit(source: FactorySource | undefined): Promise<string | undefined> {
     if (!source) return undefined;
+    const policy = await this.budgetPolicy.getEffectivePolicy();
+    return this.findReachedDayLimitWith(policy, source);
+  }
+
+  private async findReachedDayLimitWith(
+    policy: EffectiveBudgetPolicy,
+    source: FactorySource | undefined,
+  ): Promise<string | undefined> {
+    if (!source) return undefined;
     const spent = await this.stateStore.addRepoSpending(getRepoKey(source), getSpendingDay(), 0);
-    return describeReachedDayLimit(`${source.owner}/${source.name}`, spent, this.repoBudget);
+    return describeReachedDayLimit(`${source.owner}/${source.name}`, spent, repoBudgetFromPolicy(policy));
   }
 
   /** Says why the task that a run belongs to, at any depth, or its repo may use no more. */
@@ -88,9 +123,10 @@ export class UsageLimits {
     const top = await this.findTop({ run });
     if ("run" in top && !top.run.definitionSource) return undefined;
     const work = "task" in top ? top.task : "workspace" in top ? top.workspace : top.run;
+    const policy = await this.budgetPolicy.getEffectivePolicy();
     return (
-      describeReachedLimit(await this.getUsage(top), this.resolveTaskLimit(work)) ??
-      (await this.findReachedDayLimit(work.definitionSource))
+      describeReachedLimit(await this.getUsage(top), this.limitWithPolicy(policy, work)) ??
+      (await this.findReachedDayLimitWith(policy, work.definitionSource))
     );
   }
 
@@ -120,7 +156,9 @@ export class UsageLimits {
       ]);
       return { task, spentUsd };
     };
-    const limit = this.resolveTaskLimit(subject);
+    const policy = await this.budgetPolicy.getEffectivePolicy();
+    const repoBudget = repoBudgetFromPolicy(policy);
+    const limit = this.limitWithPolicy(policy, subject);
     const runs = await this.getRunUsage(top);
     const usage = addUsage(runs, await this.stateStore.addServerModelUsage(id, NOTHING));
     const spentUsd = await this.stateStore.addRepoSpending(repo, day, 0);
@@ -129,9 +167,9 @@ export class UsageLimits {
       if (task.tokens > limit.maxTaskTokens! || task.costUsd > limit.maxTaskCostUsd!) {
         return describeReachedLimit(usage, limit) ?? "The request could take its task over the limit.";
       }
-      if (dayUsd <= this.repoBudget.maxDayCostUsd) return undefined;
+      if (dayUsd <= repoBudget.maxDayCostUsd) return undefined;
       return (
-        describeReachedDayLimit(name, spentUsd, this.repoBudget) ??
+        describeReachedDayLimit(name, spentUsd, repoBudget) ??
         `The request could take the factory of ${name} over its limit for the day.`
       );
     };

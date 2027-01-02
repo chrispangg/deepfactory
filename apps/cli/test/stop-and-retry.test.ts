@@ -493,17 +493,24 @@ describe.each(DATABASES)("a task's limit (%s)", (database) => {
     await expect(server.retryBlueprintRun(blueprintRunId)).rejects.toThrow("TASK_LIMIT_REACHED");
     await expect(server.retryBlueprintRun(blueprintRunId, { maxTaskTokens: 90 })).rejects.toThrow("limit of 90 tokens");
     await expect(server.retryBlueprintRun(blueprintRunId, { maxTaskTokens: -1 })).rejects.toThrow("0 or higher");
-    await server.retryBlueprintRun(blueprintRunId, { maxTaskTokens: 200 });
-    await expectFinished(host, server, blueprintRunId, ["code", "ship"]);
+    for (const maxTaskTokens of [200, 0]) {
+      await expect(server.retryBlueprintRun(blueprintRunId, { maxTaskTokens })).rejects.toThrow("limit of 100 tokens");
+    }
+    expect(host.started()).not.toContain("ship");
     expect(host.started().filter((stage) => stage === "code")).toHaveLength(1);
   });
 
-  hostTest("counts failed attempts, and can be lifted for one task", { maxTaskTokens: 100 }, async (host) => {
+  hostTest("counts failed attempts against a live default that can be lifted for one task", undefined, async (host) => {
     host.useTokens("code", 60);
     host.fail("code");
     const server = await host.serve();
     const blueprintRunId = await server.start();
     expect((await server.waitForEnd(blueprintRunId)).status).toBe("failed");
+    const saved = await fetch(`${server.url}/api/v1/settings/budgets`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expectedVersion: 0, blueprintRun: { maxTaskTokens: 100 } }),
+    });
+    expect(saved.status).toBe(200);
     await server.retryBlueprintRun(blueprintRunId);
     await host.waitForStage("code", 2);
     expect((await server.waitForEnd(blueprintRunId)).status).toBe("failed");

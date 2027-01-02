@@ -459,7 +459,21 @@ export {
   type TaskUsage,
 } from "./task-limit.ts";
 export { UsageLimits, type RequestedFor, type UsageLimitsOptions } from "./usage-limits.ts";
-export { DEFAULT_REPO_BUDGET, getSpendingDay, parseRepoBudget, type RepoBudget } from "./repo-budget.ts";
+export { DEFAULT_REPO_BUDGET, getSpendingDay, limitRepoTask, parseRepoBudget, type RepoBudget } from "./repo-budget.ts";
+export {
+  BudgetPolicy,
+  buildBudgetSettingsPayload,
+  parseBudgetSettingsInput,
+  repoBudgetFromPolicy,
+  resolveEffectiveBudgetPolicy,
+  resolveRunBudgetWithPolicy,
+  resolveTaskLimitWithPolicy,
+  type BudgetFieldPayload,
+  type BudgetFieldPolicy,
+  type BudgetSettingsPayload,
+  type DeploymentBudgets,
+  type EffectiveBudgetPolicy,
+} from "./budget-policy.ts";
 export { DEFAULT_RUN_LIMITS, MAX_CHILD_RUNS, parseRunLimits } from "./run-limits.ts";
 export { TaskRecoveryLoop, type TaskRecoveryLoopOptions } from "./task-recovery.ts";
 export {
