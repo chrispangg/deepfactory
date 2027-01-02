@@ -4285,6 +4285,22 @@ export class PgStateStore implements StateStore {
     return res.rows[0] ? mapTaskRow(res.rows[0]) : null;
   }
 
+  async listTasksForRun(
+    factoryId: string,
+    runId: string,
+    explicitTaskIdOrKey?: string,
+  ): Promise<TaskRecord[]> {
+    const res = await this.pg.query(
+      `SELECT * FROM tasks
+       WHERE factory_id = $1 AND (
+         id = $3 OR task_key = $3 OR linked_run_ids_json::jsonb ? $2
+       )
+       ORDER BY updated_at DESC, id DESC`,
+      [factoryId, runId, explicitTaskIdOrKey ?? null],
+    );
+    return res.rows.map(mapTaskRow);
+  }
+
   async listTasks(
     factoryId: string,
     filter: TaskListFilter = {},

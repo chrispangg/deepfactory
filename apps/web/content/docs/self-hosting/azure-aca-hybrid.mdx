@@ -94,7 +94,7 @@ For enterprise deployments hosted entirely inside Azure using **Managed Identity
 - Azure Container Registry (`<prefix>acr`, admin user disabled)
 - Azure Key Vault (`<prefix>-kv`, RBAC authorization enabled) for `AzureKeyVaultSecretProvider`
 - Azure Storage Account (`<prefix>sa`) with private `factory-artifacts` container for `AzureBlobArtifactStore`
-- Azure Database for PostgreSQL Flexible Server for `PgStateStore` Workflow completion and replay events commit together. PostgreSQL serializes sequence allocation per stream and sends `NOTIFY` at commit, so other replicas can read the saved event.
+- Azure Database for PostgreSQL Flexible Server for `PgStateStore`. The store finds every Task linked to a Run in one Factory-scoped query. Workflow completion and replay events commit together. PostgreSQL serializes sequence allocation per stream and sends `NOTIFY` at commit, so other replicas can read the saved event.
 - ACA Dynamic Sessions pool and Control Plane Container App
 
 ### Deploy via Azure CLI

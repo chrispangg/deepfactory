@@ -4656,6 +4656,24 @@ export class SqliteStateStore implements StateStore {
     return row ? mapRawTaskRow(row) : null;
   }
 
+  async listTasksForRun(
+    factoryId: string,
+    runId: string,
+    explicitTaskIdOrKey?: string,
+  ): Promise<TaskRecord[]> {
+    const rows = this.sqlite
+      .query<Record<string, unknown>, [string, string | null, string | null, string]>(
+        `SELECT * FROM tasks
+         WHERE factory_id = ? AND (
+           id = ? OR task_key = ? OR
+           EXISTS (SELECT 1 FROM json_each(linked_run_ids_json) WHERE value = ?)
+         )
+         ORDER BY updated_at DESC, id DESC`,
+      )
+      .all(factoryId, explicitTaskIdOrKey ?? null, explicitTaskIdOrKey ?? null, runId);
+    return rows.map(mapRawTaskRow);
+  }
+
   async listTasks(
     factoryId: string,
     filter: TaskListFilter = {},

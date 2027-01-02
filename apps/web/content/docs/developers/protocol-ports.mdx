@@ -131,6 +131,12 @@ interface StateStore {
 
 Key record types: `NotificationSubscriptionRecord` (`kind`/`format` `t3code|teams|generic`, `events`, `enabled`, optional encrypted `secretCiphertext`, display-only `secretLast4`), `NotificationDeliveryRecord` (`status` `pending|delivering|delivered|failed|dead`, `attempt`, `httpStatus`, `error`, `responseMs`, `nextAttemptAt`, redacted `payloadJson`, `createdAt`, `deliveredAt`), and `CanonicalOutboundEvent` (shared with the SSE `schema=2` event vocabulary). `replayNotificationDelivery` only resets rows in `failed` or `dead` back to `pending` (`attempt: 0`), and `nextNotificationSequence` atomically increments the per-Factory outbound sequence.
 
+## `StateStore` Contract
+
+### Board Task links
+
+`StateStore.listTasks` returns one page for browsing. `StateStore.listTasksForRun` returns the full set of [linked Tasks](/docs/concepts/cloud-agent-runs#linked-task-status) in one Factory. Both Agent and Blueprint Runs use this lookup, including when a Blueprint gate opens or closes.
+
 ### Factory Schedule Records & `StateStore` Methods
 
 Factory cron jobs live in `factory_schedules` (SQLite schema and PostgreSQL migration `0031_factory_schedules_pg.sql`) and are exposed through `StateStore` alongside Tasks and Runs:

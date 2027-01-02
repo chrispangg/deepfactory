@@ -7,7 +7,7 @@ A **Cloud Agent Run** is DeepFactory's unified execution primitive. Externally, 
 
 ### Linked Task Status
 
-A Task's status follows the top-level Runs linked to it through one shared sync policy:
+Run outcomes and Blueprint gates update every linked Task in the same Factory, even on a board with more than 200 Tasks. If a Run names a Task by ID or key and the Task also lists that Run in `linkedRunIds`, it receives a single update.
 
 - **Starting a Run** appends its ID to `linkedRunIds` and moves a `queued` Task to `in_progress`. Re-linking the same Run is a no-op.
 - **A PR is delivered** (by a standalone Run or at the end of a Blueprint Run) adds it to `prRefs` and moves the Task to `in_review`.

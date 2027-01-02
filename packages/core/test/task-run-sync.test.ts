@@ -1,9 +1,18 @@
+import { SQL } from "bun";
 import { afterEach, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
-import type { BlueprintRunRecord, GateRecord, RunRecord, TaskRecord } from "@deepagentsdk/factory-protocol";
+import { connectPgStateStore, type PgStateStore, SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
+import type {
+  BlueprintRunRecord,
+  GateRecord,
+  RunRecord,
+  StateStore,
+  TaskCreateInput,
+  TaskRecord,
+} from "@deepagentsdk/factory-protocol";
 import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   linkBlueprintRunToTask,
@@ -17,16 +26,30 @@ import {
 
 const SAMPLE_FACTORY = resolve(import.meta.dir, "../../../examples/sample-factory");
 const NOW = "2027-01-01T00:00:00.000Z";
-const cleanups: Array<() => void> = [];
+const POSTGRES_URL = process.env.DEEPFACTORY_TEST_POSTGRES_URL;
+const DATABASES = POSTGRES_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);
+const cleanups: Array<() => unknown> = [];
 
-afterEach(() => {
-  while (cleanups.length > 0) cleanups.pop()!();
+afterEach(async () => {
+  while (cleanups.length > 0) await cleanups.pop()!();
 });
 
-async function setup(): Promise<SqliteStateStore> {
-  const dir = mkdtempSync(join(tmpdir(), "deepfactory-task-sync-"));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const store = new SqliteStateStore(join(dir, "state.db"));
+async function setup(database: (typeof DATABASES)[number] = "sqlite"): Promise<StateStore> {
+  let store: SqliteStateStore | PgStateStore;
+  if (database === "postgres") {
+    const name = `task_sync_${randomUUID().replaceAll("-", "")}`;
+    const admin = new SQL(POSTGRES_URL!);
+    cleanups.push(() => admin.close());
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    cleanups.push(() => admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`));
+    const url = new URL(POSTGRES_URL!);
+    url.pathname = `/${name}`;
+    store = await connectPgStateStore(url.toString());
+  } else {
+    const dir = mkdtempSync(join(tmpdir(), "deepfactory-task-sync-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    store = new SqliteStateStore(join(dir, "state.db"));
+  }
   cleanups.push(() => store.close());
   const compiled = compileFactory(SAMPLE_FACTORY);
   if (!compiled.ok) throw new Error("Expected sample-factory to compile");
@@ -49,9 +72,9 @@ async function setup(): Promise<SqliteStateStore> {
 }
 
 async function createTask(
-  store: SqliteStateStore,
+  store: StateStore,
   id: string,
-  overrides: Partial<Parameters<SqliteStateStore["createTask"]>[0]> = {},
+  overrides: Partial<TaskCreateInput> = {},
 ): Promise<TaskRecord> {
   return store.createTask({
     id,
@@ -68,7 +91,7 @@ async function createTask(
 }
 
 async function createRun(
-  store: SqliteStateStore,
+  store: StateStore,
   id: string,
   overrides: Partial<RunRecord> = {},
 ): Promise<RunRecord> {
@@ -87,7 +110,7 @@ async function createRun(
 }
 
 async function createBlueprintRun(
-  store: SqliteStateStore,
+  store: StateStore,
   id: string,
   overrides: Partial<Omit<BlueprintRunRecord, "version">> = {},
 ): Promise<BlueprintRunRecord> {
@@ -121,6 +144,72 @@ function gate(blueprintRunId: string, runId: string, id: string, status: GateRec
     createdAt: NOW,
   };
 }
+
+describe.each(DATABASES)("linked Tasks beyond the first board page (%s)", (database) => {
+  test("a Run updates both the first and 201st Task once, even with tied timestamps", async () => {
+    const store = await setup(database);
+    const link: Partial<TaskCreateInput> = { status: "in_progress", linkedRunIds: ["run-a"] };
+    await createTask(store, "a-oldest", link);
+    for (let i = 0; i < 199; i++) await createTask(store, `middle-${i}`);
+    await createTask(store, "z-newest", link);
+    const run = await createRun(store, "run-a", { inputs: { taskId: "a-oldest" } });
+    const events: string[] = [];
+    await syncRunOutcomeToTasks(store, run, (task) => events.push(task.id));
+    expect(events).toEqual(["z-newest", "a-oldest"]);
+    expect(await store.getTask("ws-1", "a-oldest")).toMatchObject({
+      status: "done", linkedRunIds: ["run-a"], version: 1,
+    });
+    expect(await syncRunOutcomeToTasks(store, run)).toEqual([]);
+  }, 30_000);
+
+  test("a legacy explicit ID joins 200 exact Run links without truncating the matches", async () => {
+    const store = await setup(database);
+    const run = await createRun(store, "run-1", { inputs: { projectTaskId: "explicit" } });
+    await createTask(store, "explicit");
+    await createTask(store, "different", { linkedRunIds: ["run-10"] });
+    for (let i = 0; i < 200; i++) {
+      await createTask(store, `linked-${i}`, { linkedRunIds: [run.id] });
+    }
+    const updated = await syncRunOutcomeToTasks(store, run);
+    expect(updated).toHaveLength(201);
+    expect(updated.every((task) => task.status === "done")).toBe(true);
+    expect((await store.getTask("ws-1", "explicit"))?.linkedRunIds).toEqual([run.id]);
+    expect((await store.getTask("ws-1", "different"))?.version).toBe(0);
+  }, 30_000);
+
+  test("Blueprint gates and completion find explicit and saved links across the Factory", async () => {
+    const store = await setup(database);
+    const explicit = await createTask(store, "by-key", { status: "in_progress" });
+    await createTask(store, "by-run", { status: "in_progress", linkedRunIds: ["task-bp"] });
+    await createTask(store, "closed", { status: "cancelled", linkedRunIds: ["task-bp"] });
+    await store.createFactory({
+      id: "ws-2", name: "Other", definitionMode: "auto", repos: [], status: "active",
+      createdAt: NOW, updatedAt: NOW,
+    });
+    await createTask(store, "other", { factoryId: "ws-2", linkedRunIds: ["task-bp"] });
+    // Keep the linked Tasks behind two full pages even after each status update.
+    for (let i = 0; i < 400; i++) {
+      await createTask(store, `unrelated-${i}`, { updatedAt: "2099-01-01T00:00:00.000Z" });
+    }
+    const blueprint = await createBlueprintRun(store, "task-bp", {
+      triggerPayload: { _projectTaskId: explicit.taskKey },
+    });
+    const events: TaskRecord[] = [];
+    const onUpdate = (task: TaskRecord) => events.push(task);
+    await syncBlueprintRunGateOpenedToTasks(store, blueprint, gate(blueprint.id, "stage", "gate"), onUpdate);
+    await syncBlueprintRunGateAnsweredToTasks(store, blueprint, onUpdate);
+    await syncBlueprintRunFinishedToTasks(store, blueprint, "completed", [], onUpdate);
+    expect(events).toHaveLength(6);
+    for (const id of ["by-key", "by-run"]) {
+      expect(events.filter((task) => task.id === id).map((task) => task.status))
+        .toEqual(["needs_you", "in_progress", "done"]);
+    }
+    expect(await store.getTask("ws-1", explicit.id)).toMatchObject({
+      status: "done", linkedRunIds: [blueprint.id], version: 3,
+    });
+    expect((await store.getTask("ws-2", "other"))?.version).toBe(0);
+  }, 30_000);
+});
 
 describe("task-run-sync", () => {
   test("links runs once, moves queued tasks to in_progress, and never overwrites human terminal states", async () => {

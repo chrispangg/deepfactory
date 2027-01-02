@@ -188,25 +188,6 @@ function appendUniqueId(existing: string[], id: string): { next: string[]; chang
   return { next: [...existing, id], changed: true };
 }
 
-function matchesLinkedTask(task: TaskRecord, id: string | undefined): boolean {
-  return id !== undefined && (task.id === id || task.taskKey === id);
-}
-
-async function findLinkedTasks(
-  stateStore: StateStore,
-  factoryId: string,
-  runId: string,
-  explicitTaskId: string | undefined,
-  filter?: (task: TaskRecord) => boolean,
-): Promise<TaskRecord[]> {
-  const tasks = await stateStore.listTasks(factoryId, { limit: 200 });
-  return tasks.filter(
-    (task) =>
-      (!filter || filter(task)) &&
-      (task.linkedRunIds.includes(runId) || matchesLinkedTask(task, explicitTaskId)),
-  );
-}
-
 async function hasOtherActiveLinkedWork(
   stateStore: StateStore,
   task: TaskRecord,
@@ -371,8 +352,7 @@ export async function syncRunOutcomeToTasks(
   onTaskUpdated?: TaskUpdatedCallback,
 ): Promise<TaskRecord[]> {
   if (!run.factoryId || run.blueprintRunId) return [];
-  const matched = await findLinkedTasks(
-    stateStore,
+  const matched = await stateStore.listTasksForRun(
     run.factoryId,
     run.id,
     readRunTaskLink(run.inputs),
@@ -409,8 +389,7 @@ export async function syncBlueprintRunGateOpenedToTasks(
   onTaskUpdated?: TaskUpdatedCallback,
 ): Promise<TaskRecord[]> {
   if (!task.factoryId) return [];
-  const matched = await findLinkedTasks(
-    stateStore,
+  const matched = await stateStore.listTasksForRun(
     task.factoryId,
     task.id,
     readBlueprintRunTaskLink(task.triggerPayload),
@@ -441,17 +420,15 @@ export async function syncBlueprintRunGateAnsweredToTasks(
   const remainingGates = await stateStore.listGatesForBlueprintRun(task.id);
   if (remainingGates.some((g) => g.status === "open")) return [];
 
-  const matched = await findLinkedTasks(
-    stateStore,
+  const matched = await stateStore.listTasksForRun(
     task.factoryId,
     task.id,
     readBlueprintRunTaskLink(task.triggerPayload),
-    (item) => item.status === "needs_you",
   );
   return applyTaskSyncToAll(
     stateStore,
     task.factoryId,
-    matched,
+    matched.filter((item) => item.status === "needs_you"),
     () => ({ resolveStatus: () => "in_progress" }),
     onTaskUpdated,
   );
@@ -469,8 +446,7 @@ export async function syncBlueprintRunFinishedToTasks(
   onTaskUpdated?: TaskUpdatedCallback,
 ): Promise<TaskRecord[]> {
   if (!task.factoryId) return [];
-  const matched = await findLinkedTasks(
-    stateStore,
+  const matched = await stateStore.listTasksForRun(
     task.factoryId,
     task.id,
     readBlueprintRunTaskLink(task.triggerPayload),
