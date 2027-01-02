@@ -3114,12 +3114,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
     const runEngine = deps.runEngine;
     if (!runEngine) throw new Error("CloudAgentRunEngine is not configured on this server.");
     const deferWake = opts.sync === true || Boolean(opts.onCreated);
-    // Hold a create-with-start run under our own lease while `created` is published, so a polling
-    // worker pool can't claim it and emit an `updated` Task event before `created`.
-    const leaseOwner =
-      opts.holdRunUntilCreated && opts.onCreated
-        ? `task-start:${randomUUID().slice(0, 8)}`
-        : undefined;
+    // Hold a create-with-start run under an engine lease while `created` is published, so a
+    // polling worker pool can't claim it and emit an `updated` Task event before `created`.
+    const beforeQueue =
+      opts.holdRunUntilCreated && opts.onCreated ? opts.onCreated : undefined;
     const created = await runEngine.enqueueRun(
       {
         prompt: prepared.prompt,
@@ -3142,23 +3140,18 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         ...(opts.taskId ? { taskId: opts.taskId } : {}),
         ...(prepared.budget ? { budget: prepared.budget as RunBudgetConfig } : {}),
       },
-      { deferWake, ...(leaseOwner ? { claimImmediately: { leaseOwner } } : {}) },
+      { deferWake, ...(beforeQueue ? { beforeQueue } : {}) },
     );
-    if (opts.onCreated) await opts.onCreated(created.run.id);
+    if (!beforeQueue && opts.onCreated) await opts.onCreated(created.run.id);
     if (opts.sync) {
-      const finalRun = await runEngine.executeRun(created.run.id, leaseOwner);
+      // A failed conditional release means this request must not execute the held Run.
+      if (beforeQueue && !created.queueReleased) return { kind: "agent", run: created.run };
+      const finalRun = await runEngine.executeRun(created.run.id);
       return { kind: "agent", run: finalRun };
     }
-    if (leaseOwner) {
-      // Release the hold only if the Run is still ours and no stop was requested. Never overwrite
-      // a concurrent cancellation or a lost lease by requeueing it blindly.
-      if (await deps.stateStore.restartRun(created.run.id, leaseOwner)) {
-        const queued = (await deps.stateStore.getRun(created.run.id)) ?? created.run;
-        runEngine.wakeRuns();
-        return { kind: "agent", run: queued };
-      }
-      const current = (await deps.stateStore.getRun(created.run.id)) ?? created.run;
-      return { kind: "agent", run: current };
+    if (beforeQueue) {
+      if (created.queueReleased) runEngine.wakeRuns();
+      return { kind: "agent", run: created.run };
     }
     if (deferWake) runEngine.wakeRuns();
     return { kind: "agent", run: created.run };

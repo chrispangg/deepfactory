@@ -12,7 +12,7 @@ import {
   LocalFsArtifactStore,
   SqliteStateStore,
 } from "@deepagentsdk/factory-adapter-store-drizzle";
-import type { FactoryRecord, StateStore, TaskRecord } from "@deepagentsdk/factory-protocol";
+import type { FactoryRecord, RunRecord, StateStore, TaskRecord } from "@deepagentsdk/factory-protocol";
 import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
@@ -64,7 +64,7 @@ async function openStore(database: (typeof DATABASES)[number], dir: string): Pro
 
 async function startEnv(
   database: (typeof DATABASES)[number],
-  options: { worker?: boolean } = {},
+  options: { worker?: boolean; onRunUpdated?: (run: RunRecord) => void } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "deepfactory-task-create-order-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -85,6 +85,7 @@ async function startEnv(
     harnesses,
     forceHarnessType: "mock",
     concurrency: 2,
+    ...(options.onRunUpdated ? { onRunUpdated: options.onRunUpdated } : {}),
   });
   const orchestrator = new BlueprintOrchestrator({
     stateStore,
@@ -319,6 +320,75 @@ for (const database of DATABASES) {
         expect(events[1]?.status).toBe(item.status);
       }
     }, 90_000);
+
+    test("successful Agent launches keep queued replay and announcements without a temporary hold lease", async () => {
+      for (const sync of [false, true]) {
+        const updates: RunRecord[] = [];
+        const { base, stateStore } = await startEnv(database, {
+          onRunUpdated: (run) => updates.push(run),
+        });
+        const factory = await createFactory(
+          base,
+          `Launch replay ${sync ? "sync" : "async"} ${database}`,
+        );
+        const prompt = "Preserve queued start events";
+        const res = await postTask<{ task: TaskRecord; run: RunRecord }>(
+          base,
+          factory.id,
+          { title: `Replay ${sync ? "sync" : "async"}`, start: agentStart(prompt) },
+          sync,
+        );
+        expect(res.status).toBe(201);
+        const runId = res.body.run.id;
+        const events = (await stateStore.listEvents({ runId })).map(({ event }) => event);
+        const messages = await stateStore.listRunMessages(runId);
+        const stored = await stateStore.getRun(runId);
+
+        expect(messages).toHaveLength(1);
+        expect(messages[0]?.status).toBe(sync ? "completed" : "queued");
+        const lifecycle: Array<{ kind: string; messageId?: string; status?: string }> = [];
+        for (const event of events) {
+          if (event.kind === "user_message") {
+            lifecycle.push({ kind: event.kind, messageId: event.messageId });
+          } else if (event.kind === "run_status") {
+            lifecycle.push({ kind: event.kind, status: event.status });
+          }
+        }
+        expect(lifecycle).toEqual(
+          sync
+            ? [
+                { kind: "user_message", messageId: messages[0]!.id },
+                { kind: "run_status", status: "queued" },
+                { kind: "run_status", status: "running" },
+                { kind: "run_status", status: "succeeded" },
+              ]
+            : [
+                { kind: "user_message", messageId: messages[0]!.id },
+                { kind: "run_status", status: "queued" },
+              ],
+        );
+        expect(
+          events.filter((event) => event.kind === "run_status" && event.status === "queued"),
+        ).toHaveLength(1);
+
+        expect(updates.map((run) => run.status)).toEqual(
+          sync ? ["queued", "running", "succeeded"] : ["queued"],
+        );
+        expect(updates[0]).toMatchObject({ status: "queued" });
+        expect(updates[0]?.leaseOwner).toBeUndefined();
+        expect(updates[0]?.leaseExpiresAt).toBeUndefined();
+
+        const expectedStatus = sync ? "succeeded" : "queued";
+        expect(res.body.run.status).toBe(expectedStatus);
+        expect(stored?.status).toBe(expectedStatus);
+        if (!sync) {
+          expect(res.body.run.leaseOwner).toBeUndefined();
+          expect(res.body.run.leaseExpiresAt).toBeUndefined();
+          expect(stored?.leaseOwner).toBeUndefined();
+          expect(stored?.leaseExpiresAt).toBeUndefined();
+        }
+      }
+    }, 120_000);
 
     test("async wake publishes created v1 before updated v2 and returns the linked Task", async () => {
       const { base, stateStore } = await startEnv(database, { worker: true });
@@ -652,13 +722,17 @@ for (const database of DATABASES) {
     }, 60_000);
 
     test("a failed link does not return the unlinked v0 Task as started", async () => {
-      const { base, stateStore } = await startEnv(database);
+      const { base, stateStore, runEngine } = await startEnv(database);
       const factory = await createFactory(base, `Link failure ${database}`);
       const sse = await subscribeFactoryEvents(base, factory.id);
 
       const originalUpdateTask = stateStore.updateTask.bind(stateStore);
+      let failedRunId: string | undefined;
       stateStore.updateTask = async (factoryId, taskIdOrKey, patch, expectedVersion) => {
-        if (Array.isArray(patch.linkedRunIds) && patch.linkedRunIds.length > 0) return null;
+        if (Array.isArray(patch.linkedRunIds) && patch.linkedRunIds.length > 0) {
+          failedRunId = patch.linkedRunIds[0];
+          return null;
+        }
         return originalUpdateTask(factoryId, taskIdOrKey, patch, expectedVersion);
       };
       try {
@@ -682,6 +756,25 @@ for (const database of DATABASES) {
       expect(failed?.version).toBe(0);
       expect(failed?.linkedRunIds).toEqual([]);
       expect(taskEvents(sse.frames, failed!.id)).toEqual([]);
+
+      // Recovery settles the failed-link Run as a cancelled job instead of starting it unlinked.
+      expect(failedRunId).toBeDefined();
+      const held = await stateStore.getRun(failedRunId!);
+      expect(held?.status).toBe("cancelling");
+      expect(held?.cancelRequestedAt).toBeDefined();
+      expect(await stateStore.claimNextRunnableRun("other-poller", 60_000)).toBeNull();
+      await stateStore.updateRun(failedRunId!, {
+        leaseExpiresAt: new Date(Date.now() - 1_000).toISOString(),
+      });
+      const recovered = await runEngine.recoverNextRun(failedRunId!);
+      expect(recovered).not.toBeNull();
+      await recovered!.settled;
+      const cancelledRun = await stateStore.getRun(failedRunId!);
+      expect(cancelledRun?.status).toBe("cancelled");
+      expect(cancelledRun?.cancelRequestedAt).toBe(held?.cancelRequestedAt);
+      expect((await stateStore.listRunMessages(failedRunId!)).map((m) => m.status)).toEqual([
+        "cancelled",
+      ]);
     }, 60_000);
 
     test("a sync read failure after a successful start leaves the durable Task in place", async () => {

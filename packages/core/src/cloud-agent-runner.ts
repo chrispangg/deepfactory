@@ -966,10 +966,18 @@ export class CloudAgentRunEngine {
       save?: (run: RunRecord, message: RunMessageRecord) => Promise<void>;
       /** Saves the run as finished. No agent starts. */
       finished?: FinishedWork;
+      /**
+       * Runs after the Run and its first message are saved and announced, while the Run is held
+       * from polling under an engine lease, and before it is released to the queue. Used only by
+       * create-with-start Task starts to link the Task and publish `created` first.
+       */
+      beforeQueue?: (runId: string) => Promise<void>;
     },
   ): Promise<{
     run: RunRecord;
     message: RunMessageRecord;
+    /** For a `beforeQueue` Run: whether the hold was conditionally released to the queue. */
+    queueReleased?: boolean;
   }> {
     const finished = opts?.finished;
     const prompt = req.prompt.trim();
@@ -1165,13 +1173,26 @@ export class CloudAgentRunEngine {
         : { status: "queued" as const }),
       createdAt: now,
     };
+    const holdOwner =
+      opts?.beforeQueue && !opts?.save && !finished && !opts?.claimImmediately
+        ? `before-queue:${runId}:${randomUUID().slice(0, 8)}`
+        : undefined;
     const save = async (): Promise<RunMessageRecord> => {
       if (opts?.save) {
         const message = { id: `msg-${randomUUID().slice(0, 8)}`, seq: 1, ...firstMessage };
         await opts.save(run, message);
         return message;
       }
-      await this.stateStore.createRun(run);
+      await this.stateStore.createRun(
+        holdOwner
+          ? {
+              ...run,
+              status: "running",
+              leaseOwner: holdOwner,
+              leaseExpiresAt: new Date(Date.now() + this.leaseTtlMs).toISOString(),
+            }
+          : run,
+      );
       return this.stateStore.appendRunMessage(firstMessage);
     };
     const message = await (parent?.definitionSource ? this.saveChildInTurn(parent, save) : save());
@@ -1196,11 +1217,28 @@ export class CloudAgentRunEngine {
 
     this.onRunUpdated?.(run);
     this.onMessageUpdated?.(message);
+    let queueReleased: boolean | undefined;
+    let resultRun = run;
+    if (opts?.beforeQueue) {
+      try {
+        await opts.beforeQueue(runId);
+      } catch (err) {
+        // Never leave a failed-link Run for recovery to restart as an unlinked job.
+        await this.stateStore.requestRunCancel(runId, new Date().toISOString()).catch(() => {});
+        throw err;
+      }
+      queueReleased = holdOwner ? await this.stateStore.restartRun(runId, holdOwner) : false;
+      resultRun = (await this.stateStore.getRun(runId)) ?? run;
+    }
     if (!opts?.deferWake) {
       this.wakeCallback?.();
     }
 
-    return { run, message };
+    return {
+      run: resultRun,
+      message,
+      ...(queueReleased !== undefined ? { queueReleased } : {}),
+    };
   }
 
   async submitFollowUp(

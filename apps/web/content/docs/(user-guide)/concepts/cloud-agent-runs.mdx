@@ -30,6 +30,8 @@ Each run progresses through durable statuses persisted in `StateStore`:
 | `failed` | Missing secret, non-zero exit, a failure the agent reports, sandbox failure, workspace that couldn't be restored, or exceeded budget cap |
 | `cancelled` | Stopped cleanly by user request or interrupt |
 
+Starting a Task with `start` links its Agent Run before the Run becomes claimable. While the link and `task_updated` `created` are saved, the engine holds the Run under an internal lease, but the public Run, its initial `user_message` (with the saved message id), its single `queued` status event, and its `run_updated` announcement stay a normal `queued` Run without that temporary lease. The hold is released conditionally only if the Run is still owned and no stop was requested, so a concurrent stop stays `cancelling`/`cancelled` and recoverable, and a failed link is cancelled instead of starting unlinked.
+
 ## Execution Pipeline
 
 When `RunWorkerPool` claims a queued run, `CloudAgentRunEngine` executes six deterministic steps:
