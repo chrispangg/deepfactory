@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="750" viewBox="0 0 1060 750" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#15803d"/>
+    </marker>
+    <style>
+      .title { font-size: 21px; font-weight: 700; fill: #0f172a; }
+      .sub { font-size: 13px; fill: #475569; }
+      .actor { font-size: 13px; font-weight: 650; fill: #0f172a; }
+      .msg { font-size: 12px; fill: #1e293b; }
+      .msg-bad { font-size: 12px; fill: #991b1b; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; fill: #334155; }
+      .life { stroke: #cbd5e1; stroke-width: 1.5; stroke-dasharray: 5 5; }
+      .arrow { stroke: #475569; stroke-width: 1.8; fill: none; marker-end: url(#arrow); }
+      .arrow-good { stroke: #15803d; stroke-width: 2; fill: none; marker-end: url(#arrow-green); }
+      .note { font-size: 12px; fill: #475569; }
+    </style>
+  </defs>
+  <rect width="1060" height="750" fill="#f8fafc"/>
+
+  <text x="32" y="38" class="title">POST /api/v1/factories/:id/tasks with start — task creation announced before execution or wake</text>
+  <text x="32" y="60" class="sub">Creation is emitted once the Run link is durable; synchronous work then reloads the current Task for the 201 response.</text>
+
+  <!-- Actors -->
+  <rect x="32" y="86" width="130" height="42" rx="9" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="97" y="112" class="actor" text-anchor="middle">Client</text>
+
+  <rect x="232" y="86" width="150" height="42" rx="9" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="307" y="112" class="actor" text-anchor="middle">Control Plane</text>
+
+  <rect x="452" y="86" width="130" height="42" rx="9" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="517" y="112" class="actor" text-anchor="middle">StateStore</text>
+
+  <rect x="652" y="86" width="130" height="42" rx="9" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5"/>
+  <text x="717" y="112" class="actor" text-anchor="middle">SSE stream</text>
+
+  <rect x="852" y="86" width="176" height="42" rx="9" fill="#fff7ed" stroke="#f97316" stroke-width="1.5"/>
+  <text x="940" y="112" class="actor" text-anchor="middle">Execution / wake</text>
+
+  <!-- Lifelines -->
+  <line x1="97" y1="128" x2="97" y2="660" class="life"/>
+  <line x1="307" y1="128" x2="307" y2="660" class="life"/>
+  <line x1="517" y1="128" x2="517" y2="660" class="life"/>
+  <line x1="717" y1="128" x2="717" y2="660" class="life"/>
+  <line x1="940" y1="128" x2="940" y2="660" class="life"/>
+
+  <!-- 1 -->
+  <line x1="97" y1="160" x2="301" y2="160" class="arrow"/>
+  <text x="108" y="153" class="msg">POST /tasks?sync=true { start }</text>
+
+  <!-- 2 -->
+  <line x1="307" y1="200" x2="511" y2="200" class="arrow"/>
+  <text x="318" y="193" class="msg">createTask</text>
+  <text x="430" y="193" class="mono">v0 · queued</text>
+
+  <!-- 3 -->
+  <line x1="307" y1="240" x2="511" y2="240" class="arrow"/>
+  <text x="318" y="233" class="msg">start Run</text>
+  <text x="404" y="233" class="mono">wake deferred</text>
+
+  <!-- 4 -->
+  <line x1="307" y1="280" x2="511" y2="280" class="arrow"/>
+  <text x="318" y="273" class="msg">linkTaskAndRun</text>
+  <text x="432" y="273" class="mono">v1 · in_progress</text>
+
+  <!-- 5 -->
+  <line x1="307" y1="320" x2="711" y2="320" class="arrow-good"/>
+  <text x="318" y="313" class="msg" fill="#15803d">task_updated</text>
+  <text x="407" y="313" class="mono" fill="#15803d">{ action: created, version: 1 }</text>
+
+  <!-- 6 -->
+  <line x1="307" y1="365" x2="934" y2="365" class="arrow"/>
+  <text x="318" y="358" class="msg">execute now (sync) or wake (async) — only after created is published</text>
+
+  <!-- 7 -->
+  <line x1="940" y1="410" x2="523" y2="410" class="arrow"/>
+  <text x="616" y="403" class="msg">update Task</text>
+  <text x="700" y="403" class="mono">v2 · done | needs_you</text>
+
+  <!-- 8 -->
+  <line x1="940" y1="455" x2="723" y2="455" class="arrow"/>
+  <text x="758" y="448" class="msg">task_updated</text>
+  <text x="842" y="448" class="mono">{ action: updated, version: 2 }</text>
+
+  <!-- 9 -->
+  <line x1="307" y1="500" x2="511" y2="500" class="arrow"/>
+  <text x="318" y="493" class="msg">getTask — reload current Task</text>
+
+  <!-- 10 -->
+  <line x1="307" y1="545" x2="103" y2="545" class="arrow-green"/>
+  <text x="128" y="538" class="msg" fill="#15803d">201 { task: v2, run }</text>
+
+  <!-- State banners on lifelines -->
+  <rect x="474" y="572" width="86" height="26" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="517" y="589" class="mono" text-anchor="middle">task v2</text>
+
+  <!-- Before contrast -->
+  <rect x="32" y="615" width="996" height="104" rx="10" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.5"/>
+  <text x="50" y="642" class="msg-bad" font-weight="700">Before</text>
+  <text x="104" y="642" class="note">link v1 was never announced inside onCreated; sync execution emitted updated v2 first, then the route published created v1.</text>
+  <text x="50" y="668" class="note">SSE order:</text>
+  <text x="122" y="668" class="mono">task_updated(updated, v2)  →  task_updated(created, v1)</text>
+  <text x="50" y="692" class="note">201 response / immediate GET disagreed:</text>
+  <text x="258" y="692" class="mono">POST task v1 (in_progress) while GET task v2 (done / needs_you)</text>
+</svg>

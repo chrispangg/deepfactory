@@ -9430,21 +9430,32 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         });
 
         if (preparedStart) {
+          let runStarted = false;
+          let linkedTask: TaskRecord | null = null;
           try {
-            let linkedTask: TaskRecord | null = task;
             const started = await startPreparedRun(preparedStart, {
               factoryId,
               taskId: task.id,
               sync: url.searchParams.get("sync") === "true",
               onCreated: async (runId) => {
-                linkedTask = await linkTaskAndRun(factoryId, task.id, runId);
+                // A run exists from here on, so this Task must survive any later read error.
+                runStarted = true;
+                const linked = await linkTaskAndRun(factoryId, task.id, runId);
+                if (linked) {
+                  linkedTask = linked;
+                  // Announce creation only after the link is durable and before execution or wake.
+                  publishTaskUpdated(linked, "created");
+                }
               },
             });
-            const finalTask = linkedTask ?? (await deps.stateStore.getTask(factoryId, task.id)) ?? task;
-            publishTaskUpdated(finalTask, "created");
+            runStarted = true;
+            const finalTask =
+              (await deps.stateStore.getTask(factoryId, task.id)) ?? linkedTask ?? task;
             return sendFactory({ task: finalTask, run: withRunKind(started) }, 201);
           } catch (err) {
-            await deps.stateStore.deleteTask(factoryId, task.id).catch(() => {});
+            if (!runStarted) {
+              await deps.stateStore.deleteTask(factoryId, task.id).catch(() => {});
+            }
             return refusalResponse(err);
           }
         }
