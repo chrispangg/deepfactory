@@ -244,6 +244,13 @@ function taskEvents(frames: SseFrame[], taskId: string) {
 const eventPairs = (events: ReturnType<typeof taskEvents>) =>
   events.map((event) => [event.action, event.version]);
 
+/** Both adapters can expire a lease through its owner without sleeping or editing timestamps. */
+async function expireLease(store: StateStore, runId: string) {
+  const run = await store.getRun(runId);
+  if (!run?.leaseOwner) throw new Error(`Expected a lease for ${runId}`);
+  expect(await store.renewRunLease(runId, run.leaseOwner, 0)).toBe(true);
+}
+
 /** A later task event proves every earlier frame was delivered; no sleep needed for duplicate checks. */
 async function markAndWait(
   sse: SseSession,
@@ -321,75 +328,6 @@ for (const database of DATABASES) {
       }
     }, 90_000);
 
-    test("successful Agent launches keep queued replay and announcements without a temporary hold lease", async () => {
-      for (const sync of [false, true]) {
-        const updates: RunRecord[] = [];
-        const { base, stateStore } = await startEnv(database, {
-          onRunUpdated: (run) => updates.push(run),
-        });
-        const factory = await createFactory(
-          base,
-          `Launch replay ${sync ? "sync" : "async"} ${database}`,
-        );
-        const prompt = "Preserve queued start events";
-        const res = await postTask<{ task: TaskRecord; run: RunRecord }>(
-          base,
-          factory.id,
-          { title: `Replay ${sync ? "sync" : "async"}`, start: agentStart(prompt) },
-          sync,
-        );
-        expect(res.status).toBe(201);
-        const runId = res.body.run.id;
-        const events = (await stateStore.listEvents({ runId })).map(({ event }) => event);
-        const messages = await stateStore.listRunMessages(runId);
-        const stored = await stateStore.getRun(runId);
-
-        expect(messages).toHaveLength(1);
-        expect(messages[0]?.status).toBe(sync ? "completed" : "queued");
-        const lifecycle: Array<{ kind: string; messageId?: string; status?: string }> = [];
-        for (const event of events) {
-          if (event.kind === "user_message") {
-            lifecycle.push({ kind: event.kind, messageId: event.messageId });
-          } else if (event.kind === "run_status") {
-            lifecycle.push({ kind: event.kind, status: event.status });
-          }
-        }
-        expect(lifecycle).toEqual(
-          sync
-            ? [
-                { kind: "user_message", messageId: messages[0]!.id },
-                { kind: "run_status", status: "queued" },
-                { kind: "run_status", status: "running" },
-                { kind: "run_status", status: "succeeded" },
-              ]
-            : [
-                { kind: "user_message", messageId: messages[0]!.id },
-                { kind: "run_status", status: "queued" },
-              ],
-        );
-        expect(
-          events.filter((event) => event.kind === "run_status" && event.status === "queued"),
-        ).toHaveLength(1);
-
-        expect(updates.map((run) => run.status)).toEqual(
-          sync ? ["queued", "running", "succeeded"] : ["queued"],
-        );
-        expect(updates[0]).toMatchObject({ status: "queued" });
-        expect(updates[0]?.leaseOwner).toBeUndefined();
-        expect(updates[0]?.leaseExpiresAt).toBeUndefined();
-
-        const expectedStatus = sync ? "succeeded" : "queued";
-        expect(res.body.run.status).toBe(expectedStatus);
-        expect(stored?.status).toBe(expectedStatus);
-        if (!sync) {
-          expect(res.body.run.leaseOwner).toBeUndefined();
-          expect(res.body.run.leaseExpiresAt).toBeUndefined();
-          expect(stored?.leaseOwner).toBeUndefined();
-          expect(stored?.leaseExpiresAt).toBeUndefined();
-        }
-      }
-    }, 120_000);
-
     test("async wake publishes created v1 before updated v2 and returns the linked Task", async () => {
       const { base, stateStore } = await startEnv(database, { worker: true });
       const factory = await createFactory(base, `Async wake ${database}`);
@@ -427,186 +365,213 @@ for (const database of DATABASES) {
       expect(stored?.version).toBe(2);
     }, 60_000);
 
-    test("a poll before the link write cannot claim the run before created, for sync and async starts", async () => {
-      const { base, stateStore, runEngine } = await startEnv(database);
-      const originalUpdateTask = stateStore.updateTask.bind(stateStore);
+    for (const sync of [false, true]) {
+      const mode = sync ? "sync" : "async";
 
-      for (const sync of [false, true]) {
-        const factory = await createFactory(
-          base,
-          `Poll before link ${sync ? "sync" : "async"} ${database}`,
-        );
+      test(`${mode} Agent keeps its queued notifications and cannot be polled before linking`, async () => {
+        const updates: RunRecord[] = [];
+        const { base, stateStore, runEngine } = await startEnv(database, {
+          onRunUpdated: (run) => updates.push(run),
+        });
+        const factory = await createFactory(base, `Poll ${mode} ${database}`);
         const sse = await subscribeFactoryEvents(base, factory.id);
-        const claimsDuringLink: Array<string | null> = [];
-        stateStore.updateTask = async (factoryId, taskIdOrKey, patch, expectedVersion) => {
-          if (Array.isArray(patch.linkedRunIds) && patch.linkedRunIds.length > 0) {
-            // Deterministic interleave: right before the link is written, an independent poller
-            // looks for runnable work. It must find nothing until `created` is published.
+        const update = stateStore.updateTask.bind(stateStore);
+        const polls: Array<string | null> = [];
+        stateStore.updateTask = async (id, key, patch, version) => {
+          if (patch.linkedRunIds?.length) {
             const claimed = await stateStore.claimNextRunnableRun("other-poller", 60_000);
-            claimsDuringLink.push(claimed?.id ?? null);
-            if (claimed) {
-              // Reproduces the old race: the poller ran the queued run before `created`.
-              await runEngine.executeRun(claimed.id, "other-poller");
-            }
+            polls.push(claimed?.id ?? null);
+            if (claimed) await runEngine.executeRun(claimed.id, "other-poller");
           }
-          return originalUpdateTask(factoryId, taskIdOrKey, patch, expectedVersion);
+          return update(id, key, patch, version);
         };
-        try {
-          const res = await postTask<{
-            task: TaskRecord;
-            run: {
-              id: string;
-              status: string;
-              leaseOwner?: string;
-              leaseExpiresAt?: string;
-              cancelRequestedAt?: string;
-            };
-          }>(
-            base,
-            factory.id,
-            {
-              title: `Poll before link ${sync ? "sync" : "async"}`,
-              start: agentStart("Wait for created before polling"),
-            },
-            sync,
-          );
-          expect(res.status).toBe(201);
-          const runId = res.body.run.id;
-          const taskId = res.body.task.id;
-          expect(claimsDuringLink).toEqual([null]);
 
-          if (sync) {
-            expect(res.body.run.status).toBe("succeeded");
-            expect(res.body.task.status).toBe("done");
-            expect(res.body.task.version).toBe(2);
-            const storedRun = await stateStore.getRun(runId);
-            expect(storedRun?.status).toBe("succeeded");
-            const storedTask = await stateStore.getTask(factory.id, taskId);
-            expect(storedTask?.status).toBe("done");
-            expect(storedTask?.version).toBe(2);
-            expect(await stateStore.claimNextRunnableRun("other-poller", 60_000)).toBeNull();
-          } else {
-            // Wire response and persisted state agree while the run is queued after `created`.
-            expect(res.body.run.status).toBe("queued");
-            expect(res.body.task.status).toBe("in_progress");
-            expect(res.body.task.version).toBe(1);
-            const storedRun = await stateStore.getRun(runId);
-            expect(storedRun?.status).toBe("queued");
-            expect(storedRun?.leaseOwner).toBeUndefined();
-            expect(storedRun?.leaseExpiresAt).toBeUndefined();
-            expect(storedRun?.cancelRequestedAt).toBeUndefined();
-            const storedTask = await stateStore.getTask(factory.id, taskId);
-            expect(storedTask?.status).toBe("in_progress");
-            expect(storedTask?.version).toBe(1);
-            expect(storedTask?.linkedRunIds).toEqual([runId]);
+        const res = await postTask<{ task: TaskRecord; run: RunRecord }>(
+          base,
+          factory.id,
+          { title: "Poll before link", start: agentStart("Review changes") },
+          sync,
+        );
+        stateStore.updateTask = update;
+        expect(res.status).toBe(201);
+        expect(polls).toEqual([null]);
+        const { task, run } = res.body;
+        const messages = await stateStore.listRunMessages(run.id);
+        const events = (await stateStore.listEvents({ runId: run.id })).map(({ event }) => event);
+        expect(messages).toHaveLength(1);
+        expect(messages[0]?.status).toBe(sync ? "completed" : "queued");
+        expect(events[0]).toMatchObject({ kind: "user_message", messageId: messages[0]!.id });
+        expect(events[1]).toMatchObject({ kind: "run_status", status: "queued" });
+        const statuses: RunRecord["status"][] = sync ? ["queued", "running", "succeeded"] : ["queued"];
+        expect(events.filter((e) => e.kind === "run_status").map((e) => e.status)).toEqual(statuses);
+        expect(updates.map((r) => r.status)).toEqual(statuses);
+        expect(updates[0]?.leaseOwner).toBeUndefined();
+        expect(updates[0]?.leaseExpiresAt).toBeUndefined();
+        const stored = await stateStore.getRun(run.id);
+        expect(run.status).toBe(sync ? "succeeded" : "queued");
+        expect(stored?.status).toBe(run.status);
+        expect(run.leaseOwner).toBeUndefined();
+        expect(run.leaseExpiresAt).toBeUndefined();
+        expect(stored?.leaseOwner).toBeUndefined();
+        expect(stored?.leaseExpiresAt).toBeUndefined();
+        expect(stored?.inputs).toEqual(run.inputs);
+        expect(stored?.cancelRequestedAt).toBeUndefined();
+        expect(task.status).toBe(sync ? "done" : "in_progress");
+        expect(task.version).toBe(sync ? 2 : 1);
+        expect(task.linkedRunIds).toEqual([run.id]);
+        expect(await stateStore.getTask(factory.id, task.id)).toMatchObject({
+          status: task.status,
+          version: task.version,
+          linkedRunIds: [run.id],
+        });
 
-            // Once `created` is out, the run is genuinely available to a polling worker.
-            const claimed = await stateStore.claimNextRunnableRun("other-poller", 60_000);
-            expect(claimed?.id).toBe(runId);
-            await runEngine.executeRun(claimed!.id, "other-poller");
-            const finalTask = await stateStore.getTask(factory.id, taskId);
-            expect(finalTask?.status).toBe("done");
-            expect(finalTask?.version).toBe(2);
-          }
-
-          await sse.waitFor(
-            (frames) =>
-              taskEvents(frames, taskId).some(
-                (event) => event.action === "updated" && event.status === "done",
-              ),
-            30_000,
-          );
-          await markAndWait(sse, base, factory.id, `poll before link ${sync ? "sync" : "async"}`);
-          expect(eventPairs(taskEvents(sse.frames, taskId))).toEqual([
-            ["created", 1],
-            ["updated", 2],
-          ]);
-        } finally {
-          stateStore.updateTask = originalUpdateTask;
+        const claimed = await stateStore.claimNextRunnableRun("other-poller", 60_000);
+        if (sync) {
+          expect(claimed).toBeNull();
+        } else {
+          expect(claimed?.id).toBe(run.id);
+          await runEngine.executeRun(run.id, "other-poller");
         }
-      }
-    }, 90_000);
+        expect(await stateStore.getTask(factory.id, task.id)).toMatchObject({ status: "done", version: 2 });
+        await markAndWait(sse, base, factory.id, mode);
+        expect(eventPairs(taskEvents(sse.frames, task.id))).toEqual([["created", 1], ["updated", 2]]);
+      }, 60_000);
 
-    test("a stop requested while linking a started Task is preserved and not made claimable", async () => {
+      test(`${mode} Agent honors a stop while the Task link is being saved`, async () => {
+        const { base, stateStore } = await startEnv(database);
+        const factory = await createFactory(base, `Stop ${mode} ${database}`);
+        const sse = await subscribeFactoryEvents(base, factory.id);
+        const update = stateStore.updateTask.bind(stateStore);
+        let stopped: RunRecord | undefined;
+        stateStore.updateTask = async (id, key, patch, version) => {
+          const saved = await update(id, key, patch, version);
+          const runId = patch.linkedRunIds?.[0];
+          if (saved && runId && !stopped) {
+            const stop = await apiPost<{ run: RunRecord }>(base, `/api/v1/runs/${runId}/cancel`, {});
+            expect(stop.status).toBe(202);
+            stopped = stop.body.run;
+          }
+          return saved;
+        };
+        const res = await postTask<{ task: TaskRecord; run: RunRecord }>(
+          base,
+          factory.id,
+          { title: "Stopped while linking", start: agentStart("Stop before work begins") },
+          sync,
+        );
+        stateStore.updateTask = update;
+        expect(res.status).toBe(201);
+        const { task, run } = res.body;
+        expect(stopped?.id).toBe(run.id);
+        expect(stopped?.cancelRequestedAt).toBeDefined();
+        expect(run.status).toBe("cancelled");
+        expect(run.finishedAt).toBeDefined();
+        expect(run.cancelRequestedAt).toBe(stopped!.cancelRequestedAt);
+        expect(run.leaseOwner).toBeUndefined();
+        expect(await stateStore.getRun(run.id)).toMatchObject({
+          status: "cancelled",
+          cancelRequestedAt: run.cancelRequestedAt,
+        });
+        expect((await stateStore.listRunMessages(run.id))[0]?.status).toBe("cancelled");
+        expect(await stateStore.claimNextRunnableRun("other-poller", 60_000)).toBeNull();
+        expect(task).toMatchObject({ status: "in_progress", version: 1, linkedRunIds: [run.id] });
+        expect(await stateStore.getTask(factory.id, task.id)).toMatchObject({
+          status: task.status,
+          version: task.version,
+          linkedRunIds: task.linkedRunIds,
+        });
+        await markAndWait(sse, base, factory.id, mode);
+        expect(eventPairs(taskEvents(sse.frames, task.id))).toEqual([["created", 1]]);
+      }, 60_000);
+    }
+
+    test("a late first message cannot re-announce a cancelled start as queued", async () => {
       const { base, stateStore, runEngine } = await startEnv(database);
-      const factory = await createFactory(base, `Cancel during link ${database}`);
-      const sse = await subscribeFactoryEvents(base, factory.id);
+      const factory = await createFactory(base, `Late message ${database}`);
+      const append = stateStore.appendRunMessage.bind(stateStore);
+      let runId: string | undefined;
+      stateStore.appendRunMessage = async (message) => {
+        runId = message.runId;
+        await expireLease(stateStore, runId);
+        await (await runEngine.recoverNextRun(runId))!.settled;
+        return append(message);
+      };
+      const res = await postTask(base, factory.id, {
+        title: "Slow first message",
+        start: agentStart("The server stops while saving the first message"),
+      });
+      expect(res.status).toBe(400);
+      expect(runId).toBeDefined();
+      expect((await stateStore.getRun(runId!))?.status).toBe("cancelled");
+      expect((await stateStore.listRunMessages(runId!))[0]?.status).toBe("cancelled");
+      const events = (await stateStore.listEvents({ runId })).map(({ event }) => event);
+      expect(events.filter((e) => e.kind === "run_status").map((e) => e.status)).toEqual(["cancelled"]);
+      expect(await stateStore.listTasks(factory.id)).toHaveLength(0);
+    }, 60_000);
 
-      const originalUpdateTask = stateStore.updateTask.bind(stateStore);
-      let cancelledRunId: string | undefined;
-      const cancelledAt = new Date().toISOString();
-      stateStore.updateTask = async (factoryId, taskIdOrKey, patch, expectedVersion) => {
-        const saved = await originalUpdateTask(factoryId, taskIdOrKey, patch, expectedVersion);
-        if (
-          saved &&
-          !cancelledRunId &&
-          Array.isArray(patch.linkedRunIds) &&
-          patch.linkedRunIds.length > 0
-        ) {
-          // Stop the Run immediately after the link update, before the route publishes `created`.
-          cancelledRunId = patch.linkedRunIds[0]!;
-          await stateStore.requestRunCancel(cancelledRunId, cancelledAt);
+    test("recovery cannot start work before creation, even if the link was already saved", async () => {
+      const { base, stateStore, runEngine } = await startEnv(database);
+      const factory = await createFactory(base, `Cut-off start ${database}`);
+      const sse = await subscribeFactoryEvents(base, factory.id);
+      const update = stateStore.updateTask.bind(stateStore);
+
+      for (const position of ["before", "after"]) {
+        stateStore.updateTask = async (id, key, patch, version) => {
+          const runId = patch.linkedRunIds?.[0];
+          if (!runId) return update(id, key, patch, version);
+          stateStore.updateTask = update;
+          const saved = position === "after" ? await update(id, key, patch, version) : null;
+          await expireLease(stateStore, runId);
+          const recovery = await runEngine.recoverNextRun(runId);
+          expect(recovery).not.toBeNull();
+          await recovery!.settled;
+          return saved ?? update(id, key, patch, version);
+        };
+        const res = await postTask<{ task: TaskRecord; run: RunRecord }>(base, factory.id, {
+          title: `Lease expired ${position} saving the link`,
+          start: agentStart("Never execute an unannounced start"),
+        });
+        expect(res.status).toBe(201);
+        const { task, run } = res.body;
+        expect(run.status).toBe("cancelled");
+        expect(run.leaseOwner).toBeUndefined();
+        expect((await stateStore.listRunMessages(run.id))[0]?.status).toBe("cancelled");
+        expect(await stateStore.claimNextRunnableRun("other-worker", 60_000)).toBeNull();
+        await markAndWait(sse, base, factory.id, position);
+        expect(eventPairs(taskEvents(sse.frames, task.id))).toEqual([["created", 1]]);
+      }
+
+      // Once announced and released, an interrupted worker still follows normal recovery.
+      const started = await postTask<{ run: RunRecord }>(base, factory.id, {
+        title: "Published start",
+        start: agentStart("Recover after publication"),
+      });
+      const runId = started.body.run.id;
+      expect((await stateStore.claimNextRunnableRun("first-worker", 0))?.id).toBe(runId);
+      await (await runEngine.recoverNextRun(runId))!.settled;
+      expect((await stateStore.claimNextRunnableRun("second-worker", 60_000))?.id).toBe(runId);
+    }, 60_000);
+
+    test("a new lease owner keeps the Run when the link finishes", async () => {
+      const { base, stateStore } = await startEnv(database);
+      const factory = await createFactory(base, `Lease takeover ${database}`);
+      const update = stateStore.updateTask.bind(stateStore);
+      stateStore.updateTask = async (id, key, patch, version) => {
+        const saved = await update(id, key, patch, version);
+        const runId = patch.linkedRunIds?.[0];
+        if (runId) {
+          await expireLease(stateStore, runId);
+          expect((await stateStore.claimCutOffRun("other-server", 60_000, runId))?.id).toBe(runId);
         }
         return saved;
       };
-      let res: {
-        status: number;
-        body: {
-          task: TaskRecord;
-          run: { id: string; status: string; leaseOwner?: string; cancelRequestedAt?: string };
-        };
-      };
-      try {
-        res = await postTask<typeof res.body>(base, factory.id, {
-          title: "Stopped while linking",
-          start: agentStart("Stop while the Task link is being saved"),
-        });
-      } finally {
-        stateStore.updateTask = originalUpdateTask;
-      }
-      expect(res!.status).toBe(201);
-      expect(cancelledRunId).toBeDefined();
-      const runId = cancelledRunId!;
-      expect(res!.body.run.id).toBe(runId);
-
-      const storedRun = await stateStore.getRun(runId);
-      expect(storedRun?.status).toBe("cancelling");
-      expect(storedRun?.cancelRequestedAt).toBeDefined();
-      expect(new Date(storedRun!.cancelRequestedAt!).getTime()).toBe(new Date(cancelledAt).getTime());
-      expect(res!.body.run.status).toBe(storedRun!.status);
-      expect(res!.body.run.cancelRequestedAt).toBe(storedRun!.cancelRequestedAt);
-      expect(res!.body.run.leaseOwner).toBe(storedRun!.leaseOwner);
-
-      // A cancelling Run stays out of normal polling and is never resurrected as queued.
-      expect(await stateStore.claimNextRunnableRun("other-poller", 60_000)).toBeNull();
-
-      const taskId = res!.body.task.id;
-      const storedTask = await stateStore.getTask(factory.id, taskId);
-      expect(storedTask?.status).toBe("in_progress");
-      expect(storedTask?.version).toBe(1);
-      expect(storedTask?.linkedRunIds).toEqual([runId]);
-      expect(res!.body.task.status).toBe(storedTask!.status);
-      expect(res!.body.task.version).toBe(storedTask!.version);
-      expect(res!.body.task.linkedRunIds).toEqual(storedTask!.linkedRunIds);
-
-      await sse.waitFor((frames) =>
-        taskEvents(frames, taskId).some((event) => event.action === "created" && event.version === 1),
-      );
-      await markAndWait(sse, base, factory.id, "cancel during link");
-      expect(eventPairs(taskEvents(sse.frames, taskId))).toEqual([["created", 1]]);
-
-      // The hold has a finite lease: once it lapses, recovery settles the stop as cancelled.
-      await stateStore.updateRun(runId, {
-        leaseExpiresAt: new Date(Date.now() - 1_000).toISOString(),
+      const res = await postTask<{ run: RunRecord }>(base, factory.id, {
+        title: "Lease takeover",
+        start: agentStart("Work moved to another server"),
       });
-      const recovered = await runEngine.recoverNextRun(runId);
-      expect(recovered).not.toBeNull();
-      await recovered!.settled;
-      const settledRun = await stateStore.getRun(runId);
-      expect(settledRun?.status).toBe("cancelled");
-      expect(settledRun?.cancelRequestedAt).toBeDefined();
-      expect(new Date(settledRun!.cancelRequestedAt!).getTime()).toBe(new Date(cancelledAt).getTime());
-      expect(settledRun?.finishedAt).toBeDefined();
+      expect(res.status).toBe(201);
+      expect((await stateStore.getRun(res.body.run.id))?.leaseOwner).toBe("other-server");
+      expect(await stateStore.claimNextRunnableRun("other-poller", 60_000)).toBeNull();
     }, 60_000);
 
     test("an async start returns the linked Task without a post-wake read", async () => {
@@ -757,24 +722,20 @@ for (const database of DATABASES) {
       expect(failed?.linkedRunIds).toEqual([]);
       expect(taskEvents(sse.frames, failed!.id)).toEqual([]);
 
-      // Recovery settles the failed-link Run as a cancelled job instead of starting it unlinked.
+      // An unlinked Run must neither restart nor add its own link during cancellation.
       expect(failedRunId).toBeDefined();
       const held = await stateStore.getRun(failedRunId!);
-      expect(held?.status).toBe("cancelling");
       expect(held?.cancelRequestedAt).toBeDefined();
+      if (held?.leaseOwner) {
+        await expireLease(stateStore, held.id);
+        await (await runEngine.recoverNextRun(held.id))?.settled;
+      }
+      expect((await stateStore.getRun(failedRunId!))?.status).toBe("cancelled");
+      expect((await stateStore.listRunMessages(failedRunId!))[0]?.status).toBe("cancelled");
       expect(await stateStore.claimNextRunnableRun("other-poller", 60_000)).toBeNull();
-      await stateStore.updateRun(failedRunId!, {
-        leaseExpiresAt: new Date(Date.now() - 1_000).toISOString(),
-      });
-      const recovered = await runEngine.recoverNextRun(failedRunId!);
-      expect(recovered).not.toBeNull();
-      await recovered!.settled;
-      const cancelledRun = await stateStore.getRun(failedRunId!);
-      expect(cancelledRun?.status).toBe("cancelled");
-      expect(cancelledRun?.cancelRequestedAt).toBe(held?.cancelRequestedAt);
-      expect((await stateStore.listRunMessages(failedRunId!)).map((m) => m.status)).toEqual([
-        "cancelled",
-      ]);
+      await markAndWait(sse, base, factory.id, "link failure after recovery");
+      expect(taskEvents(sse.frames, failed!.id)).toEqual([]);
+      expect((await stateStore.getTask(factory.id, failed!.id))?.linkedRunIds).toEqual([]);
     }, 60_000);
 
     test("a sync read failure after a successful start leaves the durable Task in place", async () => {
