@@ -3082,16 +3082,21 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
     prepared: PreparedStart,
     opts: {
       factoryId?: string;
-      taskId?: string;
       sync?: boolean;
-      onCreated?: (runId: string) => Promise<void>;
+      task?: TaskRecord;
+      /** Only a new Task needs to announce creation before workers can see the Run. */
+      publishTaskCreation?: (runId: string) => Promise<void>;
     },
   ): Promise<{ kind: RunKind; run: RunRecord | BlueprintRunRecord }> => {
+    const { task, publishTaskCreation } = opts;
+    const linkExistingTask = task && !publishTaskCreation
+      ? (runId: string) => linkTaskAndRun(task.factoryId, task.id, runId, publishTaskUpdated)
+      : undefined;
     if (prepared.kind === "blueprint") {
       const bp = await deps.orchestrator.startTask(prepared.factory, {
         prompt: prepared.prompt,
         ...(opts.factoryId ? { factoryId: opts.factoryId } : {}),
-        ...(opts.taskId ? { taskId: opts.taskId } : {}),
+        ...(task ? { taskId: task.id } : {}),
         triggerSource: prepared.triggerSource,
         ...(prepared.startStage ? { startStage: prepared.startStage } : {}),
         ...(prepared.repo ? { repo: prepared.repo } : {}),
@@ -3101,7 +3106,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         ...(prepared.budget ? { budget: prepared.budget as TaskBudget } : {}),
       });
       publishBlueprintRunCreated(bp);
-      if (opts.onCreated) await opts.onCreated(bp.id);
+      await (publishTaskCreation ?? linkExistingTask)?.(bp.id);
       if (opts.sync) {
         const outcome = await executeTaskAndBroadcast(bp.id);
         return { kind: "blueprint", run: outcome.task };
@@ -3111,7 +3116,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
     }
     const runEngine = deps.runEngine;
     if (!runEngine) throw new Error("CloudAgentRunEngine is not configured on this server.");
-    const deferWake = opts.sync === true || Boolean(opts.onCreated);
+    const deferWake = opts.sync === true || Boolean(task);
     const created = await runEngine.enqueueRun(
       {
         prompt: prepared.prompt,
@@ -3131,12 +3136,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         parentRunId: prepared.parentRunId,
         author: prepared.author,
         ...(opts.factoryId ? { factoryId: opts.factoryId } : {}),
-        ...(opts.taskId ? { taskId: opts.taskId } : {}),
+        ...(task ? { taskId: task.id } : {}),
         ...(prepared.budget ? { budget: prepared.budget as RunBudgetConfig } : {}),
       },
-      { deferWake },
+      { deferWake, publishTaskCreation },
     );
-    if (opts.onCreated) await opts.onCreated(created.run.id);
+    if (created.queueReleased === false) return { kind: "agent", run: created.run };
+    if (linkExistingTask) await linkExistingTask(created.run.id);
     if (opts.sync) {
       const finalRun = await runEngine.executeRun(created.run.id);
       return { kind: "agent", run: finalRun };
@@ -9436,9 +9442,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
           try {
             const started = await startPreparedRun(preparedStart, {
               factoryId,
-              taskId: task.id,
+              task,
               sync,
-              onCreated: async (runId) => {
+              publishTaskCreation: async (runId) => {
                 // A run exists from here on, so this Task must survive any later failure.
                 runStarted = true;
                 const linked = await linkTaskAndRun(factoryId, task.id, runId);
@@ -9590,11 +9596,8 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         try {
           const started = await startPreparedRun(prepared, {
             factoryId: task.factoryId,
-            taskId: task.id,
+            task,
             sync: url.searchParams.get("sync") === "true",
-            onCreated: async (runId) => {
-              await linkTaskAndRun(task.factoryId, task.id, runId, publishTaskUpdated);
-            },
           });
           return sendFactory({ run: withRunKind(started) }, 202);
         } catch (err) {
@@ -10847,23 +10850,10 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
       await pinPreparedResolution(prepared);
       const sync = url.searchParams.get("sync") === "true";
       try {
-        let linked: TaskRecord | null = linkedTask;
         const started = await startPreparedRun(prepared, {
           ...(effectiveFactoryId ? { factoryId: effectiveFactoryId } : {}),
-          ...(linkedTask ? { taskId: linkedTask.id } : {}),
+          ...(linkedTask ? { task: linkedTask } : {}),
           sync,
-          ...(linkedTask
-            ? {
-                onCreated: async (runId: string) => {
-                  linked = await linkTaskAndRun(
-                    linkedTask!.factoryId,
-                    linkedTask!.id,
-                    runId,
-                    publishTaskUpdated,
-                  );
-                },
-              }
-            : {}),
         });
         if (sync && started.kind === "agent") {
           const messages = await deps.stateStore.listRunMessages(started.run.id);
@@ -10875,14 +10865,7 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         if (sync) {
           return jsonResponse({ run: withRunKind(started), kind: started.kind }, 201);
         }
-        return jsonResponse(
-          {
-            run: withRunKind(started),
-            kind: started.kind,
-            ...(started.kind === "agent" && !linked ? {} : {}),
-          },
-          202,
-        );
+        return jsonResponse({ run: withRunKind(started), kind: started.kind }, 202);
       } catch (err) {
         return refusalResponse(err);
       }

@@ -109,6 +109,8 @@ DeepFactory propagates cooperative `AbortSignal` cancellation down into `Sandbox
 | **Retry a Blueprint Run** | `POST /api/v1/runs/:id/retry` (legacy `POST /api/tasks/:id/retry`) | `deepfactory task retry <task-id>` | Retries a failed/stopped Blueprint Run with optional `{ budget? }`; `?sync=true` waits. Agent Runs resume via `/followups` (`400 code: "RETRY_NOT_SUPPORTED"`) |
 | **Interrupt** | `POST /api/v1/runs/:id/interrupt` | REST, or **Send now** in the chat | Interrupts an actively running turn (`409` if not currently `running`) so you can immediately steer the agent with a follow-up message |
 
+If you stop an Agent Run while the server is linking it to a new Task, the first message and the Run end as `cancelled`. The stop keeps the Run out of the worker queue. Cancelling a Run leaves the board Task’s status unchanged.
+
 Cancelling a foreman stops its active workflow children. A step that finished first keeps its result. The root stream records cancelled steps in ordinal order before the job completion event. You still need to cancel ordinary child runs outside a Blueprint or workflow individually.
 
 If the run's server has crashed, the run stays `cancelling` until its lease runs out (60 seconds by default). A running server then removes the sandbox and ends the run as `cancelled`.

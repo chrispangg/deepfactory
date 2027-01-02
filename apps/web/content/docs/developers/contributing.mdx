@@ -156,6 +156,8 @@ bun test
 
 This tests with the default sandbox image. You can set another one that has `sh`, `git`, `curl` and Node.js, no entrypoint, and a tag in its name, but keep the default image too: each sandbox's network runs on it. The network tests need internet access. The tests create their own databases (cloning a per-process pre-migrated template database for CLI server tests and dropping it when the test worker finishes), so the user in the URL needs permission to create and drop databases. They use a scripted agent, so they need no model or keys.
 
+The PostgreSQL job includes the Task launch and linked Task suites. With `DEEPFACTORY_TEST_POSTGRES_URL` set, run just those cases with `bun test packages/core/test/task-creation-event-order.test.ts packages/core/test/task-run-sync.test.ts -t postgres`. Omit the filter to compare the same behavior on SQLite.
+
 ### Docs With Every Change
 
 `bun run docs:changed` compares your branch, including work you haven't committed, with `origin/main`. If code changed but nothing under `apps/web/content/docs/` did, it fails and lists the pages that describe that code. The list comes from the table in `AGENTS.md`. Tests don't count as code.

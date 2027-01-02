@@ -8,6 +8,7 @@ const WORKFLOW_PATH = join(REPO, ".github/workflows/ci.yml");
 
 interface OriginJob {
   name: string;
+  selectOn?: string[];
   timeout?: string;
   env?: Record<string, string>;
   steps?: string[];
@@ -241,7 +242,15 @@ describe(".github/workflows/ci.yml", () => {
     expect(testStep).toContain("apps/cli/test/docker-blueprint.test.ts");
     expect(testStep).toContain("apps/cli/test/docker-parallel.test.ts");
     expect(testStep).toContain("apps/cli/test/docker-recovery.test.ts");
-    expect(testStep).toContain("bun test --parallel=4 packages/adapter-store-drizzle apps/cli/test -t postgres");
+    const postgres = testStep.split("\n").find((line) => line.includes("-t postgres")) ?? "";
+    expect(postgres).toContain("bun test --parallel=4 packages/adapter-store-drizzle apps/cli/test");
+    for (const suite of [
+      "packages/core/test/task-creation-event-order.test.ts",
+      "packages/core/test/task-run-sync.test.ts",
+    ]) {
+      expect(postgres).toContain(suite);
+      expect(originJobs.services!.selectOn).toContain(suite);
+    }
     expect(workflow.jobs.unit!.steps.some((step) => step.run === "bun test --parallel=4")).toBe(true);
   });
 

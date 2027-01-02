@@ -43,7 +43,7 @@ When a run finishes with `autoCreatePr: true`:
    - If one exists, it updates the PR title and description in place (idempotent across follow-up turns).
    - Otherwise, it opens a new PR/MR targeting `baseBranch`, or [the branch the work started from](/docs/cloud-runs/launching-runs#where-the-work-starts) if you didn't choose one.
 4. The resulting `prUrl`, `prNumber`, `branchName`, `headSha`, and diff stats are persisted on `run.gitOutcome` and the chat links to the pull request beside **Review changes**.
-5. A board Task linked to the Run aggregates that PR into its `prRefs` (deduped by URL) alongside PRs from every other linked Agent Run or Blueprint Run and any manual `prRefs` added by API/CLI. A Task can have many linked runs and many PRs; a single Run currently produces at most one PR.
+5. Each linked Task collects the pull request in `prRefs` once per URL, alongside manual links and PRs from its other Runs. If you [start the Run with a new Task](/docs/cloud-runs/launching-runs#creating-a-task-with-a-run), the Task link exists before the agent begins work. A Run currently delivers at most one PR.
 
 Dynamic workflow child runs never push or open a pull request of their own. Each child's work reaches the root foreman's single pull request only when a `changes: "apply"` step (or `applyChanges: true` worker) merges it into the root workspace; read-only steps leave no trace there. A `workflow_step_completed` event confirms the saved step outcome. Check the root run’s `gitOutcome` for the pull request URL.
 

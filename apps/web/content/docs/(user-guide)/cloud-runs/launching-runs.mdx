@@ -152,6 +152,10 @@ curl -X POST http://localhost:4310/api/v1/runs \
 }
 ```
 
+### Creating a Task with a Run
+
+To create both in one request, send a title and a `start` object to `POST /api/v1/factories/:id/tasks`. For example, use `{ "title": "Review the setup guide", "start": { "kind": "agent", "worker": "implementer" } }`. The default `201` response includes the linked Task and Run. Add `?sync=true` to wait and read the current Task status. See the [Task Board API](/docs/reference/rest-api#creating-and-starting-a-task) for the launch options.
+
 ### Where the Work Starts
 
 | In `repo` | The work starts from |

@@ -22,6 +22,8 @@ Every route under `/api/*` and `/api/v1/*` placed after the auth middleware in `
 
 Add route tests in `packages/core/test/server.test.ts` or `packages/core/test/platform-api.test.ts` using `createControlPlaneHandler(deps)` directly without binding a port.
 
+For Task launch and event ordering, use the loopback server in `packages/core/test/task-creation-event-order.test.ts`. Subscribe before sending the request. Compare the Task event versions with the response and a fresh read. The [services job](/docs/developers/contributing#docker-and-postgresql-tests) repeats these tests against PostgreSQL.
+
 ## Adding a Control Plane Web Feature
 
 Follow the Bulletproof React conventions in `apps/web/src/`:

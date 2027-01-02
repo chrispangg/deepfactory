@@ -966,12 +966,19 @@ export class CloudAgentRunEngine {
       save?: (run: RunRecord, message: RunMessageRecord) => Promise<void>;
       /** Saves the run as finished. No agent starts. */
       finished?: FinishedWork;
+      /** Publish a new Task's link after saving the first message, before any worker can claim it. */
+      publishTaskCreation?: (runId: string) => Promise<void>;
     },
   ): Promise<{
     run: RunRecord;
     message: RunMessageRecord;
+    /** False when cancellation or a change of owner prevented release to the worker queue. */
+    queueReleased?: boolean;
   }> {
     const finished = opts?.finished;
+    if (opts?.publishTaskCreation && (opts.save || finished || opts.claimImmediately || !req.taskId)) {
+      throw new Error("Task creation requires a Task ID and a new Run using the default queue.");
+    }
     const prompt = req.prompt.trim();
     if (!prompt) {
       throw new Error("Field 'prompt' is required.");
@@ -1165,42 +1172,110 @@ export class CloudAgentRunEngine {
         : { status: "queued" as const }),
       createdAt: now,
     };
+    // A deferred wake alone cannot stop another server polling the queue. Reserve the stored
+    // row while the public Run and its first two events keep their usual queued state.
+    const reservation = opts?.publishTaskCreation && {
+      owner: `before-queue:${randomUUID()}`,
+      publish: opts.publishTaskCreation,
+    };
     const save = async (): Promise<RunMessageRecord> => {
       if (opts?.save) {
         const message = { id: `msg-${randomUUID().slice(0, 8)}`, seq: 1, ...firstMessage };
         await opts.save(run, message);
         return message;
       }
-      await this.stateStore.createRun(run);
+      await this.stateStore.createRun(
+        reservation
+          ? {
+              ...run,
+              status: "running",
+              // Recovery takes over the lease, so the owner name alone cannot identify a partial start.
+              inputs: { ...run.inputs, awaitingTaskCreation: true },
+              leaseOwner: reservation.owner,
+              leaseExpiresAt: new Date(Date.now() + this.leaseTtlMs).toISOString(),
+            }
+          : run,
+      );
       return this.stateStore.appendRunMessage(firstMessage);
     };
-    const message = await (parent?.definitionSource ? this.saveChildInTurn(parent, save) : save());
+    let message: RunMessageRecord;
+    let unreleased: RunRecord | undefined;
+    try {
+      message = await (parent?.definitionSource ? this.saveChildInTurn(parent, save) : save());
+      if (reservation && !(await this.stateStore.renewRunLease(runId, reservation.owner, this.leaseTtlMs))) {
+        // Recovery can cancel the Run before this insert finishes, missing its first message.
+        await this.stateStore.updateRunMessage(message.id, {
+          status: "cancelled",
+          finishedAt: new Date().toISOString(),
+        });
+        throw new Error("The server lost the Task start lease while saving the first message.");
+      }
 
-    const emitMeta = { blueprintRunId: run.blueprintRunId, stageName: run.stageName };
-    await this.emit(
-      runId,
-      {
-        kind: "user_message",
-        messageId: message.id,
-        content: message.content,
-        ...(message.author ? { author: message.author } : {}),
-      },
-      emitMeta,
-    );
-    if (finished) {
-      await this.emit(runId, { kind: "assistant_text", text: finished.summary }, emitMeta);
-      await this.emit(runId, { kind: "run_status", status: "succeeded" }, emitMeta);
-    } else if (!opts?.claimImmediately) {
-      await this.emit(runId, { kind: "run_status", status: "queued" }, emitMeta);
+      const emitMeta = { blueprintRunId: run.blueprintRunId, stageName: run.stageName };
+      await this.emit(
+        runId,
+        {
+          kind: "user_message",
+          messageId: message.id,
+          content: message.content,
+          ...(message.author ? { author: message.author } : {}),
+        },
+        emitMeta,
+      );
+      if (finished) {
+        await this.emit(runId, { kind: "assistant_text", text: finished.summary }, emitMeta);
+        await this.emit(runId, { kind: "run_status", status: "succeeded" }, emitMeta);
+      } else if (!opts?.claimImmediately) {
+        await this.emit(runId, { kind: "run_status", status: "queued" }, emitMeta);
+      }
+
+      this.onRunUpdated?.(run);
+      this.onMessageUpdated?.(message);
+      if (reservation) {
+        await reservation.publish(runId);
+        unreleased = await this.releaseTaskStart(run, reservation.owner);
+      }
+    } catch (error) {
+      if (reservation) await this.cancelTaskStart(runId, reservation.owner);
+      throw error;
     }
 
-    this.onRunUpdated?.(run);
-    this.onMessageUpdated?.(message);
-    if (!opts?.deferWake) {
-      this.wakeCallback?.();
+    if (unreleased) {
+      const first = (await this.stateStore.listRunMessages(runId)).find((m) => m.id === message.id);
+      return { run: unreleased, message: first ?? message, queueReleased: false };
     }
+    if (!opts?.deferWake) this.wakeCallback?.();
+    return { run, message, ...(reservation ? { queueReleased: true } : {}) };
+  }
 
-    return { run, message };
+  /** Release a published start or return the Run that a stop or another owner kept out of the queue. */
+  private async releaseTaskStart(run: RunRecord, owner: string): Promise<RunRecord | undefined> {
+    if (await this.stateStore.renewRunLease(run.id, owner, this.leaseTtlMs)) {
+      // Clear the recovery marker only after publication. A concurrent stop still vetoes release.
+      await this.stateStore.updateRun(run.id, { inputs: run.inputs });
+      if (await this.stateStore.restartRun(run.id, owner)) return;
+    }
+    const current = await this.stateStore.getRun(run.id);
+    if (!current) throw new Error(`Run '${run.id}' no longer exists.`);
+    if (
+      current.cancelRequestedAt &&
+      current.leaseOwner === owner &&
+      (await this.stateStore.renewRunLease(run.id, owner, this.leaseTtlMs))
+    ) {
+      // No worker started, so the owner can settle the requested stop now.
+      return this.finishRun(run.id, "cancelled");
+    }
+    return current;
+  }
+
+  /** Ordinary completion would add a missing link and publish an update for an unannounced Task. */
+  private async cancelTaskStart(runId: string, owner: string): Promise<void> {
+    if (!(await this.stateStore.renewRunLease(runId, owner, this.leaseTtlMs))) return;
+    const pending = await this.stateStore.requestRunCancel(runId, new Date().toISOString());
+    if (pending?.leaseOwner !== owner) return;
+    const { awaitingTaskCreation: _, ...inputs } = pending.inputs ?? {};
+    const cancelled = await this.recordRunEnd(runId, "cancelled", { inputs });
+    this.onRunUpdated?.(cancelled);
   }
 
   async submitFollowUp(
@@ -1369,6 +1444,9 @@ export class CloudAgentRunEngine {
   }
 
   private async settleCutOffRun(run: RunRecord, owner: string): Promise<void> {
+    if (run.inputs?.awaitingTaskCreation === true) {
+      return this.cancelTaskStart(run.id, owner);
+    }
     const messages = await this.stateStore.listRunMessages(run.id);
     const childRuns = await this.listChildRuns(run.id);
     const plan = planCutOffRun({ run, messages, childRuns });
@@ -1459,10 +1537,10 @@ export class CloudAgentRunEngine {
     return this.finishRun(runId, status, error);
   }
 
-  private async finishRun(
+  private async recordRunEnd(
     runId: string,
     status: "succeeded" | "failed" | "cancelled",
-    error?: { code: string; message: string },
+    { error, inputs }: { error?: { code: string; message: string }; inputs?: RunRecord["inputs"] },
   ): Promise<RunRecord> {
     const finishedAt = new Date().toISOString();
     for (const message of await this.stateStore.listRunMessages(runId)) {
@@ -1473,6 +1551,7 @@ export class CloudAgentRunEngine {
     }
     await this.stateStore.updateRun(runId, {
       status,
+      ...(inputs ? { inputs } : {}),
       ...(error ? { errorCode: error.code, errorMessage: error.message } : {}),
       finishedAt,
     });
@@ -1484,6 +1563,15 @@ export class CloudAgentRunEngine {
       { kind: "run_status", status, ...(error ? { reason: error.message } : {}) },
       emitMeta,
     );
+    return run;
+  }
+
+  private async finishRun(
+    runId: string,
+    status: "succeeded" | "failed" | "cancelled",
+    error?: { code: string; message: string },
+  ): Promise<RunRecord> {
+    const run = await this.recordRunEnd(runId, status, { error });
     await this.reportToParent(run);
     await this.notifyWorkspaceRunFinished(run);
     this.onRunUpdated?.(run);

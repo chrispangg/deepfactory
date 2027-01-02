@@ -30,6 +30,8 @@ Each run progresses through durable statuses persisted in `StateStore`:
 | `failed` | Missing secret, non-zero exit, a failure the agent reports, sandbox failure, workspace that couldn't be restored, or exceeded budget cap |
 | `cancelled` | Stopped cleanly by user request or interrupt |
 
+When you [create a Task and start an Agent Run together](/docs/cloud-runs/launching-runs#creating-a-task-with-a-run), the initial Run notification says `queued`. The engine reserves the Run until the Task lists its ID and the server publishes the creation event. A worker can then claim it.
+
 ## Execution Pipeline
 
 When `RunWorkerPool` claims a queued run, `CloudAgentRunEngine` executes six deterministic steps:
@@ -80,6 +82,7 @@ A Blueprint's stages follow [rules of their own](/docs/concepts/blueprints-and-g
 
 | The server stopped | What happens next |
 | --- | --- |
+| While creating a Task with an Agent Run | If the start is still reserved when recovery takes over, it cancels the Run and its first message. Once the server has announced the Task and released the Run, normal recovery applies. |
 | Before the agent finished a message | The same run starts that message again once, in a new sandbox, from the files it began with. The agent is told that this is a second attempt. |
 | During the second attempt too | The run fails and says why. A reply can continue it, and gets a second attempt of its own. |
 | After the agent finished, before the push | The branch is pushed and its pull request opened. The agent doesn't work again. |
