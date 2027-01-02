@@ -38,6 +38,21 @@ async function openStore(database: (typeof DATABASES)[number]): Promise<StateSto
 }
 
 describe.each(DATABASES)("budget settings storage (%s)", (database) => {
+  test("only one writer can commit at each version", async () => {
+    const store = await openStore(database);
+    for (const expectedVersion of [null, 1]) {
+      const results = await Promise.all([10, 15].map((maxDayCostUsd) =>
+        store.saveBudgetSettings({
+          expectedVersion,
+          overrides: { repos: { maxDayCostUsd } },
+          updatedAt: new Date().toISOString(),
+        }),
+      ));
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(await store.getBudgetSettings()).toEqual(results.find(Boolean)!);
+    }
+  });
+
   test("stores overrides with optimistic versioning, reset and conflict safety", async () => {
     const store = await openStore(database);
     expect(await store.getBudgetSettings()).toBeNull();

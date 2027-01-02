@@ -76,7 +76,6 @@ import type {
 import { getSpendingDay } from "./repo-budget.ts";
 import type { CoordinatorExecutionMode, RuntimeLlmConfig } from "./runtime-config.ts";
 import { describeReachedLimit, resolveTaskLimit, sumTaskUsage } from "./task-limit.ts";
-import { resolveRunBudgetWithPolicy } from "./budget-policy.ts";
 import type { CountReply, RequestedFor, UsageLimits } from "./usage-limits.ts";
 import type { FactoryLibrary } from "./workspace-library.ts";
 import { DEFAULT_AUTO_CONTEXT_MEMORY_MAX_CHARS } from "./workspace-store-sandbox.ts";
@@ -1665,9 +1664,8 @@ async function checkWorkspaceBudgets(options: {
 }): Promise<string | undefined> {
   const { workspace, stateStore, turnUsage, budgets, usageLimits, maxDailySpendUsd, now } = options;
 
-  const policy = usageLimits ? await usageLimits.getEffectivePolicy() : undefined;
   // 1. Per-turn budget (maxRunTokens / maxRunCostUsd)
-  const turnCheck = checkRunBudget(turnUsage, policy ? resolveRunBudgetWithPolicy(policy) : budgets);
+  const turnCheck = checkRunBudget(turnUsage, budgets);
   if (turnCheck.exceeded) {
     return turnCheck.reason;
   }
@@ -1691,7 +1689,7 @@ async function checkWorkspaceBudgets(options: {
 
   // 4. Aggregate workspace task budget (maxTaskTokens / maxTaskCostUsd)
   const taskLimit = usageLimits
-    ? await usageLimits.resolveTaskLimit({ definitionSource: workspace.definitionSource })
+    ? await usageLimits.resolveStandaloneLimit(workspace.definitionSource)
     : resolveTaskLimit(budgets);
   if (taskLimit.maxTaskTokens !== undefined || taskLimit.maxTaskCostUsd !== undefined) {
     const [runs, messages] = await Promise.all([

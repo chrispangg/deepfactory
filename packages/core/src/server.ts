@@ -2054,10 +2054,16 @@ async function handleBudgetSettingsApi(
 
   if (req.method === "DELETE") {
     const rawExpected = url.searchParams.get("expectedVersion");
-    if (rawExpected === null || rawExpected.trim() === "" || !/^\d+$/.test(rawExpected.trim())) {
+    if (
+      rawExpected === null ||
+      url.searchParams.size !== 1 ||
+      !/^\d+$/.test(rawExpected) ||
+      !Number.isSafeInteger(Number(rawExpected)) ||
+      req.body !== null
+    ) {
       return jsonResponse(
         {
-          error: "Query parameter 'expectedVersion' (a non-negative integer) is required to reset without overwriting changes made elsewhere.",
+          error: "Reset takes only the query parameter 'expectedVersion' (a non-negative integer).",
           code: "INVALID_BUDGET_SETTINGS",
         },
         400,

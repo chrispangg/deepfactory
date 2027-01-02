@@ -212,15 +212,15 @@ function setUpEngine(budgets: ConstructorParameters<typeof CloudAgentRunEngine>[
     harnesses: { mock: new MockHarnessAdapter() },
     budgets,
   });
-  const start = async (worker = "coder") => {
-    const { run } = await engine.enqueueRun({ prompt: "do one turn", worker }, { deferWake: true });
+  const start = async (budget?: { maxRunTokens: number }) => {
+    const { run } = await engine.enqueueRun({ prompt: "do one turn", worker: "coder", budget }, { deferWake: true });
     return engine.executeRun(run.id);
   };
   return { engine, stateStore, start };
 }
 
 describe("saved budget settings apply to new runs without restarting", () => {
-  test("an Agent Run uses a saved maxRunTokens saved after the engine started, and reset restores it", async () => {
+  test("an existing worker observes a new token default, a request override and a reset", async () => {
     const { stateStore, start } = setUpEngine();
     const first = await start();
     expect(first.status).toBe("succeeded");
@@ -233,18 +233,20 @@ describe("saved budget settings apply to new runs without restarting", () => {
       updatedAt: new Date().toISOString(),
       updatedBy: "ada",
     });
-    const stopped = await start("coder");
+    const stopped = await start();
     expect(stopped).toMatchObject({ status: "failed", errorCode: "BUDGET_EXCEEDED" });
     expect(stopped.errorMessage).toContain("Run token budget exceeded: 140 tokens > limit 50.");
 
-    // Reset saved overrides; the next run of another worker succeeds again without restart.
+    expect((await start({ maxRunTokens: 200 })).status).toBe("succeeded");
+
+    // Reset the default without restarting the worker.
     await stateStore.saveBudgetSettings({
       expectedVersion: 1,
       overrides: {},
       updatedAt: new Date().toISOString(),
       updatedBy: "ada",
     });
-    const next = await start("coder");
+    const next = await start();
     expect(next.status).toBe("succeeded");
   });
 
@@ -256,7 +258,7 @@ describe("saved budget settings apply to new runs without restarting", () => {
       updatedAt: new Date().toISOString(),
       updatedBy: "ada",
     });
-    const stopped = await start("coder");
+    const stopped = await start({ maxRunTokens: 500 });
     expect(stopped).toMatchObject({ status: "failed", errorCode: "BUDGET_EXCEEDED" });
     expect(stopped.errorMessage).toContain("limit 60");
 

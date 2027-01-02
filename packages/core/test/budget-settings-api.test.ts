@@ -218,6 +218,9 @@ describe("PUT /api/v1/settings/budgets", () => {
     expect((await readJson(unknownNested)).error).toContain("Unknown field 'repos.maxDailyCostUsd'");
 
     for (const bad of [
+      { expectedVersion: null, repos: { maxDayCostUsd: 5 } },
+      { expectedVersion: 0 },
+      { expectedVersion: 0, agentRun: [] },
       { expectedVersion: 0, agentRun: { maxRunTokens: 0 } },
       { expectedVersion: 0, agentRun: { maxRunTokens: -5 } },
       { expectedVersion: 0, agentRun: { maxRunTokens: 1.5 } },
@@ -295,6 +298,10 @@ describe("PUT /api/v1/settings/budgets", () => {
     // Reset requires a matching expectedVersion.
     const missingVersion = await request(handler, "/api/v1/settings/budgets", { method: "DELETE" });
     expect(missingVersion.status).toBe(400);
+    for (const query of ["expectedVersion=2&unknown=1", "expectedVersion=2&expectedVersion=1", "expectedVersion=1.5"]) {
+      const invalid = await request(handler, "/api/v1/settings/budgets?" + query, { method: "DELETE" });
+      expect(invalid.status).toBe(400);
+    }
     const staleReset = await request(handler, "/api/v1/settings/budgets?expectedVersion=1", {
       method: "DELETE",
     });

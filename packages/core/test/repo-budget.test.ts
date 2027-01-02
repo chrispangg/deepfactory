@@ -206,7 +206,21 @@ describe("a task of a repo's factory", () => {
     expect(limits).toEqual([5_000, 5_000, 5_000, 3_000].map((maxTaskTokens) => ({ maxTaskTokens, maxTaskCostUsd: 20 })));
   });
 
-  test("applies saved repo ceilings saved after startup and enforces them on retry", async () => {
+  test("a saved Blueprint default does not cap standalone runs or Manager workspaces", async () => {
+    const { stateStore, engine, start, spend } = setUp();
+    await stateStore.saveBudgetSettings({
+      expectedVersion: null,
+      overrides: { blueprintRun: { maxTaskTokens: 1 }, repos: { maxDayCostUsd: 3 } },
+      updatedAt: new Date().toISOString(),
+    });
+    expect(await engine.usageLimits.resolveStandaloneLimit()).toEqual({});
+    expect((await start("ask one", SHOP)).status).toBe("succeeded");
+    await spend(SHOP, 3);
+    expect(await engine.usageLimits.findReachedDayLimit(SHOP)).toContain("midnight UTC");
+    expect(await engine.usageLimits.findReachedDayLimit(OTHER)).toBeUndefined();
+  });
+
+  test("applies live repo ceilings and enforces them on retry", async () => {
     const { adapters, engine, stateStore, start, createBlueprintRun } = setUp();
     // Save a repo ceiling after the engine and UsageLimits were constructed.
     const saved = await stateStore.saveBudgetSettings({

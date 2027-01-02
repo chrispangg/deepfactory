@@ -10,7 +10,7 @@ import {
 } from "@deepagentsdk/factory-protocol";
 import { estimateHighestUse, ModelReplyReader, type ModelPrices } from "./model-usage.ts";
 import { describeReachedDayLimit, getSpendingDay, limitRepoTask } from "./repo-budget.ts";
-import { describeReachedLimit, sumTaskUsage, type TaskUsage } from "./task-limit.ts";
+import { describeReachedLimit, resolveTaskLimit, sumTaskUsage, type TaskUsage } from "./task-limit.ts";
 import {
   BudgetPolicy,
   repoBudgetFromPolicy,
@@ -102,6 +102,19 @@ export class UsageLimits {
     return this.limitWithPolicy(await this.budgetPolicy.getEffectivePolicy(), task);
   }
 
+  // Preserve deployment quotas on standalone runs and workspaces. A saved Blueprint
+  // default must never become an aggregate limit on an entire Factory Manager workspace.
+  async resolveStandaloneLimit(source?: FactorySource): Promise<TaskBudget> {
+    const limit = resolveTaskLimit(this.getDeploymentBudgets());
+    if (!source) return limit;
+    return limitRepoTask(limit, repoBudgetFromPolicy(await this.getEffectivePolicy()));
+  }
+
+  private subjectLimit(policy: EffectiveBudgetPolicy, top: RequestedFor): TaskBudget {
+    if ("task" in top) return this.limitWithPolicy(policy, top.task);
+    return limitRepoTask(resolveTaskLimit(this.getDeploymentBudgets()), repoBudgetFromPolicy(policy));
+  }
+
   /** Says that a repo's factory has spent all it may today, or returns undefined. */
   async findReachedDayLimit(source: FactorySource | undefined): Promise<string | undefined> {
     if (!source) return undefined;
@@ -125,7 +138,7 @@ export class UsageLimits {
     const work = "task" in top ? top.task : "workspace" in top ? top.workspace : top.run;
     const policy = await this.budgetPolicy.getEffectivePolicy();
     return (
-      describeReachedLimit(await this.getUsage(top), this.limitWithPolicy(policy, work)) ??
+      describeReachedLimit(await this.getUsage(top), this.subjectLimit(policy, top)) ??
       (await this.findReachedDayLimitWith(policy, work.definitionSource))
     );
   }
@@ -158,7 +171,7 @@ export class UsageLimits {
     };
     const policy = await this.budgetPolicy.getEffectivePolicy();
     const repoBudget = repoBudgetFromPolicy(policy);
-    const limit = this.limitWithPolicy(policy, subject);
+    const limit = this.subjectLimit(policy, top);
     const runs = await this.getRunUsage(top);
     const usage = addUsage(runs, await this.stateStore.addServerModelUsage(id, NOTHING));
     const spentUsd = await this.stateStore.addRepoSpending(repo, day, 0);

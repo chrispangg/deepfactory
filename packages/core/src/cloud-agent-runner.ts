@@ -3166,8 +3166,7 @@ export class CloudAgentRunEngine {
     let errorMessage: string | undefined;
     let reachedLimit: ReachedLimit | undefined;
     let isFinished = false;
-    const policy = await this.usageLimits.getEffectivePolicy();
-    const effectiveBudget = resolveRunBudgetWithPolicy(policy, extractRunBudget(initialRun.inputs));
+    let effectiveBudget: RunBudgetConfig | undefined;
     let redactor = new SecretRedactor();
     let repoMeta: HydrateRepoResult | undefined;
     let workspace: ActiveWorkspace | undefined;
@@ -3227,7 +3226,9 @@ export class CloudAgentRunEngine {
       if (unpricedModels.has(model)) return;
       unpricedModels.add(model);
       const task = initialRun.blueprintRunId ? await this.stateStore.getBlueprintRun(initialRun.blueprintRunId) : null;
-      const { maxTaskCostUsd } = await this.usageLimits.resolveTaskLimit(task ?? undefined);
+      const { maxTaskCostUsd } = task
+        ? await this.usageLimits.resolveTaskLimit(task)
+        : await this.usageLimits.resolveStandaloneLimit(initialRun.definitionSource);
       if (!effectiveBudget?.maxRunCostUsd && !maxTaskCostUsd) return;
       const message = `DeepFactory doesn't know what '${model}' costs, so limits in dollars don't count it. Add it to 'modelPrices' in runtime.yaml.`;
       await this.emit(runId, { kind: "error", code: "MODEL_PRICE_UNKNOWN", message, fatal: false }, emitMeta);
@@ -3294,6 +3295,8 @@ export class CloudAgentRunEngine {
     // Everything that can throw belongs in here. The worker pool drops errors from this method, so
     // one thrown outside would leave the run "running" with nothing to explain it.
     try {
+      const policy = await this.usageLimits.getEffectivePolicy();
+      effectiveBudget = resolveRunBudgetWithPolicy(policy, extractRunBudget(initialRun.inputs));
       const startIso = new Date().toISOString();
       await this.stateStore.updateRun(runId, {
         status: "running",
