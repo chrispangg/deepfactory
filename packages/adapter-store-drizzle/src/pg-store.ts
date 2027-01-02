@@ -74,6 +74,8 @@ import type {
   WorkflowStepRecord,
   WorkflowStepPatch,
   WorkflowJobLimits,
+  WorkflowJobCompletion,
+  WorkflowStepCompletion,
   AuditEventRecord,
   AuditEventInput,
   AuditEventListFilter,
@@ -103,6 +105,7 @@ import type {
   TeamRole,
   TenancyStore,
 } from "@deepagentsdk/factory-protocol";
+import { jobCompletionAction, jobCompletionEvents, stepCompletionEvent, stepWinner } from "./workflow-completion.ts";
 import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 
@@ -2342,14 +2345,22 @@ export class PgStateStore implements StateStore {
   }
 
   async appendEvent(event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord> {
+    return this.pg.transaction((pg) => this.insertEvent(pg, event));
+  }
+
+  private async insertEvent(pg: PgQueryExecutor, event: Omit<EventRecord, "id" | "seq">): Promise<EventRecord> {
+    // Parallel steps and ordinary run output share one replay cursor. Take the lock
+    // before the INSERT so MAX(seq) sees the previous transaction's committed write.
+    const scope = event.blueprintRunId ?? event.runId;
+    if (scope) await pg.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [scope]);
     const id = randomUUID();
     const seqExpr = event.blueprintRunId
       ? `COALESCE((SELECT MAX(seq) FROM events WHERE blueprint_run_id = $2), 0) + 1`
       : `COALESCE((SELECT MAX(seq) FROM events WHERE run_id = $3), 0) + 1`;
 
-    const res = await this.pg.query<{ seq: number }>(
+    const res = await pg.query<{ seq: number }>(
       `INSERT INTO events (id, blueprint_run_id, run_id, stage_name, seq, kind, payload, ts)
-       VALUES ($1, $2, $3, $4, ${seqExpr}, $5, $6::jsonb, $7::timestamptz)
+       VALUES ($1, $2, $3, $4, ${seqExpr}, $5, $6::text::jsonb, $7::timestamptz)
        RETURNING seq`,
       [
         id,
@@ -2365,7 +2376,7 @@ export class PgStateStore implements StateStore {
     const record: EventRecord = { id, seq, ...event };
 
     if (this.notifyChannel) {
-      await this.pg.query(`SELECT pg_notify($1, $2)`, [
+      await pg.query(`SELECT pg_notify($1, $2)`, [
         this.notifyChannel,
         JSON.stringify({
           ...(event.blueprintRunId ? { blueprintRunId: event.blueprintRunId } : {}),
@@ -3118,6 +3129,44 @@ export class PgStateStore implements StateStore {
     return res.rows[0] ? mapWorkflowJobRow(res.rows[0]) : null;
   }
 
+  async commitWorkflowJob(input: WorkflowJobCompletion) {
+    return this.pg.transaction(async (pg) => {
+      const locked = await pg.query("SELECT * FROM workflow_jobs WHERE id = $1 FOR UPDATE", [input.jobId]);
+      if (!locked.rows[0]) return null;
+      let job = mapWorkflowJobRow(locked.rows[0]);
+      const action = jobCompletionAction(job, input);
+      if (action === "ignore") return { job, events: [] };
+      if (action === "resume") {
+        // Older Bun clients stored the serialized payload as a JSON string.
+        // Extracting the root as text reads both that form and JSON objects.
+        const recorded = await pg.query(
+          `SELECT 1 FROM events WHERE run_id = $1 AND kind = 'workflow_job_completed'
+           AND (payload #>> '{}')::jsonb->>'jobId' = $2 LIMIT 1`,
+          [job.parentRunId, job.id],
+        );
+        if (recorded.rows.length) return { job, events: [] };
+      } else {
+        const updated = await pg.query(
+          `UPDATE workflow_jobs SET status = $1, result_json = $2, error = $3, finished_at = $4::timestamptz,
+           updated_at = $4::timestamptz, lease_owner = NULL, lease_expires_at = NULL WHERE id = $5 RETURNING *`,
+          [input.status, input.status === "completed" ? JSON.stringify(input.result ?? null) : null,
+            input.status === "completed" ? null : input.error ?? null, input.finishedAt, job.id],
+        );
+        job = mapWorkflowJobRow(updated.rows[0]!);
+      }
+      const cancelled = input.status === "completed" ? [] : (await pg.query(
+        `UPDATE workflow_steps SET status = 'cancelled', result_json = NULL, error = $1, finished_at = $2::timestamptz
+         WHERE job_id = $3 AND status IN ('pending', 'running') RETURNING *`,
+        [input.error ?? null, input.finishedAt, job.id],
+      )).rows;
+      const events: EventRecord[] = [];
+      for (const event of jobCompletionEvents(job, cancelled.map(mapWorkflowStepRow), input)) {
+        events.push(await this.insertEvent(pg, event));
+      }
+      return { job, events };
+    });
+  }
+
   async cancelWorkflowJobsForRun(
     parentRunId: string,
     finishedAt: string,
@@ -3164,13 +3213,17 @@ export class PgStateStore implements StateStore {
     return res.rows[0] ? mapWorkflowStepRow(res.rows[0]) : null;
   }
 
-  async upsertWorkflowStep(step: WorkflowStepRecord): Promise<WorkflowStepRecord> {
+  async upsertWorkflowStep(step: WorkflowStepRecord): Promise<WorkflowStepRecord>;
+  async upsertWorkflowStep(step: WorkflowStepRecord, leaseOwner: string): Promise<WorkflowStepRecord | null>;
+  async upsertWorkflowStep(step: WorkflowStepRecord, leaseOwner?: string): Promise<WorkflowStepRecord | null> {
     const res = await this.pg.query(
       `INSERT INTO workflow_steps
        (id, job_id, parent_run_id, ordinal, call_hash, worker_name, title, node_id, prompt, schema_json,
         changes, child_run_id, status, result_json, error, usage_json, created_at, started_at, finished_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-               $17::timestamptz, $18::timestamptz, $19::timestamptz)
+       SELECT $1, $2, $3, $4::integer, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+              $17::timestamptz, $18::timestamptz, $19::timestamptz
+       WHERE $20::text IS NULL OR EXISTS (SELECT 1 FROM workflow_jobs
+         WHERE id = $2 AND status = 'running' AND lease_owner = $20 FOR SHARE)
        ON CONFLICT (job_id, ordinal) DO UPDATE SET
          call_hash = EXCLUDED.call_hash,
          worker_name = EXCLUDED.worker_name,
@@ -3186,6 +3239,8 @@ export class PgStateStore implements StateStore {
          usage_json = EXCLUDED.usage_json,
          started_at = EXCLUDED.started_at,
          finished_at = EXCLUDED.finished_at
+       WHERE $20::text IS NULL OR workflow_steps.call_hash <> EXCLUDED.call_hash
+         OR (workflow_steps.status IN ('pending', 'running') AND workflow_steps.child_run_id IS NULL)
        RETURNING *`,
       [
         step.id,
@@ -3207,9 +3262,10 @@ export class PgStateStore implements StateStore {
         step.createdAt,
         step.startedAt ?? null,
         step.finishedAt ?? null,
+        leaseOwner ?? null,
       ],
     );
-    return mapWorkflowStepRow(res.rows[0]!);
+    return res.rows[0] ? mapWorkflowStepRow(res.rows[0]) : null;
   }
 
   async getWorkflowStepByOrdinal(
@@ -3234,6 +3290,7 @@ export class PgStateStore implements StateStore {
   async updateWorkflowStep(
     id: string,
     patch: WorkflowStepPatch,
+    guard?: { callHash: string; leaseOwner: string },
   ): Promise<WorkflowStepRecord | null> {
     const sets: string[] = [];
     const params: unknown[] = [];
@@ -3261,11 +3318,45 @@ export class PgStateStore implements StateStore {
     if (patch.finishedAt !== undefined) add("finished_at", patch.finishedAt, "::timestamptz");
     if (sets.length === 0) return this.getWorkflowStepById(id);
     params.push(id);
+    let where = `id = $${params.length}`;
+    if (guard) {
+      params.push(guard.callHash, guard.leaseOwner);
+      where += ` AND call_hash = $${params.length - 1} AND status IN ('pending', 'running')
+        AND EXISTS (SELECT 1 FROM workflow_jobs WHERE id = workflow_steps.job_id
+          AND status = 'running' AND lease_owner = $${params.length} FOR SHARE)`;
+      if (patch.childRunId !== undefined) {
+        params.push(patch.childRunId);
+        where += ` AND (child_run_id IS NULL OR child_run_id = $${params.length})`;
+      }
+    }
     const res = await this.pg.query(
-      `UPDATE workflow_steps SET ${sets.join(", ")} WHERE id = $${params.length} RETURNING *`,
+      `UPDATE workflow_steps SET ${sets.join(", ")} WHERE ${where} RETURNING *`,
       params,
     );
     return res.rows[0] ? mapWorkflowStepRow(res.rows[0]) : null;
+  }
+
+  async commitWorkflowStep(input: WorkflowStepCompletion) {
+    const { step, status, usage } = input;
+    return this.pg.transaction(async (pg) => {
+      const updated = await pg.query(
+        `UPDATE workflow_steps SET status = $1, result_json = $2, error = $3,
+         usage_json = COALESCE($4, usage_json), finished_at = $5::timestamptz
+         WHERE id = $6 AND job_id = $7 AND ordinal = $8 AND call_hash = $9 AND status IN ('pending', 'running')
+         AND ($10::text IS NULL OR EXISTS (SELECT 1 FROM workflow_jobs
+           WHERE id = $7 AND status = 'running' AND lease_owner = $10 FOR SHARE))
+         RETURNING *`,
+        [status, status === "succeeded" && input.result !== undefined ? JSON.stringify(input.result) : null,
+          status === "succeeded" ? null : input.error ?? null, usage ? JSON.stringify(usage) : null,
+          input.finishedAt, step.id, step.jobId, step.ordinal, step.callHash, input.leaseOwner ?? null],
+      );
+      if (!updated.rows[0]) {
+        const current = await pg.query("SELECT * FROM workflow_steps WHERE id = $1", [step.id]);
+        return stepWinner(current.rows[0] ? mapWorkflowStepRow(current.rows[0]) : null, input);
+      }
+      const saved = mapWorkflowStepRow(updated.rows[0]);
+      return { step: saved, event: await this.insertEvent(pg, stepCompletionEvent(saved, input)) };
+    });
   }
 
   async deleteWorkflowStepsAfterOrdinal(jobId: string, ordinal: number): Promise<number> {

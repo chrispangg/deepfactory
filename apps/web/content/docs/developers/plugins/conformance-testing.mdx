@@ -18,6 +18,8 @@ The sandbox suite doesn't check folders or links. For a provider that touches th
 
 `StateStore` adapters are exercised by the SQLite/PostgreSQL suites in `packages/adapter-store-drizzle/test/`: they cover task sessions (`createSession`, `getSession`, `updateSession`, `listSessionsForTask`), `RunRecord.sessionId`, and `GateRecord.kind` in addition to the existing task-step, retry and cut-off-run contracts.
 
+Run `bun test packages/adapter-store-drizzle/test/workflow-store.test.ts` with `DEEPFACTORY_TEST_POSTGRES_URL` set to exercise both stores. Race step success against cancellation, replace a call at the same ordinal, and force an event insert to fail. Check that the losing writer publishes nothing and a failed transaction leaves the prior state and replay cursor intact.
+
 For harness adapters, also verify `buildStagedFiles` and `buildCommand` respect `withRuntimeDir(...)` for stateful adapters: [in-sandbox subagents](/docs/cloud-runs/multi-agent-orchestration#in-sandbox-subagents-shared-workspace) stage a fresh session into a unique subagent runtime directory and must not overwrite the parent's config. Adapters without `withRuntimeDir` are still accepted for ordinary runs when stateless, and refused for inline subagents.
 
 ## Example Conformance Test

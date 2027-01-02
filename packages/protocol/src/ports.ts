@@ -1359,6 +1359,28 @@ export interface WorkflowStepPatch {
   finishedAt?: string | null;
 }
 
+/** A completion and its redacted root-run event share one commit. */
+interface WorkflowCompletion {
+  finishedAt: string;
+  result?: unknown;
+  error?: string | null;
+  /** Synchronous and side effect free. Live delivery happens after commit. */
+  redactEvent?: (event: NormalizedEvent) => NormalizedEvent;
+}
+
+export interface WorkflowStepCompletion extends WorkflowCompletion {
+  step: Pick<WorkflowStepRecord, "id" | "jobId" | "ordinal" | "callHash">;
+  status: "succeeded" | "failed" | "cancelled";
+  usage?: UsageMetrics;
+  /** Executors must still own the job. Explicit cancellation can come from another server. */
+  leaseOwner?: string;
+}
+
+export type WorkflowJobCompletion = WorkflowCompletion & { jobId: string } & (
+  | { status: "completed" | "failed"; leaseOwner: string }
+  | { status: "cancelled"; leaseOwner?: never }
+);
+
 export type BenchmarkRunStatus = "running" | "completed" | "failed";
 
 export interface BenchmarkRunRecord {
@@ -2178,14 +2200,27 @@ export interface StateStore {
   claimNextWorkflowJob(leaseOwner: string, leaseTtlMs: number): Promise<WorkflowJobRecord | null>;
   renewWorkflowJobLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
   updateWorkflowJob(id: string, patch: WorkflowJobPatch): Promise<WorkflowJobRecord | null>;
+  /** Commit a job and its events, cancelling active steps first on failure or cancellation.
+   * Only the winner receives events. A previously marked cancellation can finish its cascade. */
+  commitWorkflowJob(input: WorkflowJobCompletion): Promise<{ job: WorkflowJobRecord; events: EventRecord[] } | null>;
   /** Marks every queued/running workflow job of a root run cancelled and returns the affected jobs. */
   cancelWorkflowJobsForRun(parentRunId: string, finishedAt: string): Promise<WorkflowJobRecord[]>;
   addWorkflowWorkers(workers: WorkflowWorkerRecord[]): Promise<void>;
   listWorkflowWorkers(jobId: string): Promise<WorkflowWorkerRecord[]>;
   upsertWorkflowStep(step: WorkflowStepRecord): Promise<WorkflowStepRecord>;
+  /** Executors cannot start a step after losing the lease or reopen an already settled call. */
+  upsertWorkflowStep(step: WorkflowStepRecord, leaseOwner: string): Promise<WorkflowStepRecord | null>;
   getWorkflowStepByOrdinal(jobId: string, ordinal: number): Promise<WorkflowStepRecord | null>;
   listWorkflowSteps(jobId: string): Promise<WorkflowStepRecord[]>;
-  updateWorkflowStep(id: string, patch: WorkflowStepPatch): Promise<WorkflowStepRecord | null>;
+  /** A guarded write requires the active call and lease. It cannot replace an attached child. */
+  updateWorkflowStep(
+    id: string,
+    patch: WorkflowStepPatch,
+    guard?: { callHash: string; leaseOwner: string },
+  ): Promise<WorkflowStepRecord | null>;
+  /** Return the winner for this call, or null for a missing/replaced call or lost lease.
+   * Only the writer receives the committed event. */
+  commitWorkflowStep(input: WorkflowStepCompletion): Promise<{ step: WorkflowStepRecord; event?: EventRecord } | null>;
   /** Deletes cached steps after an ordinal (a changed earlier call invalidates later replay cache). */
   deleteWorkflowStepsAfterOrdinal(jobId: string, ordinal: number): Promise<number>;
 

@@ -45,7 +45,7 @@ When a run finishes with `autoCreatePr: true`:
 4. The resulting `prUrl`, `prNumber`, `branchName`, `headSha`, and diff stats are persisted on `run.gitOutcome` and the chat links to the pull request beside **Review changes**.
 5. A board Task linked to the Run aggregates that PR into its `prRefs` (deduped by URL) alongside PRs from every other linked Agent Run or Blueprint Run and any manual `prRefs` added by API/CLI. A Task can have many linked runs and many PRs; a single Run currently produces at most one PR.
 
-Dynamic workflow child runs never push or open a pull request of their own. Each child's work reaches the root foreman's single pull request only when a `changes: "apply"` step (or `applyChanges: true` worker) merges it into the root workspace; read-only steps leave no trace there.
+Dynamic workflow child runs never push or open a pull request of their own. Each child's work reaches the root foreman's single pull request only when a `changes: "apply"` step (or `applyChanges: true` worker) merges it into the root workspace; read-only steps leave no trace there. A `workflow_step_completed` event confirms the saved step outcome. Check the root run’s `gitOutcome` for the pull request URL.
 
 If a merge left conflicts that nobody resolved, the description names the files under **Unresolved conflicts**. Look at those before you merge the pull request.
 

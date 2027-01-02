@@ -1,29 +1,28 @@
 import type {
+  EventRecord,
   NormalizedEvent,
   StateStore,
   UsageMetrics,
+  WorkflowJobCompletion,
   WorkflowJobRecord,
-  WorkflowStepPatch,
   WorkflowStepRecord,
 } from "@deepagentsdk/factory-protocol";
 
-/** Emits one workflow event on the job's root run. */
-export type WorkflowEventEmitter = (event: NormalizedEvent) => Promise<void>;
+/** Broadcast an already durable event. The store owns persistence and sequence allocation. */
+export type WorkflowEventEmitter = (record: EventRecord) => void | Promise<void>;
 
-/** What settling a step needs: persistence plus the root-run event sink. */
 export interface WorkflowStepRuntime {
   stateStore: StateStore;
-  emit: WorkflowEventEmitter;
+  publish: WorkflowEventEmitter;
+  redactEvent?: (event: NormalizedEvent) => NormalizedEvent;
 }
 
-/** What cancelling a job needs: step settlement plus child-run cancellation. */
 export interface WorkflowLifecycleRuntime extends WorkflowStepRuntime {
   cancelRun: (runId: string) => Promise<unknown>;
 }
 
 export type WorkflowStepTerminalStatus = "succeeded" | "failed" | "cancelled";
 
-const TERMINAL_STEP_STATUSES = new Set<string>(["succeeded", "failed", "cancelled"]);
 const ACTIVE_STEP_STATUSES = new Set<string>(["pending", "running"]);
 const ACTIVE_CHILD_RUN_STATUSES = new Set<string>(["queued", "running", "paused_on_gate"]);
 
@@ -34,46 +33,28 @@ export interface SettleWorkflowStepOptions extends WorkflowStepRuntime {
   error?: string | null;
   usage?: UsageMetrics;
   finishedAt?: string;
+  leaseOwner?: string;
 }
 
-/**
- * Moves one workflow step to its terminal state: persists the status/result/error/usage patch
- * and emits exactly one `workflow_step_completed` event on the root run. A step that is already
- * terminal is returned unchanged without rewriting it or emitting a duplicate event, so
- * settlement and cancellation can race or be retried safely.
- */
+async function publishCommitted(publish: WorkflowEventEmitter, record: EventRecord): Promise<void> {
+  try {
+    await publish(record);
+  } catch {
+    // A disconnected listener can replay the durable event. Continue the cancellation cascade.
+  }
+}
+
+/** Racing callers observe the same terminal row. A replaced call has no result to return. */
 export async function settleWorkflowStep(
   options: SettleWorkflowStepOptions,
 ): Promise<WorkflowStepRecord | null> {
-  const { stateStore, emit } = options;
-  const current =
-    (await stateStore.getWorkflowStepByOrdinal(options.step.jobId, options.step.ordinal)) ??
-    options.step;
-  if (TERMINAL_STEP_STATUSES.has(current.status)) return current;
-
-  const finishedAt = options.finishedAt ?? new Date().toISOString();
-  const patch: WorkflowStepPatch = {
-    status: options.status,
-    finishedAt,
-  };
-  if (options.result !== undefined) patch.result = options.result;
-  if (options.error !== undefined) patch.error = options.error;
-  if (options.usage !== undefined) patch.usage = options.usage;
-  const updated = await stateStore.updateWorkflowStep(current.id, patch);
-  if (!updated) return null;
-
-  await emit({
-    kind: "workflow_step_completed",
-    jobId: updated.jobId,
-    stepId: updated.id,
-    ordinal: updated.ordinal,
-    worker: updated.workerName,
-    status: options.status,
-    ...(updated.childRunId ? { childRunId: updated.childRunId } : {}),
-    ...(updated.error ? { error: updated.error } : {}),
-    ...(updated.usage ? { usage: updated.usage } : {}),
+  const { stateStore, publish, step, status, result, error, usage, leaseOwner, redactEvent } = options;
+  const committed = await stateStore.commitWorkflowStep({
+    step, status, result, error, usage, leaseOwner, redactEvent,
+    finishedAt: options.finishedAt ?? new Date().toISOString(),
   });
-  return updated;
+  if (committed?.event) await publishCommitted(publish, committed.event);
+  return committed?.step ?? null;
 }
 
 export interface CancelChildRunIfActiveOptions {
@@ -116,7 +97,7 @@ export interface CancelWorkflowStepsOptions extends WorkflowLifecycleRuntime {
 export async function cancelWorkflowSteps(
   options: CancelWorkflowStepsOptions,
 ): Promise<WorkflowStepRecord[]> {
-  const { stateStore, emit, cancelRun, jobId, reason } = options;
+  const { stateStore, publish, redactEvent, cancelRun, jobId, reason } = options;
   const finishedAt = options.finishedAt ?? new Date().toISOString();
   const steps = await stateStore.listWorkflowSteps(jobId);
   const latest: WorkflowStepRecord[] = [];
@@ -125,7 +106,8 @@ export async function cancelWorkflowSteps(
     if (ACTIVE_STEP_STATUSES.has(step.status)) {
       const updated = await settleWorkflowStep({
         stateStore,
-        emit,
+        publish,
+        redactEvent,
         step,
         status: "cancelled",
         error: reason,
@@ -151,68 +133,35 @@ export interface FinalizeCancelledWorkflowJobOptions extends WorkflowLifecycleRu
   finishedAt?: string;
 }
 
-/**
- * Finalizes a cancelled workflow job: flips a queued/running job to `cancelled`, cancels its
- * pending/running steps and active child runs, and emits one `workflow_job_completed` event.
- * Safe for jobs a caller already marked cancelled (root-run cancellation) and idempotent across
- * retries: already-cancelled jobs still cascade missing work but never emit a second job event.
- */
+/** Commit the job and pending step outcomes together, then notify listeners and stop live
+ * children. Retrying a cancellation also picks up children left running after an interruption. */
+export async function finishWorkflowJob(
+  runtime: WorkflowLifecycleRuntime,
+  input: WorkflowJobCompletion,
+): Promise<WorkflowJobRecord | null> {
+  const { stateStore, publish, redactEvent } = runtime;
+  const committed = await stateStore.commitWorkflowJob({ ...input, redactEvent });
+  if (!committed) return null;
+  const { job, events } = committed;
+  for (const event of events) await publishCommitted(publish, event);
+  if (job.status === input.status && (job.status === "cancelled" || job.status === "failed")) {
+    await cancelWorkflowSteps({
+      ...runtime,
+      jobId: job.id,
+      reason: input.error ?? "Workflow stopped.",
+      finishedAt: input.finishedAt,
+    });
+  }
+  return job;
+}
+
 export async function finalizeCancelledWorkflowJob(
   options: FinalizeCancelledWorkflowJobOptions,
 ): Promise<WorkflowJobRecord | null> {
-  const { stateStore, emit, cancelRun, job } = options;
-  const reason = options.reason ?? "Workflow job was cancelled.";
-  const finishedAt = options.finishedAt ?? new Date().toISOString();
-  const current = await stateStore.getWorkflowJob(job.id);
-  if (!current) return null;
-  if (current.status === "completed" || current.status === "failed") return current;
-
-  const wasAlreadyCancelled = current.status === "cancelled";
-  let updated = current;
-  if (current.status === "queued" || current.status === "running") {
-    updated =
-      (await stateStore.updateWorkflowJob(current.id, {
-        status: "cancelled",
-        finishedAt,
-        updatedAt: finishedAt,
-        leaseOwner: null,
-        leaseExpiresAt: null,
-      })) ?? current;
-  }
-
-  await cancelWorkflowSteps({
-    stateStore,
-    emit,
-    cancelRun,
-    jobId: current.id,
-    reason,
-    finishedAt,
+  return finishWorkflowJob(options, {
+    jobId: options.job.id,
+    status: "cancelled",
+    error: options.reason ?? "Workflow job was cancelled.",
+    finishedAt: options.finishedAt ?? new Date().toISOString(),
   });
-
-  const alreadyEmitted = wasAlreadyCancelled
-    ? await hasCancelledJobCompletedEvent(stateStore, current.parentRunId, current.id)
-    : false;
-  if (!alreadyEmitted) {
-    await emit({
-      kind: "workflow_job_completed",
-      jobId: current.id,
-      status: "cancelled",
-      error: reason,
-    });
-  }
-  return updated;
-}
-
-async function hasCancelledJobCompletedEvent(
-  stateStore: StateStore,
-  runId: string,
-  jobId: string,
-): Promise<boolean> {
-  const events = await stateStore.listEvents({ runId });
-  return events.some(
-    (record) =>
-      record.event.kind === "workflow_job_completed" &&
-      record.event.jobId === jobId &&
-      record.event.status === "cancelled",
-  );
 }

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   ArtifactStore,
   CodeForgeAdapter,
+  EventRecord,
   FactoryResolution,
   FactorySnapshotRecord,
   FactorySource,
@@ -115,7 +116,7 @@ import {
 } from "./task-run-sync.ts";
 import { TASK_LIMIT_REACHED } from "./task-limit.ts";
 import { describeUnknownPrice, UsageLimits } from "./usage-limits.ts";
-import { finalizeCancelledWorkflowJob } from "./workflow-lifecycle.ts";
+import { finalizeCancelledWorkflowJob, type WorkflowLifecycleRuntime } from "./workflow-lifecycle.ts";
 import {
   normalizeAllowedWritePaths,
   FactoryLibrary,
@@ -845,6 +846,16 @@ export class CloudAgentRunEngine {
     await this.emit(runId, event);
   }
 
+  /** Workflow completions are persisted by the same transaction as their terminal rows. */
+  workflowLifecycleFor(runId: string): WorkflowLifecycleRuntime {
+    return {
+      stateStore: this.stateStore,
+      redactEvent: (event) => this.activeRedactors.get(runId)?.redactEvent(event) ?? event,
+      publish: (record) => this.publishRunEvent(runId, record),
+      cancelRun: (childRunId) => this.cancelRun(childRunId),
+    };
+  }
+
   setTaskUpdatedCallback(fn: TaskUpdatedCallback | undefined): void {
     this.onTaskUpdated = fn;
   }
@@ -1280,13 +1291,10 @@ export class CloudAgentRunEngine {
    * Emits workflow step/job completion events so SSE viewers see the cascade.
    */
   private async cancelWorkflowJobsForRoot(runId: string, at: string): Promise<void> {
-    const jobs = await this.stateStore.cancelWorkflowJobsForRun(runId, at);
-    const runtime = {
-      stateStore: this.stateStore,
-      emit: (event: NormalizedEvent) => this.emit(runId, event),
-      cancelRun: (childRunId: string) => this.cancelRun(childRunId),
-    };
+    const jobs = await this.stateStore.listWorkflowJobsForRun(runId);
+    const runtime = this.workflowLifecycleFor(runId);
     for (const job of jobs) {
+      if (job.status === "completed" || job.status === "failed") continue;
       await finalizeCancelledWorkflowJob({
         ...runtime,
         job,
@@ -4337,9 +4345,13 @@ export class CloudAgentRunEngine {
       event: safeEvent,
       ts: new Date().toISOString(),
     });
-    this.onRunEvent?.(runId, safeEvent, {
-      ...(meta?.blueprintRunId ? { blueprintRunId: meta.blueprintRunId } : {}),
-      ...(meta?.stageName ? { stageName: meta.stageName } : {}),
+    this.publishRunEvent(runId, rec);
+  }
+
+  private publishRunEvent(runId: string, rec: EventRecord): void {
+    this.onRunEvent?.(runId, rec.event, {
+      ...(rec.blueprintRunId ? { blueprintRunId: rec.blueprintRunId } : {}),
+      ...(rec.stageName ? { stageName: rec.stageName } : {}),
       seq: rec.seq,
     });
   }

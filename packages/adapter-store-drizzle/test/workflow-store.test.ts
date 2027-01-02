@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SQL } from "bun";
+import { Database } from "bun:sqlite";
 import type { StateStore } from "@deepagentsdk/factory-protocol";
 import { connectPgStateStore, SqliteStateStore } from "../src/index.ts";
 
@@ -15,13 +16,20 @@ afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()!();
 });
 
-async function openStore(database: (typeof DATABASES)[number]): Promise<StateStore> {
+async function openStore(database: (typeof DATABASES)[number]): Promise<{
+  store: StateStore;
+  exec: (query: string) => Promise<void>;
+}> {
   if (database === "sqlite") {
     const dir = mkdtempSync(join(tmpdir(), "deepfactory-workflow-store-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-    const store = new SqliteStateStore(join(dir, "state.db"));
+    const path = join(dir, "state.db");
+    const store = new SqliteStateStore(path);
     cleanups.push(() => store.close());
-    return store;
+    return { store, exec: async (query: string) => {
+      using db = new Database(path);
+      db.exec(query);
+    } };
   }
   const dbName = `workflows_${randomUUID().replaceAll("-", "")}`;
   const admin = new SQL(POSTGRES_URL!);
@@ -32,14 +40,128 @@ async function openStore(database: (typeof DATABASES)[number]): Promise<StateSto
     await admin.unsafe(`DROP DATABASE ${dbName} WITH (FORCE)`);
     await admin.close();
   });
-  const store = await connectPgStateStore(url.toString());
+  const store = await connectPgStateStore(url.toString(), { notifyChannel: "workflow_events" });
   cleanups.push(() => store.close());
-  return store;
+  return { store, exec: async (query: string) => {
+    const db = new SQL(url.toString());
+    try {
+      await db.unsafe(query);
+    } finally {
+      await db.close();
+    }
+  } };
+}
+
+const at = "2026-01-01T00:00:00.000Z";
+async function runningJob(store: StateStore, jobId: string) {
+  await store.createWorkflowJob({
+    id: jobId, parentRunId: "root", planRevision: 1, script: "return 1;", createdAt: at,
+  });
+  await store.claimNextWorkflowJob("executor", 60_000);
+  return store.upsertWorkflowStep({
+    id: `step-${jobId}`, jobId, ordinal: 0, callHash: "A", parentRunId: "root", workerName: "reviewer",
+    prompt: "Review", changes: "none", status: "running", createdAt: at,
+  });
 }
 
 describe.each(DATABASES)("workflow storage (%s)", (database) => {
+  test("one active call wins, including across replacement, cancellation and lease loss", async () => {
+    const { store } = await openStore(database);
+    const step = await runningJob(store, "race");
+    const input = { step, leaseOwner: "executor", finishedAt: at, status: "succeeded" as const, result: "ok" };
+    expect(await store.commitWorkflowStep({ ...input, leaseOwner: "old" })).toBeNull();
+    expect(await store.upsertWorkflowStep({ ...step, callHash: "B" }, "old")).toBeNull();
+    const replacement = (await store.upsertWorkflowStep({ ...step, callHash: "B" }, "executor"))!;
+    expect(await store.commitWorkflowStep(input)).toBeNull();
+    const guard = { callHash: replacement.callHash, leaseOwner: "executor" };
+    const attach = (childRunId: string, expected = guard) =>
+      store.updateWorkflowStep(step.id, { childRunId, status: "running" }, expected);
+    expect(await attach("stale", { ...guard, callHash: step.callHash })).toBeNull();
+    expect(await attach("stale", { ...guard, leaseOwner: "old" })).toBeNull();
+    expect(await store.getWorkflowStepByOrdinal(step.jobId, 0)).toEqual(replacement);
+    expect((await attach("active"))?.childRunId).toBe("active");
+    expect(await attach("duplicate")).toBeNull();
+    const results = await Promise.all([
+      store.commitWorkflowStep({ ...input, step: replacement }),
+      store.commitWorkflowStep({ step: replacement, status: "cancelled", error: "stop", finishedAt: at }),
+    ]);
+    const winner = (await store.getWorkflowStepByOrdinal(step.jobId, 0))!;
+    expect(results.map((result) => result?.step)).toEqual([winner, winner]);
+    expect(results.filter((result) => result?.event)).toHaveLength(1);
+    expect(await attach("active")).toBeNull();
+    expect(await store.upsertWorkflowStep(replacement, "executor")).toBeNull();
+    expect(winner.result).toBe(winner.status === "succeeded" ? "ok" : undefined);
+    expect(winner.error).toBe(winner.status === "cancelled" ? "stop" : undefined);
+    const events = await store.listEvents({ runId: "root" });
+    expect(events).toHaveLength(1);
+    expect(events[0]!.event).toMatchObject({
+      kind: "workflow_step_completed", status: winner.status, childRunId: "active",
+    });
+  }, 30_000);
+
+  test("failed event insert rolls back the step, job and earlier events in the transaction", async () => {
+    const { store, exec } = await openStore(database);
+    const step = await runningJob(store, "rollback");
+    // Reject a second event on the root. A job cancellation writes the step first.
+    await exec("CREATE UNIQUE INDEX one_event ON events(run_id)");
+    const cancel = { jobId: step.jobId, status: "cancelled" as const, error: "stop", finishedAt: at };
+    await expect(store.commitWorkflowJob(cancel)).rejects.toThrow();
+    expect((await store.getWorkflowJob(step.jobId))?.status).toBe("running");
+    expect(await store.getWorkflowStepByOrdinal(step.jobId, 0)).toEqual(step);
+    expect(await store.listEvents({ runId: "root" })).toHaveLength(0);
+    await store.appendEvent({ runId: "root", event: { kind: "assistant_text", text: "start" }, ts: at });
+    const success = { step, status: "succeeded" as const, finishedAt: at, result: "ok" };
+    await expect(store.commitWorkflowStep(success)).rejects.toThrow();
+    expect(await store.getWorkflowStepByOrdinal(step.jobId, 0)).toEqual(step);
+    await exec("DROP INDEX one_event");
+    const commits = await Promise.all([store.commitWorkflowJob(cancel), store.commitWorkflowJob(cancel)]);
+    expect(commits.flatMap((commit) => commit!.events).map((event) => event.seq)).toEqual([2, 3]);
+    expect((await store.commitWorkflowStep(success))?.step.status).toBe("cancelled");
+    expect(await store.upsertWorkflowStep({ ...step, id: "late", ordinal: 1 }, "executor")).toBeNull();
+    expect((await store.listEvents({ runId: "root" })).map(({ event }) => event.kind))
+      .toEqual(["assistant_text", "workflow_step_completed", "workflow_job_completed"]);
+  }, 30_000);
+
+  test("job completion honors the lease and can resume a previous root cancellation once", async () => {
+    const { store, exec } = await openStore(database);
+    const step = await runningJob(store, "finish");
+    const done = { jobId: step.jobId, status: "completed" as const, finishedAt: at, result: "ok" };
+    expect((await store.commitWorkflowJob({ ...done, leaseOwner: "old" }))?.events).toEqual([]);
+    await store.commitWorkflowStep({ step, status: "succeeded", finishedAt: at });
+    const job = await store.commitWorkflowJob({ ...done, leaseOwner: "executor" });
+    expect(job?.job).toMatchObject({ status: "completed", result: "ok" });
+    expect(job?.events).toHaveLength(1);
+    const cancel = { jobId: step.jobId, status: "cancelled" as const, finishedAt: at };
+    expect((await store.commitWorkflowJob(cancel))?.job).toEqual(job!.job);
+    await runningJob(store, "resume");
+    await store.cancelWorkflowJobsForRun("root", at);
+    const resume = { ...cancel, jobId: "resume" };
+    const commits = await Promise.all([store.commitWorkflowJob(resume), store.commitWorkflowJob(resume)]);
+    expect(commits.flatMap((commit) => commit!.events).map(({ event }) => event.kind))
+      .toEqual(["workflow_step_completed", "workflow_job_completed"]);
+    if (database === "postgres") {
+      await exec("UPDATE events SET payload = to_jsonb(payload::text) WHERE kind = 'workflow_job_completed'");
+      expect((await store.commitWorkflowJob(resume))?.events).toEqual([]);
+    }
+    expect(await store.listEvents({ runId: "root" })).toHaveLength(4);
+  }, 30_000);
+
+  test("parallel completions share a replay cursor with ordinary run output", async () => {
+    const { store } = await openStore(database);
+    const first = await runningJob(store, "parallel");
+    const second = await store.upsertWorkflowStep({ ...first, ordinal: 1, id: "other" });
+    const results = await Promise.all([
+      ...[first, second].map(async (step) => (await store.commitWorkflowStep({
+        step, status: "succeeded", leaseOwner: "executor", finishedAt: at,
+      }))!.event!),
+      store.appendEvent({ runId: "root", event: { kind: "assistant_text", text: "log" }, ts: at }),
+    ]);
+    expect(results.map((event) => event.seq).sort()).toEqual([1, 2, 3]);
+    expect((await store.listEvents({ runId: "root", afterSeq: 1 })).map(({ seq }) => seq)).toEqual([2, 3]);
+  }, 30_000);
+
   test("creates, lists, updates jobs and workers idempotently", async () => {
-    const store = await openStore(database);
+    const { store } = await openStore(database);
     const graph = {
       phases: [{ id: "review", title: "Fan-out review" }],
       nodes: [{ id: "review", worker: "reviewer", title: "Review", phase: "review" }],
@@ -126,7 +248,7 @@ describe.each(DATABASES)("workflow storage (%s)", (database) => {
   });
 
   test("upserts steps by ordinal, updates them and invalidates later cached ordinals", async () => {
-    const store = await openStore(database);
+    const { store } = await openStore(database);
     await store.createWorkflowJob({
       id: "wfj_steps",
       parentRunId: "run-root",
@@ -205,7 +327,7 @@ describe.each(DATABASES)("workflow storage (%s)", (database) => {
   });
 
   test("claims queued jobs, renews leases, reclaims expired leases and cancels for a run", async () => {
-    const store = await openStore(database);
+    const { store } = await openStore(database);
     await store.createWorkflowJob({
       id: "wfj_claim",
       parentRunId: "run-root",

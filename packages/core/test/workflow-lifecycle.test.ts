@@ -3,11 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SqliteStateStore } from "@deepagentsdk/factory-adapter-store-drizzle";
-import type { NormalizedEvent, RunRecord, WorkflowStepRecord } from "@deepagentsdk/factory-protocol";
+import type { EventRecord, NormalizedEvent, RunRecord, WorkflowStepRecord } from "@deepagentsdk/factory-protocol";
 import {
   cancelChildRunIfActive,
   cancelWorkflowSteps,
   finalizeCancelledWorkflowJob,
+  SecretRedactor,
   settleWorkflowStep,
 } from "../src/index.ts";
 
@@ -27,10 +28,7 @@ async function setup() {
   await createRun(store, ROOT_ID, { workerName: "foreman", status: "running" });
 
   const events: NormalizedEvent[] = [];
-  const emit = async (event: NormalizedEvent) => {
-    events.push(event);
-    await store.appendEvent({ runId: ROOT_ID, event, ts: new Date().toISOString() });
-  };
+  const publish = ({ event }: EventRecord) => { events.push(event); };
   const cancelCalls: string[] = [];
   const cancelRun = async (runId: string): Promise<RunRecord> => {
     cancelCalls.push(runId);
@@ -39,7 +37,7 @@ async function setup() {
     await store.updateRun(runId, { status: "cancelled" });
     return { ...run, status: "cancelled" };
   };
-  return { store, events, emit, cancelCalls, cancelRun };
+  return { store, events, publish, cancelCalls, cancelRun };
 }
 
 async function createRun(
@@ -108,8 +106,86 @@ async function createStep(
 }
 
 describe("workflow lifecycle policy", () => {
+  test("completion events are redacted before replay and live delivery", async () => {
+    const { store, publish, events, cancelRun } = await setup();
+    const secret = "workflow-sensitive-value";
+    const redactor = new SecretRedactor({ TOKEN: secret });
+    await createJob(store, "redact");
+    await createStep(store, "redact", 0, { workerName: secret });
+    await finalizeCancelledWorkflowJob({
+      stateStore: store, publish, cancelRun,
+      redactEvent: (event) => redactor.redactEvent(event),
+      job: (await store.getWorkflowJob("redact"))!,
+      reason: `Failure containing ${secret}`,
+    });
+    expect(events).toHaveLength(2);
+    expect(JSON.stringify(events)).not.toContain(secret);
+    expect((await store.listEvents({ runId: ROOT_ID })).map(({ event }) => event)).toEqual(events);
+  });
+
+  test("concurrent step outcomes have one durable winner and one live notification", async () => {
+    const { store, events, publish } = await setup();
+    await createJob(store, "race");
+    const step = await createStep(store, "race", 0);
+    const input = { stateStore: store, publish, step };
+    const results = await Promise.all([
+      settleWorkflowStep({ ...input, status: "succeeded", result: "ok" }),
+      settleWorkflowStep({ ...input, status: "cancelled", error: "stop" }),
+    ]);
+    const winner = await store.getWorkflowStepByOrdinal("race", 0);
+    const durable = await store.listEvents({ runId: ROOT_ID });
+    expect(durable).toHaveLength(1);
+    expect(durable[0]!.event).toMatchObject({ kind: "workflow_step_completed", status: winner!.status });
+    expect(events).toEqual([durable[0]!.event]);
+    expect(results).toEqual([winner, winner]);
+    expect(winner!.result).toBe(winner!.status === "succeeded" ? "ok" : undefined);
+    expect(winner!.error).toBe(winner!.status === "cancelled" ? "stop" : undefined);
+  });
+
+  test("a stale result cannot finish a replacement call at the same ordinal", async () => {
+    const { store, publish } = await setup();
+    await createJob(store, "replace");
+    const step = await createStep(store, "replace", 0);
+    const replacement = await createStep(store, "replace", 0, { callHash: "different" });
+    expect(await settleWorkflowStep({
+      stateStore: store, publish, step, status: "succeeded", result: "old",
+    })).toBeNull();
+    expect(await store.getWorkflowStepByOrdinal("replace", 0)).toEqual(replacement);
+    expect(await store.listEvents({ runId: ROOT_ID })).toHaveLength(0);
+  });
+
+  test("a failed live notification cannot lose the durable event or duplicate it on retry", async () => {
+    const { store } = await setup();
+    await createJob(store, "interrupt");
+    const step = await createStep(store, "interrupt", 0);
+    const input = {
+      stateStore: store,
+      publish: async () => { throw new Error("listener disconnected"); },
+      step,
+      status: "succeeded" as const,
+      result: "ok",
+    };
+    expect((await settleWorkflowStep(input))?.result).toBe("ok");
+    expect((await settleWorkflowStep(input))?.result).toBe("ok");
+    expect(await store.listEvents({ runId: ROOT_ID })).toHaveLength(1);
+  });
+
+  test("concurrent job cancellations commit step events in order before one job event", async () => {
+    const { store, events, publish, cancelRun } = await setup();
+    await createJob(store, "cancel");
+    await createStep(store, "cancel", 1);
+    await createStep(store, "cancel", 0);
+    const job = (await store.getWorkflowJob("cancel"))!;
+    const input = { stateStore: store, publish, cancelRun, job };
+    await Promise.all([finalizeCancelledWorkflowJob(input), finalizeCancelledWorkflowJob(input)]);
+    const durable = await store.listEvents({ runId: ROOT_ID });
+    expect(durable.map(({ event }) => event.kind === "workflow_step_completed" ? event.ordinal : event.kind))
+      .toEqual([0, 1, "workflow_job_completed"]);
+    expect(events).toEqual(durable.map(({ event }) => event));
+  });
+
   test("settles a step once, persists result/error/usage and never double-emits", async () => {
-    const { store, events, emit } = await setup();
+    const { store, events, publish } = await setup();
     const jobId = "wfj_settle01";
     await createJob(store, jobId);
     await createRun(store, "run-child-ok", { status: "succeeded", parentRunId: ROOT_ID });
@@ -118,7 +194,7 @@ describe("workflow lifecycle policy", () => {
 
     const succeeded = await settleWorkflowStep({
       stateStore: store,
-      emit,
+      publish,
       step: running,
       status: "succeeded",
       result: { verdict: "approve" },
@@ -146,7 +222,7 @@ describe("workflow lifecycle policy", () => {
     // A later settlement of the same terminal step is a no-op: status/result stay and no second event.
     const duplicate = await settleWorkflowStep({
       stateStore: store,
-      emit,
+      publish,
       step: succeeded!,
       status: "failed",
       error: "too late",
@@ -158,7 +234,7 @@ describe("workflow lifecycle policy", () => {
     const runningFailure = await createStep(store, jobId, 1);
     const failed = await settleWorkflowStep({
       stateStore: store,
-      emit,
+      publish,
       step: runningFailure,
       status: "failed",
       error: "child failed",
@@ -181,7 +257,7 @@ describe("workflow lifecycle policy", () => {
   });
 
   test("cancels pending and running steps with or without a child run, cascading only active children", async () => {
-    const { store, events, emit, cancelCalls, cancelRun } = await setup();
+    const { store, events, publish, cancelCalls, cancelRun } = await setup();
     const jobId = "wfj_cancel_steps";
     await createJob(store, jobId);
     await createRun(store, "run-child-active", { status: "running", parentRunId: ROOT_ID });
@@ -199,7 +275,7 @@ describe("workflow lifecycle policy", () => {
 
     const steps = await cancelWorkflowSteps({
       stateStore: store,
-      emit,
+      publish,
       cancelRun,
       jobId,
       reason: "Cancelled by the foreman.",
@@ -256,7 +332,7 @@ describe("workflow lifecycle policy", () => {
     // Retrying cancellation emits nothing new and does not cancel finished/active children again.
     await cancelWorkflowSteps({
       stateStore: store,
-      emit,
+      publish,
       cancelRun,
       jobId,
       reason: "Cancelled again.",
@@ -306,7 +382,7 @@ describe("workflow lifecycle policy", () => {
   });
 
   test("finalizes a cancelled job once: updates job, cascades steps/children, emits job completion", async () => {
-    const { store, events, emit, cancelCalls, cancelRun } = await setup();
+    const { store, events, publish, cancelCalls, cancelRun } = await setup();
     const jobId = "wfj_finalize01";
     await createJob(store, jobId);
     const job = (await store.getWorkflowJob(jobId))!;
@@ -316,7 +392,7 @@ describe("workflow lifecycle policy", () => {
 
     const finalizing = {
       stateStore: store,
-      emit,
+      publish,
       cancelRun,
       job,
       reason: "Cancelled by the foreman.",
@@ -364,7 +440,7 @@ describe("workflow lifecycle policy", () => {
     const before = events.length;
     await finalizeCancelledWorkflowJob({
       stateStore: store,
-      emit,
+      publish,
       cancelRun,
       job: rootJob,
       reason: "The root run was cancelled.",
@@ -377,7 +453,7 @@ describe("workflow lifecycle policy", () => {
     ]);
     await finalizeCancelledWorkflowJob({
       stateStore: store,
-      emit,
+      publish,
       cancelRun,
       job: (await store.getWorkflowJob(rootJobId))!,
       reason: "The root run was cancelled.",
