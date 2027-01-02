@@ -55,7 +55,17 @@ function repoLabel(run: RunRecord): string | undefined {
 }
 
 function formatCost(costUsd: number): string {
-  return `$${costUsd.toFixed(costUsd < 0.01 ? 4 : 2)}`;
+  return `$${costUsd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+}
+
+/** `inputTokens` already includes cached input, so split it without counting it twice. */
+function formatRunTokens(usage: { inputTokens: number; outputTokens: number; cachedInputTokens?: number }): string {
+  const cached = Math.min(usage.inputTokens, Math.max(0, usage.cachedInputTokens ?? 0));
+  if (usage.cachedInputTokens !== undefined) {
+    const uncached = Math.max(0, usage.inputTokens - cached);
+    return `${uncached.toLocaleString()} uncached in, ${cached.toLocaleString()} cached in, ${usage.outputTokens.toLocaleString()} out`;
+  }
+  return `${usage.inputTokens.toLocaleString()} in, ${usage.outputTokens.toLocaleString()} out`;
 }
 
 function ofLimit(used: number, limit: number | undefined, format: (value: number) => string) {
@@ -221,8 +231,7 @@ export function DetailsPanel({
           </Row>
           <Row label="Time">{Number.isFinite(duration) ? formatDuration(duration) : undefined}</Row>
           <Row label="Tokens">
-            {usage &&
-              `${usage.inputTokens.toLocaleString()} in, ${usage.outputTokens.toLocaleString()} out`}
+            {usage && formatRunTokens(usage)}
           </Row>
           <Row label="Cost">{usage?.costUsd !== undefined && formatCost(usage.costUsd)}</Row>
           <Row label="Agent">

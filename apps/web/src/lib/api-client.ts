@@ -33,6 +33,8 @@ import type {
   ProviderRemoveResponse,
   ProvidersListResponse,
   ProviderTestResponse,
+  BudgetSettingsResponse,
+  BudgetSettingsUpdateRequest,
   RepoFactoryCheck,
   RepoSecretMutationResponse,
   RepoSecretsListResponse,
@@ -955,6 +957,18 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(body),
     }),
+  // Server budgets & limits (/api/v1/settings/budgets, admin-only)
+  getBudgetSettings: () => requestJson<BudgetSettingsResponse>("/api/v1/settings/budgets"),
+  saveBudgetSettings: (body: BudgetSettingsUpdateRequest) =>
+    requestJson<BudgetSettingsResponse>("/api/v1/settings/budgets", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  resetBudgetSettings: (expectedVersion: number) =>
+    requestJson<BudgetSettingsResponse>(
+      `/api/v1/settings/budgets?expectedVersion=${expectedVersion}`,
+      { method: "DELETE" },
+    ),
   getOnboarding: () => requestJson<OnboardingStatus>("/api/v1/onboarding"),
   putOnboarding: (body: OnboardingUpdateRequest) =>
     requestJson<OnboardingStatus>("/api/v1/onboarding", {
