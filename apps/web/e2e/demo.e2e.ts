@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { unpack } from "../../../demo/recording";
-import { expect, expectNoSidewaysScroll, homeContent, type Page, test as base } from "./fixtures";
+import { expect, expectNoSidewaysScroll, expectRunAgent, homeContent, type Page, test as base } from "./fixtures";
 import { DEMO_URL } from "./servers";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
@@ -80,7 +80,7 @@ test("names the agent that was recorded, as a server would", async ({ page }) =>
   }
   await expect(page.getByRole("form", { name: "New run" })).toContainText(`Uses ${name}.`);
   await openChat(page, tapes.done.prompt);
-  await expect(page.getByRole("region", { name: "Chat" })).toContainText(`Agent: ${name}`);
+  await expectRunAgent(page, name);
   await page.goto("/demo/settings/admin/analytics");
   await expect(page.getByText(name).first()).toBeVisible();
 });

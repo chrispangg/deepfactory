@@ -2,6 +2,7 @@ import type { APIRequestContext, Locator } from "@playwright/test";
 import { getSampleRunDetail } from "../src/lib/sample-data";
 import {
   expect,
+  launchControl,
   expectNoSidewaysScroll,
   openHomeDrawer,
   type Page,
@@ -15,6 +16,14 @@ const messageBox = (page: Page) => page.getByRole("form", { name: "Message" }).g
 async function openSessions(page: Page, isMobile: boolean) {
   if (isMobile) await page.getByRole("button", { name: /^Sessions/ }).click();
   return page.getByRole("navigation", { name: "Workflow sessions" });
+}
+
+async function expectChildLink(page: Page, transcript: Locator, href: string) {
+  const simple = await page.locator('[data-workspace-view="simple"]').isVisible();
+  if (simple) await page.getByRole("button", { name: "Details", exact: true }).click();
+  const context = simple ? page.getByRole("region", { name: "Details", exact: true }) : transcript;
+  await expect(context.getByRole("link", { name: /Open full child run/ })).toHaveAttribute("href", href);
+  if (simple) await page.keyboard.press("Escape");
 }
 
 const messages = (page: Page) => page.getByRole("region", { name: "Messages" });
@@ -321,10 +330,7 @@ test.describe("sample data", () => {
       "Reviewed auth guardrails and found one medium-severity issue.",
     );
     await expect(transcript.getByText("Structured final result (JSON)")).toBeVisible();
-    await expect(transcript.getByRole("link", { name: /Open full child run/ })).toHaveAttribute(
-      "href",
-      "/chat?id=run_01j9wf_child_001",
-    );
+    await expectChildLink(page, transcript, "/chat?id=run_01j9wf_child_001");
     await expect(messageBox(page)).toHaveCount(0);
     await expect(page.getByText("Read-only session")).toBeVisible();
     await expectNoSidewaysScroll(page);
@@ -615,7 +621,7 @@ test.describe("sample data", () => {
     if (isMobile) {
       await expect(sidebar).toBeHidden();
       await page.getByRole("link", { name: "All runs" }).click();
-      await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+      await expect(launchControl(page)).toBeVisible();
       return;
     }
     const failed = sidebar.getByRole("link", { name: /^Harden Stripe/ });
@@ -878,10 +884,7 @@ test.describe("live", () => {
     const transcript = page.getByRole("region", { name: "Workflow transcript: Review auth.ts" });
     await expect(transcript).toBeVisible();
     await expect(transcript).toContainText("Child run for workflow link");
-    await expect(transcript.getByRole("link", { name: /Open full child run/ })).toHaveAttribute(
-      "href",
-      `/chat?id=${childId}`,
-    );
+    await expectChildLink(page, transcript, `/chat?id=${childId}`);
     await expectNoSidewaysScroll(page);
 
     status = "completed";

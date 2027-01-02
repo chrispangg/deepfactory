@@ -3,7 +3,7 @@ import type {
   RunFactoryResponse,
   BlueprintRunDetailResponse,
 } from "../src/types/api";
-import { expect, expectNoSidewaysScroll, test } from "./fixtures";
+import { expect, expectNoSidewaysScroll, openRunAction, test } from "./fixtures";
 
 /** Builds a realistic 32-stage nested grouped Blueprint matching the large-blueprint design. */
 function build32StageFixture(): {
@@ -459,7 +459,7 @@ test("4-stage Blueprint run shows pinned Blueprint and read-only Factory files",
   const { task } = (await res.json()) as { task: { id: string } };
 
   await page.goto(`/chat?id=${task.id}`);
-  await page.getByRole("button", { name: "Blueprint", exact: true }).click();
+  await openRunAction(page, "Blueprint");
 
   const panel = page.getByRole("complementary", { name: "Factory panel" });
   await expect(panel).toBeVisible();
@@ -558,7 +558,7 @@ test("32-stage grouped Blueprint run shows pinned repo commit, groups, send-back
   await page.goto(`/chat?id=${detail.task.id}`);
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Add saved carts");
 
-  await page.getByRole("button", { name: "Blueprint", exact: true }).click();
+  await openRunAction(page, "Blueprint");
   const panel = page.getByRole("complementary", { name: "Factory panel" });
   await expect(panel).toBeVisible();
   await expect(panel.getByText("acme/shop")).toBeVisible();
@@ -628,7 +628,7 @@ test("standalone run opens pinned Factory files and Blueprint", async ({ page, r
   const { run } = (await res.json()) as { run: { id: string } };
 
   await page.goto(`/chat?id=${run.id}`);
-  await page.getByRole("button", { name: "Factory", exact: true }).click();
+  await openRunAction(page, "Factory");
 
   const panel = page.getByRole("complementary", { name: "Factory panel" });
   await expect(panel).toBeVisible();
@@ -721,7 +721,7 @@ test("edit repo factory files, preview diff, reject invalid edits, and open a PR
   });
 
   await page.goto(`/chat?id=${detail.task.id}`);
-  await page.getByRole("button", { name: "Blueprint", exact: true }).click();
+  await openRunAction(page, "Blueprint");
   const panel = page.getByRole("complementary", { name: "Factory panel" });
   await panel.getByRole("tab", { name: "Factory files" }).click();
 
@@ -905,7 +905,7 @@ test("handles concurrent edit conflict, main merge conflict reload, and token pe
   });
 
   await page.goto(`/chat?id=${detail.task.id}`);
-  await page.getByRole("button", { name: "Blueprint", exact: true }).click();
+  await openRunAction(page, "Blueprint");
   const panel = page.getByRole("complementary", { name: "Factory panel" });
   await panel.getByRole("tab", { name: "Factory files" }).click();
 
@@ -1001,7 +1001,7 @@ test("viewer account stays read-only on a repo-backed run", async ({ page }) => 
   });
 
   await page.goto(`/chat?id=${detail.task.id}`);
-  await page.getByRole("button", { name: "Blueprint", exact: true }).click();
+  await openRunAction(page, "Blueprint");
   const panel = page.getByRole("complementary", { name: "Factory panel" });
   await panel.getByRole("tab", { name: "Factory files" }).click();
   await expect(panel.getByText("Read-only", { exact: true })).toBeVisible();

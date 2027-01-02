@@ -51,6 +51,8 @@ export interface RequestItem {
   title: string;
   state: RequestState;
   runIds: string[];
+  /** Repository name for the inbox, when the run has a repository. */
+  repository?: string;
   blueprintRunId?: string;
   /** The approval that has been open the longest. */
   gate?: GateRecord;
@@ -240,6 +242,7 @@ function buildItem(
     title: input.title,
     state,
     runIds: runs.map((r) => r.id),
+    repository: runs.find((run) => run.repoSpec?.name)?.repoSpec?.name,
     blueprintRunId: input.blueprintRunId,
     gate: gates[0],
     gates,

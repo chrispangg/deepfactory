@@ -24,6 +24,7 @@ import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { WorkspaceHeading } from "@/components/workspace-heading";
 import { factoryDocumentRawUrl } from "@/lib/api-client";
 import { formatAge } from "@/lib/requests";
 import { useLiveClock } from "@/lib/use-live-clock";
@@ -123,6 +124,7 @@ function ProvenanceBadge({ authorKind }: { authorKind: LibraryDocumentAuthorKind
 }
 
 export function WorkspaceLibraryPanel({
+  asPage,
   factoryId,
   documents,
   documentsRevision,
@@ -134,6 +136,7 @@ export function WorkspaceLibraryPanel({
   onDeleteDocument,
   onRollbackDocument,
 }: {
+  asPage: boolean;
   factoryId: string;
   documents: LibraryDocumentRecord[];
   documentsRevision: number;
@@ -1073,6 +1076,84 @@ export function WorkspaceLibraryPanel({
   }
 
   // Structured Taxonomy Browser View
+  const newDocument = canWrite && (
+    <Button
+      type="button"
+      size={asPage ? "lg" : "xs"}
+      variant={asPage ? "signal" : "outline"}
+      onClick={() => openCreateForm("docs/")}
+      className={asPage ? "font-sans text-[13px] font-semibold" : "font-mono text-[11px]"}
+    >
+      <Plus className="size-3" aria-hidden />
+      New document
+    </Button>
+  );
+  const browseNotice = notice && (
+    <div
+      role={notice.kind === "error" ? "alert" : "status"}
+      className={cn(
+        "flex items-start justify-between gap-2 rounded-md border px-3 py-2 font-mono text-xs",
+        notice.kind === "ok"
+          ? "border-status-ok/40 bg-status-ok-surface text-status-ok"
+          : "border-status-fail/50 bg-status-fail-surface text-status-fail",
+      )}
+    >
+      <span>{notice.message}</span>
+      <button
+        type="button"
+        aria-label="Dismiss Library notice"
+        onClick={() => setNotice(null)}
+        className="shrink-0 hover:text-foreground"
+      >
+        <X className="size-3.5" />
+      </button>
+    </div>
+  );
+  if (asPage) {
+    return (
+      <div className="px-4 pt-5 pb-8 sm:px-6 sm:pt-10 lg:pt-16">
+        <WorkspaceHeading title="Library" className="pb-4">
+          {newDocument}
+        </WorkspaceHeading>
+        {browseNotice}
+        {documents.length ? (
+          <ul aria-label="Factory documents" className="divide-y divide-border border-t border-border">
+            {documents.map((doc) => (
+              <li key={doc.id}>
+                <button
+                  type="button"
+                  onClick={() => openDocument(doc)}
+                  title={doc.path}
+                  className="flex w-full items-center gap-3 py-4 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset sm:gap-4 sm:py-5"
+                >
+                  <DocIcon doc={doc} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-mono text-sm font-medium">
+                      {doc.path.split("/").at(-1)}
+                    </span>
+                    <span className="mt-1 block truncate text-xs text-muted-foreground">
+                      {doc.path.slice(0, doc.path.lastIndexOf("/") + 1) || "Pinned context"} ·{" "}
+                      {PROVENANCE_LABEL[doc.authorKind]}
+                    </span>
+                  </span>
+                  {isUntrustedWorkerDoc(doc) && (
+                    <ShieldAlert
+                      className="size-4 shrink-0 text-status-warn"
+                      aria-label="Untrusted worker note"
+                    />
+                  )}
+                  <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="border-t border-border py-6 text-sm text-muted-foreground">No documents yet.</p>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-2 font-mono text-xs">
@@ -1082,42 +1163,11 @@ export function WorkspaceLibraryPanel({
             {documents.length} {documents.length === 1 ? "file" : "files"}
           </p>
         </div>
-        {canWrite && (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={() => openCreateForm("docs/")}
-            className="font-mono text-[11px]"
-          >
-            <Plus className="size-3" aria-hidden />
-            New document
-          </Button>
-        )}
+        {newDocument}
       </div>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
-        {notice && (
-          <div
-            role={notice.kind === "error" ? "alert" : "status"}
-            className={cn(
-              "flex items-start justify-between gap-2 rounded-md border px-3 py-2 font-mono text-xs",
-              notice.kind === "ok"
-                ? "border-status-ok/40 bg-status-ok-surface text-status-ok"
-                : "border-status-fail/50 bg-status-fail-surface text-status-fail",
-            )}
-          >
-            <span>{notice.message}</span>
-            <button
-              type="button"
-              aria-label="Dismiss Library notice"
-              onClick={() => setNotice(null)}
-              className="shrink-0 hover:text-foreground"
-            >
-              <X className="size-3.5" />
-            </button>
-          </div>
-        )}
+        {browseNotice}
 
         {/* Root files: MEMORY.md and preferences.md */}
         <section aria-label="Factory root files" className="space-y-1.5">

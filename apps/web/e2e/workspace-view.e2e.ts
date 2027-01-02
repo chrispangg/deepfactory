@@ -87,6 +87,44 @@ test("switching views preserves a Blueprint worker, its draft and its approval",
   }
 });
 
+test("Simple keeps workflow handoffs in the conversation and technical context in Details", async ({ page }) => {
+  const url = "/chat?id=run_01j9cloud_000&job=wfj_01j9wf&step=wfs_01j9wf_2";
+  await page.goto(url);
+  await choose(page, "Simple");
+  const details = page.getByRole("button", { name: "Details", exact: true });
+  await expect(reader(page).getByRole("button", { name: "2 handoffs" })).toBeInViewport();
+  await expect(reader(page).getByText(/Plan revision/)).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: /Apply guardrail fix.*Failed/ })).toBeVisible();
+  await details.click();
+  const panel = page.getByRole("region", { name: "Details", exact: true });
+  await expect(panel.getByText(/Plan revision 1 · step 3/)).toBeVisible();
+  await expect(panel.getByRole("link", { name: /Open full child run/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(details).toBeFocused();
+  await reader(page).getByRole("button", { name: "View step details" }).click();
+  await expect(panel).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(url);
+  await expectNoSidewaysScroll(page);
+});
+
+test("Simple keeps private Factory Manager context available on demand", async ({ page }) => {
+  await page.goto("/manager?id=ws-sample-storefront");
+  await choose(page, "Simple");
+  await draft(page).fill("Check the migration first.");
+  const details = page.getByRole("button", { name: "Factory details", exact: true });
+  await expect(page.getByText("Private to you", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("manager-effective-factory")).toHaveCount(0);
+  await details.click();
+  const dialog = page.getByRole("dialog", { name: "Factory details" });
+  await expect(dialog.getByTestId("manager-effective-factory")).toContainText("acme-engineering");
+  await expect(dialog).toContainText("storefront");
+  await page.keyboard.press("Escape");
+  await expect(details).toBeFocused();
+  await expect(draft(page)).toHaveValue("Check the migration first.");
+  await expectNoSidewaysScroll(page);
+});
+
 test("one workflow session and review pane follow the selected view", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const url = "/chat?id=run_01j9cloud_000&job=wfj_01j9wf&step=wfs_01j9wf_2";
@@ -126,15 +164,26 @@ test("Simple links to the same factory tasks, Manager and Library and keeps the 
   await draft(page).fill("Please review checkout.");
   await go("Tasks");
   await expect(page).toHaveURL(/manager\?id=ws-sample-storefront&panel=tasks/);
-  await expect(page.getByRole("tabpanel", { name: /tasks/i })).toBeVisible();
+  const tasks = page.getByRole("tabpanel", { name: /tasks/i });
+  await expect(tasks.getByRole("heading", { name: "Tasks", exact: true })).toBeVisible();
+  await expect(page.getByRole("tablist", { name: "Factory panels" })).toBeHidden();
+  const list = tasks.getByRole("list", { name: "Task list" });
+  await expect(list.getByRole("button", { name: "Approve" })).toHaveCount(0);
+  await list.getByRole("button", { name: /DF-1 .*Add idempotency keys/ }).click();
+  await expect(page.getByRole("dialog").getByRole("region", { name: "Linked runs" })).toBeVisible();
+  await page.keyboard.press("Escape");
   await go("Library");
-  await expect(page.getByRole("tabpanel", { name: /library/i })).toBeVisible();
+  const library = page.getByRole("tabpanel", { name: /library/i });
+  await expect(library.getByRole("heading", { name: "Library", exact: true })).toBeVisible();
+  await library.getByRole("button", { name: /egress-audit-run/ }).click();
+  await expect(library.getByRole("note")).toContainText("Worker-authored internal note");
+  await library.getByRole("button", { name: "Factory Library", exact: true }).click();
   await page.goBack();
   await expect(page.getByRole("tabpanel", { name: /tasks/i })).toBeVisible();
   await go("Manager");
   await expect(draft(page)).toHaveValue("Please review checkout.");
   await go("Runs");
-  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New run", exact: true })).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
@@ -143,6 +192,9 @@ test("Simple filters share the run list, search and unsent launch prompt", async
   await choose(page, "Simple");
   const prompt = page.getByRole("textbox", { name: "What needs doing?" });
   const toggle = page.getByRole("button", { name: "New run", exact: true });
+  await expect(prompt).toBeHidden();
+  await expect(homeRegion(page, "Needs you").getByRole("link").first()).toBeInViewport();
+  await toggle.click();
   await prompt.fill("Add a checkout test");
   await toggle.click();
   await expect(prompt).toBeHidden();
@@ -161,6 +213,25 @@ test("Simple filters share the run list, search and unsent launch prompt", async
   await page.getByRole("textbox", { name: "Search runs" }).fill("#191");
   await expect(homeContent(page).getByText("Bump the storefront base image to Node 22")).toBeVisible();
   await expect(filters.getByRole("button", { name: /^All/ })).toHaveAttribute("aria-pressed", "true");
+  await expectNoSidewaysScroll(page);
+});
+
+test("Simple starts with a run list and reveals each approval before a decision", async ({ page }) => {
+  await page.goto("/");
+  await choose(page, "Simple");
+  const inbox = homeContent(page);
+  const review = inbox.getByRole("button", { name: /^Review approval/ }).first();
+  await expect(inbox.getByRole("form", { name: "New run" })).toBeHidden();
+  await expect(inbox.getByRole("button", { name: /^Approve:/ })).toHaveCount(0);
+  await expect(review).toBeInViewport();
+  await review.click();
+  await expect(inbox.getByRole("button", { name: /^Approve:/ })).toBeVisible();
+  await expect(inbox.getByRole("list", { name: "Approvals" })).toContainText("idempotency_keys");
+  await inbox.getByRole("button", { name: /^Close review/ }).click();
+  await expect(inbox.getByRole("button", { name: /^Approve:/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "Show runs sidebar" }).click();
+  await runs(page).getByRole("link", { name: "New run" }).click();
+  await expect(page.getByRole("textbox", { name: "What needs doing?" })).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
@@ -185,26 +256,59 @@ test("Simple keeps Manager approval actions reachable on a short screen", async 
   page,
   isMobile,
 }) => {
-  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 667, height: 375 });
+  const startSize = isMobile ? { width: 320, height: 568 } : { width: 667, height: 375 };
+  await page.setViewportSize(startSize);
   await page.goto("/manager?id=ws-sample-storefront");
   await expect(view(page)).toHaveAccessibleName("Workspace view, Simple");
   const manager = page.getByRole("region", { name: "Factory Manager", exact: true });
   const messages = manager.getByRole("region", { name: "Factory Manager messages" });
   const approvals = manager.getByRole("list", { name: "Approvals" });
   const seeChanges = approvals.getByRole("button", { name: "See changes" });
-  await draft(page).fill("Review first");
-  await expect(approvals.getByRole("button", { name: "Approve", exact: true })).toBeInViewport({
-    ratio: 0.99,
-  });
-  await expect(seeChanges).toBeInViewport({ ratio: 0.99 });
-  await expect(draft(page)).toBeInViewport({ ratio: 0.99 });
-  await expect.poll(() => messages.evaluate((node) => node.clientHeight)).toBeGreaterThan(40);
+  const text = "Review first\nKeep the old schema.";
+  await draft(page).fill(text);
+  await manager.getByRole("button", { name: "Review approval" }).click();
+  for (const size of [startSize, { width: 568, height: 320 }, { width: 480, height: 320 }]) {
+    await page.setViewportSize(size);
+    await expect(approvals.getByText(/Approve adding/)).toBeInViewport({ ratio: 0.1 });
+    await expect(approvals.getByRole("button", { name: "Approve", exact: true })).toBeInViewport({
+      ratio: 0.99,
+    });
+    await expect(seeChanges).toBeInViewport({ ratio: 0.99 });
+    await expect(draft(page)).toBeInViewport({ ratio: 0.99 });
+    await expect.poll(() => messages.evaluate((node) => node.clientHeight)).toBeGreaterThan(40);
+  }
   await seeChanges.click();
   await expect(page.getByRole("tab", { name: /^Changes/ })).toHaveAttribute("aria-selected", "true");
   await page.getByRole("button", { name: "Back to Factory Manager" }).click();
-  await expect(draft(page)).toHaveValue("Review first");
+  await expect(draft(page)).toHaveValue(text);
   await expect(seeChanges).toBeVisible();
   await expectNoSidewaysScroll(page);
+});
+
+test("folding approvals in Simple keeps a revision addressed to its gate", async ({ page }) => {
+  await page.goto("/manager?id=ws-sample-storefront");
+  await choose(page, "Simple");
+  const manager = page.getByRole("region", { name: "Factory Manager", exact: true });
+  const approvals = manager.getByRole("list", { name: "Approvals" });
+  const target = manager.getByRole("combobox", { name: "To", exact: true });
+  await expect(approvals).toBeHidden();
+  await expect(target).toBeHidden();
+  await manager.getByRole("button", { name: "Review approval" }).click();
+  await approvals.getByRole("button", { name: "Ask for changes" }).click();
+  await draft(page).fill("Use a unique key");
+  const gate = await target.inputValue();
+  await expect(target.locator("option:checked")).toHaveText(/^Revise:/);
+  await manager.getByRole("button", { name: "Hide approval" }).click();
+  await expect(approvals).toBeHidden();
+  await expect(target).toBeVisible();
+  await expect(target).toHaveValue(gate);
+  await expect(draft(page)).toHaveValue("Use a unique key");
+  await choose(page, "Advanced");
+  await expect(approvals).toBeVisible();
+  await expect(target).toHaveValue(gate);
+  await choose(page, "Simple");
+  await expect(target).toHaveValue(gate);
+  await expect(draft(page)).toHaveValue("Use a unique key");
 });
 
 test("Simple opens the focused Manager pane without rearranging saved desktop splits", async ({

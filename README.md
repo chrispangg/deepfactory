@@ -31,7 +31,7 @@ DeepFactory runs the exact same declarative GitOps factory (`factory.yaml`, `wor
 
 A single container on port `4310` serves the REST API, SSE streams, Next.js 16 Control Plane UI, and offline-searchable Fumadocs documentation (`/docs`, `/llms.txt`, `/api/search`).
 
-**Simple** puts the current conversation first on phones and tablets. **Advanced** keeps the Runs sidebar and a resizable review pane alongside the chat on desktop. Choose either view or **Auto** from the view menu. Both use the same workflow and Blueprint sessions, drafts, approvals, and file changes.
+**Simple** opens a Runs inbox on phones and touch tablets. Review approvals, follow a conversation or open a task or document from a short list. **Advanced** keeps the launch form, Runs sidebar and resizable review pane at hand on desktop. Choose either view or **Auto** from the view menu. Both share sessions, drafts, approvals and changes. See [DESIGN.md](./DESIGN.md) for the interface conventions.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/control-plane-home-dark.png" />
@@ -126,7 +126,7 @@ docker compose up --build
 
 The first start builds the default sandbox image (`deepfactory-agents:3`, ~3 GB, containing Bun, Playwright Chromium, Claude Code, Codex, Gemini CLI, OpenCode, and Pi), mounts the repo's self-hosting [`factory/`](./factory/factory.yaml) (with the Factory Manager enabled and `chrispangg/deepfactory` preconfigured as a selectable repository), runs PostgreSQL 16 migrations automatically, and opens with a first-admin setup screen (no generated admin key; sign-in uses Better Auth accounts with Google/GitHub OAuth or email + password, then invite-only registration). The `sandbox-image` builder container exits once the image is built.
 
-- **Control Plane UI:** `http://localhost:4310`
+- **Control Plane UI:** `http://localhost:4310` (choose **New run** to open the prompt in Simple)
 - **Integrated Docs:** `http://localhost:4310/docs`
 - **Health Check:** `http://localhost:4310/api/health`
 
@@ -236,7 +236,7 @@ Historical design RFCs live in [`docs/DESIGN.md`](./docs/DESIGN.md) and [`docs/C
 | `packages/adapter-store-drizzle` | `SqliteStateStore`, multi-replica `PgStateStore` (`FOR UPDATE SKIP LOCKED` + `NOTIFY` + auto-migrations), and `LocalFsArtifactStore` |
 | `packages/adapter-azure` | `AcaDynamicSessionsSandboxProvider`, `AzureKeyVaultSecretProvider`, `AzureBlobArtifactStore`, `TeamsGateNotifier`, and `ManagedIdentityTokenProvider` |
 | `apps/cli` (`@deepagentsdk/factory-cli`) | `deepfactory` CLI, single-file binary builder, runtime composition root, embedded coordinator skill (`setup`/`docs agents`), and agent reference |
-| `apps/web` (`@deepagentsdk/factory-web`) | Next.js 16 App Router Control Plane UI + Fumadocs docs (`/docs`), supporting static export (`apps/web/out`) and `NEXT_OUTPUT=standalone` |
+| `apps/web` (`@deepagentsdk/factory-web`) | Next.js 16 App Router Control Plane with shared Simple and Advanced workspaces + Fumadocs docs (`/docs`), supporting static export (`apps/web/out`) and `NEXT_OUTPUT=standalone` |
 | `demo/` & `apps/site` (`@deepagentsdk/factory-site`) | Public browser demo (`bun run build:demo`) and public website with 3D factory scene (`bun run build:site`); omitted from production Docker images |
 | `factory/` | Self-hosting Open Factory Spec `v0.2.0` factory for DeepFactory itself (`factory.yaml`, `runtime.yaml`, Factory Foreman + specialist workers, self-improvement Blueprint, repo conventions skills, and scorer) |
 | `examples/` & `deploy/` | `examples/sample-factory`, swappable `runtime.*.yaml` profiles, multi-stage `Dockerfile`, `docker-compose.yml`, `docker-compose.dind.yml`, `deploy/sandbox/Dockerfile`, Dokploy/Azure ACA Compose, and Bicep template |

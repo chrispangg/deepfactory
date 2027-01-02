@@ -10,7 +10,7 @@ Every Cloud Agent Run streams normalized events in real time and persists a `Wor
 Each request opens as a chat at `/chat?id=<id>`. The ID can name an Agent Run, a Blueprint Run or one of its stage runs. A stage link opens the whole Blueprint with that step selected in **Details**.
 
 - **Conversation** — Your messages, the agent's replies and what it did, updated live. Similar steps are grouped into one line, such as "Read 6 files". Select it to see each step's input and output. When the agent finishes, its steps fold into a "Worked for" line. Inline shared-workspace subagents appear in the conversation as native chat cards; select one to open its chat interface in a modal with its prompt, transcript and result.
-- **Blueprint** / **Factory** — Opens the pinned **Blueprint** and **Factory files** for this exact run (whether from the repo's `factory/` commit or the server's factory when the run started). For repo-backed runs, operators and admins can edit factory files, preview line diffs, and open a pull request against the repo's default branch without changing the active run.
+- **Blueprint** / **Factory** — Select this in **Details** in Simple or in the chat header in Advanced. It opens the pinned **Blueprint** and **Factory files** for this exact run (whether from the repo's `factory/` commit or the server's factory when the run started). For repo-backed runs, operators and admins can edit factory files, preview line diffs, and open a pull request against the repo's default branch without changing the active run.
 - **Message box** — Reply, stop the agent, [answer an approval](/docs/concepts/blueprints-and-gates#answering-an-approval), or answer an agent's `AskUserQuestion` card and pick one of its options (the recommended option, labelled `(Recommended)`, is preselected) or write your own answer. See [Follow-Ups & Cancellation](/docs/cloud-runs/followups-and-cancellation).
 - **Changes** — [Every file the run changed](#changes-by-file). When space permits, the button shows a file count in Simple or lines added and removed in Advanced.
 - **Sessions** — Open the conversations in a [Dynamic Workflow](/docs/cloud-runs/multi-agent-orchestration#dynamic-workflows) or Blueprint. A standalone run without workflow jobs keeps the single chat view.
@@ -20,11 +20,11 @@ Each request opens as a chat at `/chat?id=<id>`. The ID can name an Agent Run, a
 
 **Sessions** groups workflow steps by phase and revision, and Blueprint workers by scope. Search by name, stage or status. The arrows move to the previous or next session. On a phone, or when the review pane leaves little space, **Sessions** opens a picker.
 
-- **Timeline** shows activity and outcomes in time order. Select a session’s handoff count to see the earlier sessions that led to it. **Show full timeline** restores the full list.
+- **Timeline** shows activity and outcomes in time order. Select a session’s handoff count to see the earlier sessions that led to it. Simple puts workflow handoffs beside the assignment in the conversation. **Show full timeline** restores the full list.
 - **Workflow map** opens the plan for a workflow or the session tree for a Blueprint. Select a node to read the conversation. If a plan omits its graph, the map labels the order as an estimate based on timing. Only plan connections and recorded Blueprint transitions supply handoff links.
 - The address follows your selection. Copy it to share a particular step or session. Switching conversations in the same chat keeps your place and each session’s unsent draft.
 
-**Main chat** is the default agent’s conversation in a dynamic workflow. A step opens a read-only transcript with tool calls, structured output when available, and a link to the full child run. If a step fails, **Draft follow-up** adds its error to your main chat draft. Review the text before sending it. The main run owns the pull request.
+**Main chat** is the default agent’s conversation in a dynamic workflow. A step opens a read-only transcript with tool calls and structured output when available. In Simple, the session heading shows the outcome and elapsed time when known. **Details** shows the plan revision, step and **Open full child run** link. Advanced places that context above the transcript. If a step fails, the error stays in the conversation. In Simple, **Review changes** opens the selected step’s diff when available. Otherwise **View step details** opens its context. **Draft follow-up** adds the error to your main chat draft. Review the text before sending it. The main run owns the pull request.
 
 Open **Changes** or **Details** to review the selected session. For a child run, use **Changes for** to switch between that run’s files and **Main chat**. On a Blueprint Run, the pane’s **Blueprint** tab lists the stages. Select a stage with messages to jump to it in the chat. Expand **Workflow details** under **Details** for revisions, worker prompts, phases, logs, usage and ordered step results.
 
@@ -32,9 +32,9 @@ In [Advanced view](/docs/foundry-config/studio-and-analytics#workspace-view) the
 
 ### Which Agent Did the Work
 
-The agent's name and model are beside the chat's title, or below it when there is little room. A Blueprint whose stages differ names them all there, and each stage then names its own.
+In Simple, open **Details** to see the agent and model. Select the status beside a Blueprint title to open **All stages** and check which agent worked on each stage. In Advanced, the header names the agents and the stage headings show any differences.
 
-The names come from the run, not from today's settings:
+The chat uses the names recorded for the run.
 
 | Case | What the chat shows |
 | --- | --- |
@@ -46,7 +46,7 @@ The names come from the run, not from today's settings:
 
 ### Blueprint Stages
 
-A Blueprint's chat shows its top-level stages above the conversation, with the current stage and its groups below them. That line also says when a stage has run before and which stage sent the work back.
+In Simple, the run status beside the title opens **All stages**. Parallel work and sub-agent progress stay visible in chat. In Advanced, a strip above the conversation shows the top-level stages, the current stage and its groups, including repeat visits and who sent work back.
 
 **Overview** shows the whole task. Choose **Factory Foreman** or a worker in **Sessions** (`/chat?id=<taskId>&session=<sessionId>`) to read that conversation. A worker keeps its session across stages and revisions. A worker’s approvals and step details stay with that session. Return to **Overview** to review all pending approvals or choose another active stage to message.
 

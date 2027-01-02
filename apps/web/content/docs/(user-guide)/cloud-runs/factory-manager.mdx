@@ -67,7 +67,7 @@ You can edit `name`, `status` (`active`, `paused`, `archived`), `repos`, `goal`,
 
 ## Effective Factory Definition
 
-`/manager?id=<factoryId>` shows the resolved **effective Factory definition** (name, `source`, reason) concisely in its header and **Settings** panel; run factory panels show the pinned `factoryResolution` for that Run. Resolution precedence is: repository Factory definition → Factory explicit definition (`definitionMode`/`definitionName`) → team override (only when the organization enables `allowTeamDefinitionOverride`) → organization default → server default. Standalone private Factories (no organization) use the server default unless they set an explicit definition. Organization owners/admins edit the organization default and override toggle in **Settings → Factories & access**; team admins edit a team override only while the toggle is on. Tasks, Blueprint Runs and Agent Runs pin `factoryResolution` (source, reason, snapshot id), and child/stage runs inherit it.
+At `/manager?id=<factoryId>`, look for the **effective Factory definition** in **Factory details** in Simple, in the header in Advanced or in the **Settings** panel. It includes the name, source and resolution reason. The run’s factory panel shows its pinned `factoryResolution`. Resolution precedence is: repository Factory definition → Factory explicit definition (`definitionMode`/`definitionName`) → team override (only when the organization enables `allowTeamDefinitionOverride`) → organization default → server default. Standalone private Factories (no organization) use the server default unless they set an explicit definition. Organization owners/admins edit the organization default and override toggle in **Settings → Factories & access**; team admins edit a team override only while the toggle is on. Tasks, Blueprint Runs and Agent Runs pin `factoryResolution` (source, reason, snapshot id), and child/stage runs inherit it.
 
 ### Promoting a Factory to a `factory/` PR
 
@@ -144,13 +144,17 @@ Every factory ships with a durable **Task Board** (`DF-1`, `DF-2`, …) and a ve
 The Factory Manager never bypasses human approvals (`answer_gate` is intentionally excluded from coordinator tools). External factory-scoped `manager` keys cannot answer gates either; use an `owner`/`approver` or global operator/admin/member key, or answer in the web app. Whenever one or more child Blueprint Runs in the factory pause on a human gate:
 
 - The **Factories** sidebar row highlights with a Signal Red (`#ff4b2b`) approval count badge.
-- A **docked multi-gate approval bar** appears above the factory message composer listing every open gate across all child Blueprints in the factory.
+- In Simple, select **Review approval** to see every pending gate. The button sits above the message box or beside **Private to you** on a short landscape screen. It shows a count when several gates are waiting. The full list stays open in Advanced and for approvers who cannot send messages.
 - From each gate you can click **See changes** (opens that run's file diffs inline), **Ask for changes** (targets the composer to send a revision note to that gate), or **Approve**.
-- **Factory Manager remains selectable in the composer's `To` selector** even while gates wait for approval, so you can keep coordinating other work without blocking.
+- The message box defaults to **Factory Manager**. **Ask for changes** selects the gate in **To**. Hiding the approvals keeps that recipient visible until you send a revision or change **To** back to Factory Manager.
 
 ## Three-Pane Factory & Multiplexer Panels
 
-In [Simple view](/docs/foundry-config/studio-and-analytics#workspace-view), use **Tasks** or **Library** to open that panel for the current Factory, or **Manager** to return to the conversation. The links use `/manager?id=<factoryId>&panel=tasks` and `/manager?id=<factoryId>&panel=library`. **Open panels** also gives you access to Runs, Schedules, Settings and worker inspectors. Only the focused pane is visible.
+In [Simple view](/docs/foundry-config/studio-and-analytics#workspace-view), **Manager** opens your private conversation. Select **Factory details** for the Factory name, your role, membership link when available, repositories, connection status and effective definition. **Private to you** applies to the conversation. Members can still share tasks, documents and runs.
+
+- **Tasks** (`/manager?id=<factoryId>&panel=tasks`) opens a short list with each task’s key, title, linked runs and status. Select a task to review its description, open linked work or take an action.
+- **Library** (`/manager?id=<factoryId>&panel=library`) lists documents by file name, path and author. Worker-authored internal notes keep their warning. Select a document to preview it or inspect revisions.
+- **Manager** returns to your draft. For the full task board, folders, Runs, Schedules, Settings and worker inspectors, choose **Open panels** in Manager. Only the focused pane is visible.
 
 On a desktop in Advanced, `/manager?id=<factoryId>` shows the Runs sidebar, Factory Manager chat and a multiplexer panel. Drag either pane divider to resize. The browser remembers the widths and split layout when you switch views.
 
@@ -168,7 +172,7 @@ The **Schedules** tab lists the Factory's cron jobs with their 5-field UTC cron 
 
 ### Variant A Task Board (`Tasks` Tab)
 
-- Switch between a dense **List** view and a vertically stacked **Kanban** board (`Queued`, `In Progress`, `Needs You & Review`, `Done`), plus a toggle to show `Cancelled` tasks.
+- In the Tasks panel, switch between a dense **List** view and a vertically stacked **Kanban** board (`Queued`, `In Progress`, `Needs You & Review`, `Done`), plus a toggle to show `Cancelled` tasks.
 - Kanban groups render as full-width sections with one consistent single-line task row per item (`taskKey`, priority, truncated title, status, linked PR/thread markers, version).
 - Click a task row to open its detail dialog with the full **description**, live `notes`, tags, linked Blueprint stage track, **Linked runs** grouped into **Agent Runs** and **Blueprint Runs** (kind chip, status, worker/stage, and per-run PRs), and a **Pull requests** list with every aggregated PR link. The detail dialog loads `GET /api/v1/factories/{id}/tasks/{taskIdOrKey}/runs` once when opened so older linked runs still show their kind and status.
 - From the task detail dialog you can **Open thread** (worker inspector) or **Full chat** (`/chat?id=…`) for the selected linked run, **Approve** open gates (human action only), **Stop** active linked runs, change status, or edit the task with `expectedVersion` conflict protection. List view keeps the richer cards with inline kind/status markers, Inspect, Approve, and Stop controls. Scoped roles get only the actions their role allows: an `approver` can approve gates but not edit or message; a `viewer` is read-only; a `manager` can message and manage Tasks/Runs/Library but cannot change factory settings or approve gates.
@@ -195,7 +199,7 @@ Click **Inspect** on any activity card in Factory Manager chat, any card in the 
 Any standalone Agent Run or Blueprint Run started from `/` can graduate into a persistent factory later:
 
 1. Open the run at `/chat?id=<id>`.
-2. Click **Move to factory** in the header.
+2. Choose **Details** → **Move run to factory** in Simple. In Advanced, select **Move run to factory** in the header.
 3. Choose an active factory (or create a new one) and confirm.
 
 The run immediately links to that factory (`POST /api/v1/factories/{id}/attach`, legacy `/api/v1/workspaces/{id}/attach` alias), shows a **Factory: Back to Factory Manager** breadcrumb in `/chat`, and appears in the factory's **Runs** panel.

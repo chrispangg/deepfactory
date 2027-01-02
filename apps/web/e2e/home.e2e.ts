@@ -6,6 +6,7 @@ import {
   homeRegion,
   homeRow,
   openHomeDrawer,
+  reviewHomeApproval,
   type Page,
   signIn,
   test,
@@ -52,7 +53,7 @@ async function holdApproval(page: Page, reply: (route: Route) => Promise<void>) 
 }
 
 test("starting a run sends the choices and remembers them", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/?new=1");
   await expect(page.getByRole("button", { name: "Start run" })).toBeDisabled();
   await expect(page.getByLabel("Open a draft PR")).toBeDisabled();
 
@@ -86,7 +87,7 @@ test("a run that can't start keeps the prompt", async ({ page, consoleErrors }) 
       ? route.fulfill({ status: 400, json: { error: "Repository not found." } })
       : route.fallback(),
   );
-  await page.goto("/");
+  await page.goto("/?new=1");
   await page.getByLabel("Repository", { exact: true }).selectOption("other");
   await page.getByLabel("GitHub repository or clone URL").fill("acme-eng/missing");
   await page.getByLabel("Open a draft PR").check();
@@ -126,6 +127,7 @@ test("a slow approval moves on before the server replies", async ({ page, reques
   await createWaitingTask(request);
   await page.goto(searchFor(title));
   await expect(section(page, "Needs you")).toContainText(title);
+  await reviewHomeApproval(page, title);
   await page.getByRole("button", { name: `Approve: ${title}` }).click();
   await expect(row(page)).toContainText("Approving");
   await expect(page.getByRole("button", { name: `Approve: ${title}` })).toBeHidden();
@@ -148,6 +150,7 @@ test("a dropped connection after approving is not an error", async ({
   });
   await createWaitingTask(request);
   await page.goto(searchFor(title));
+  await reviewHomeApproval(page, title);
   await page.getByRole("button", { name: `Approve: ${title}` }).click();
   release();
   await expect(section(page, "Done")).toContainText(title);
@@ -164,6 +167,7 @@ test("an approval that never arrived can be tried again", async ({
   await page.route("**/api/gates/*/respond*", (route) => route.abort(), { times: 1 });
   await createWaitingTask(request);
   await page.goto(searchFor(title));
+  await reviewHomeApproval(page, title);
   const approve = page.getByRole("button", { name: `Approve: ${title}`, exact: true });
   const failure = page.getByText("That approval didn't go through.");
   await approve.click();
@@ -195,7 +199,7 @@ test("search filters as you type and closes", async ({ page }) => {
 });
 
 test("choosing Blueprint starts a task, and is remembered", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/?new=1");
   await expect(page.getByRole("radio", { name: "One agent" })).toBeChecked();
   await page.getByText("Blueprint", { exact: true }).click();
   await promptBox(page).fill(title);
@@ -205,7 +209,7 @@ test("choosing Blueprint starts a task, and is remembered", async ({ page }) => 
   await page.getByRole("button", { name: "Start run" }).click();
   expect((await sent).postDataJSON()).toMatchObject({ kind: "blueprint", prompt: title });
   await page.waitForURL("**/chat?id=*");
-  await page.goto("/");
+  await page.goto("/?new=1");
   await expect(page.getByRole("radio", { name: "Blueprint" })).toBeChecked();
 });
 
@@ -215,6 +219,7 @@ test("each Blueprint run shows its own stages", async ({ page, request }) => {
   await expect(row(page)).toContainText(
     "Stages: Triage done, Spec needs approval, Implement still to come, Handoff still to come",
   );
+  await reviewHomeApproval(page, title);
   await page.getByRole("button", { name: `Approve: ${title}` }).click();
   await expect(row(page)).toContainText(
     "Stages: Triage done, Spec done, Implement done, Handoff done",
@@ -224,7 +229,7 @@ test("each Blueprint run shows its own stages", async ({ page, request }) => {
 test("sample data shows every group and never pretends to approve", async ({ page }) => {
   test.setTimeout(60_000);
   await useSampleData(page);
-  await page.goto("/");
+  await page.goto("/?new=1");
   await expect(section(page, "Needs you").getByRole("listitem")).toHaveCount(3);
   await expect(section(page, "Working").getByRole("listitem")).toHaveCount(2);
   await expect(section(page, "Done").getByRole("listitem")).toHaveCount(1);
@@ -232,7 +237,11 @@ test("sample data shows every group and never pretends to approve", async ({ pag
   await promptBox(page).fill("Try it out");
   await page.getByRole("button", { name: "Start run" }).click();
   await expect(promptBox(page)).toHaveValue("Try it out");
+  await reviewHomeApproval(page, "Add idempotency keys");
   await page.getByRole("button", { name: /^Approve: / }).click();
+  await expect(page.getByRole("button", { name: /^Approve: / })).toBeVisible();
+  const review = homeRow(page, "Add idempotency keys").getByRole("button", { name: /^Close review/ });
+  if (await review.isVisible()) await review.click();
   await expect(section(page, "Needs you").getByRole("listitem")).toHaveCount(3);
 
   const failed = "Harden Stripe invoice.payment_failed webhook deduplication";

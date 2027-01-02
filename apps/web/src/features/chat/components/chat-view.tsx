@@ -4,6 +4,8 @@ import {
   CircleAlert,
   CircleX,
   ExternalLink,
+  FileCode2,
+  FolderInput,
   GitPullRequest,
   LockKeyhole,
   Maximize2,
@@ -57,7 +59,7 @@ import { StageStrip } from "./stage-strip";
 import { SessionDestinations, SessionNavigator } from "./session-navigator";
 import { LiveLine, stageHeadingId, TurnList, UserBubble } from "./turn-list";
 import { WorkflowJobsPanel } from "./workflow-jobs";
-import { WorkflowTranscriptView } from "./workflow-transcript";
+import { WorkflowSessionInfo, WorkflowTranscriptView } from "./workflow-transcript";
 
 const STATE_LABELS: Record<RequestState, string> = {
   approval: "Waiting for your approval",
@@ -112,6 +114,7 @@ interface ChatViewProps {
   /** Answers on their way to the server, by approval. */
   answering: ReadonlyMap<string, ChatAnswer>;
   changes: { files: number; additions: number; deletions: number };
+  showingChildChanges: boolean;
   /** Whose changes those are, while stages that run at the same time each have their own. */
   changesBranch?: string;
   onChangesBranch: (name: string) => void;
@@ -176,6 +179,7 @@ export function ChatView({
   canManageFactory = canWrite,
   answering,
   changes,
+  showingChildChanges,
   changesBranch,
   onChangesBranch,
   renderChanges,
@@ -195,7 +199,7 @@ export function ChatView({
   answeringQuestions,
   onContinue,
 }: ChatViewProps) {
-  const { docked, wide: isWideScreen } = useWorkspaceView();
+  const { simple, docked, wide: isWideScreen } = useWorkspaceView();
   const [panel, setPanel] = useState<Panel | null>(null);
   const [factoryTab, setFactoryTab] = useState<RunFactoryTab>("blueprint");
   const [factoryFilePath, setFactoryFilePath] = useState<string | undefined>(undefined);
@@ -669,16 +673,22 @@ export function ChatView({
     );
   })();
 
+  const reviewStepChanges = showingChildChanges && changes.files > 0;
   const readOnlyWorkflowComposer = resolvedWorkflow && navigation && (
-    <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+    <div
+      className={cn(
+        "flex items-center justify-between gap-2 py-2 text-xs text-muted-foreground",
+        simple ? "border-t border-border pb-0" : "rounded-md border border-border bg-card px-3",
+      )}
+    >
       <span className="flex items-center gap-2">
         <LockKeyhole className="size-3.5" aria-hidden />
         {resolvedWorkflow.kind === "planned" ? "Planned step" : "Read-only session"}
       </span>
       {canWrite && resolvedWorkflow.stepStatus === "failed" ? (
         <Button
-          size="sm"
-          className="font-sans"
+          size={simple ? "default" : "sm"}
+          className="font-sans text-xs"
           onClick={() => {
             const context = resolvedWorkflow.error ? `\n${resolvedWorkflow.error}` : "";
             appendComposerDraft(
@@ -715,7 +725,11 @@ export function ChatView({
     );
   /** A full-width diff can approve only the stage whose changes are visible. */
   const panelGate =
-    panel === "changes" ? waiting.find(isGateChangesShown) : waiting.length === 1 ? waiting[0] : undefined;
+    panel === "changes"
+      ? waiting.find(isGateChangesShown)
+      : waiting.length === 1
+        ? waiting[0]
+        : undefined;
   const hasMessages = ({ runId }: StageStep) => runId !== undefined && runIdsInChat.has(runId);
   const activeFactoryGraph = runFactory.data?.blueprintGraph ?? fallbackGraph;
   const factoryTaskSteps =
@@ -733,6 +747,8 @@ export function ChatView({
       ? (source.detail.runs.at(-1)?.definitionName ?? fallbackFactoryName)
       : (source.detail.run.definitionName ?? fallbackFactoryName);
   const nowMs = useLiveClock(isStalled, 30_000);
+  const showDefinition = renderGraph ? () => openFactory(stages ? "blueprint" : "files") : undefined;
+  const moveRun = canManageFactory ? onMoveToFactory : undefined;
   const fileCount = `${changes.files} ${changes.files === 1 ? "file" : "files"}`;
 
   return (
@@ -757,8 +773,8 @@ export function ChatView({
                 map={map}
                 panel={panel}
                 changes={changes}
-                onFactory={renderGraph ? () => openFactory(stages ? "blueprint" : "files") : undefined}
-                onMove={canManageFactory ? onMoveToFactory : undefined}
+                onFactory={showDefinition}
+                onMove={moveRun}
                 onToggle={togglePanel}
               />
               <StageStrip
@@ -783,197 +799,221 @@ export function ChatView({
             </>
           )}
         >
-          <div className="relative min-h-0 flex-1">
-            <div
-              ref={scrollRef}
-              onScroll={onScroll}
-              tabIndex={0}
-              role="region"
-              aria-label="Messages"
-              className="relative h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
-            >
-              <div className="mx-auto max-w-[44rem] space-y-6 px-4 py-6">
-                {factory && (
-                  <p className="font-mono text-xs text-muted-foreground">
-                    Factory:{" "}
-                    <Link
-                      href={managerRoute(factory.id)}
-                      className="text-signal-text underline underline-offset-4 hover:text-foreground"
-                    >
-                      Back to Factory Manager ({factory.name})
-                    </Link>
-                  </p>
-                )}
-                {chat.parentRunId && (
-                  <p className="font-mono text-xs text-muted-foreground">
-                    Another run started this one.{" "}
-                    <Link
-                      href={chatRoute(chat.parentRunId)}
-                      className="text-signal-text underline underline-offset-4 hover:text-foreground"
-                    >
-                      Open it
-                    </Link>
-                  </p>
-                )}
-                {resolvedWorkflow ? (
-                  <WorkflowTranscriptView
-                    resolved={resolvedWorkflow}
-                    state={workflowTranscriptState}
-                    onRetry={reloadWorkflowTranscript}
-                    isTimed={!isSampleMode}
-                  />
-                ) : (
-                  <>
-                    <TurnList
-                      turns={chat.turns}
-                      isOpen={state !== "pr" && state !== "done"}
-                      isTimed={!isSampleMode}
-                    />
-
-                    {pending.map(
-                      ({ gate, answer }) =>
-                        answer.note && <UserBubble key={gate.id} text={answer.note} pending />,
-                    )}
-                    {liveLabel && <LiveLine label={liveLabel} isTimed={!isSampleMode} />}
-                    {chat.queued.map((message) => {
-                      const run = activeRuns.find(({ id }) => id === message.runId);
-                      const isRunning = run?.status === "running";
-                      const to = run?.stageName && activeRuns.length > 1 ? labelOf(run.stageName) : "";
-                      return (
-                        <UserBubble
-                          key={message.id}
-                          text={message.content}
-                          pending
-                          note={
-                            !run
-                              ? message.runId === chat.foremanRunId
-                                ? "Sends to the Factory Foreman"
-                                : "Sends when the whole task ends"
-                              : isRunning
-                                ? `Sends when ${to || "this step"} finishes`
-                                : [to, "Waiting to start"].filter(Boolean).join(": ")
-                          }
+          {(handoffs) => (
+            <>
+              <div className="relative min-h-0 flex-1">
+                <div
+                  ref={scrollRef}
+                  onScroll={onScroll}
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Messages"
+                  className="relative h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
+                >
+                  <div className="mx-auto max-w-[44rem] space-y-6 px-4 py-6">
+                    {factory && (
+                      <p className="font-mono text-xs text-muted-foreground">
+                        Factory:{" "}
+                        <Link
+                          href={managerRoute(factory.id)}
+                          className="text-signal-text underline underline-offset-4 hover:text-foreground"
                         >
-                          {canWrite && isRunning && (
-                            <button
-                              type="button"
-                              title="Interrupts what the agent is doing now"
-                              onClick={() => void actions.interrupt(run.id)}
-                              className="rounded-md font-mono text-signal-text underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal"
-                            >
-                              Send now
-                            </button>
-                          )}
-                        </UserBubble>
-                      );
-                    })}
-
-                    {isStalled && (
-                      <p className="flex items-center gap-2 font-mono text-xs text-status-warn">
-                        <CircleAlert className="size-4 shrink-0" aria-hidden />
-                        Stopped responding
-                        {request.lastSeenAt && ` ${formatAge(request.lastSeenAt, nowMs)} ago`}. The
-                        server running it may have stopped.
+                          Back to Factory Manager ({factory.name})
+                        </Link>
                       </p>
                     )}
-                    {state === "stopped" && (
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 font-mono text-xs text-muted-foreground">
-                        Stopped
-                        {chat.blueprintRunId && retryButton("Continue")}
-                      </div>
+                    {chat.parentRunId && (
+                      <p className="font-mono text-xs text-muted-foreground">
+                        Another run started this one.{" "}
+                        <Link
+                          href={chatRoute(chat.parentRunId)}
+                          className="text-signal-text underline underline-offset-4 hover:text-foreground"
+                        >
+                          Open it
+                        </Link>
+                      </p>
                     )}
-                    {state === "failed" && (
-                      <section
-                        aria-label="Failure"
-                        className="space-y-2.5 rounded-md border border-status-fail/50 bg-status-fail-surface px-4 py-3.5"
-                      >
-                        <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-status-fail">
-                          <CircleX className="size-4 shrink-0" aria-hidden />
-                          The run failed
-                        </h2>
-                        {request.errorMessage && (
-                          <p className="max-h-60 overflow-y-auto font-mono text-xs leading-5 break-words whitespace-pre-wrap text-foreground">
-                            {request.errorMessage}
+                    {resolvedWorkflow ? (
+                      <WorkflowTranscriptView
+                        resolved={resolvedWorkflow}
+                        simple={simple}
+                        handoffs={handoffs}
+                        recoveryAction={
+                          simple && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="-ml-2.5 font-sans"
+                              onClick={() => togglePanel(reviewStepChanges ? "changes" : "details")}
+                            >
+                              {reviewStepChanges ? "Review changes" : "View step details"}{" "}
+                              <ArrowRight />
+                            </Button>
+                          )
+                        }
+                        state={workflowTranscriptState}
+                        onRetry={reloadWorkflowTranscript}
+                        isTimed={!isSampleMode}
+                      />
+                    ) : (
+                      <>
+                        <TurnList
+                          turns={chat.turns}
+                          simple={simple}
+                          isOpen={state !== "pr" && state !== "done"}
+                          isTimed={!isSampleMode}
+                        />
+
+                        {pending.map(
+                          ({ gate, answer }) =>
+                            answer.note && <UserBubble key={gate.id} text={answer.note} pending />,
+                        )}
+                        {liveLabel && <LiveLine label={liveLabel} isTimed={!isSampleMode} />}
+                        {chat.queued.map((message) => {
+                          const run = activeRuns.find(({ id }) => id === message.runId);
+                          const isRunning = run?.status === "running";
+                          const to =
+                            run?.stageName && activeRuns.length > 1 ? labelOf(run.stageName) : "";
+                          return (
+                            <UserBubble
+                              key={message.id}
+                              text={message.content}
+                              pending
+                              note={
+                                !run
+                                  ? message.runId === chat.foremanRunId
+                                    ? "Sends to the Factory Foreman"
+                                    : "Sends when the whole task ends"
+                                  : isRunning
+                                    ? `Sends when ${to || "this step"} finishes`
+                                    : [to, "Waiting to start"].filter(Boolean).join(": ")
+                              }
+                            >
+                              {canWrite && isRunning && (
+                                <button
+                                  type="button"
+                                  title="Interrupts what the agent is doing now"
+                                  onClick={() => void actions.interrupt(run.id)}
+                                  className="rounded-md font-mono text-signal-text underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal"
+                                >
+                                  Send now
+                                </button>
+                              )}
+                            </UserBubble>
+                          );
+                        })}
+
+                        {isStalled && (
+                          <p className="flex items-center gap-2 font-mono text-xs text-status-warn">
+                            <CircleAlert className="size-4 shrink-0" aria-hidden />
+                            Stopped responding
+                            {request.lastSeenAt && ` ${formatAge(request.lastSeenAt, nowMs)} ago`}. The
+                            server running it may have stopped.
                           </p>
                         )}
-                        <div className="flex flex-wrap gap-2 empty:hidden">
-                          {retryButton("Try again")}
-                          {changes.files > 0 &&
-                            changesToggle(`See changes in ${fileCount}`, undefined, "outline")}
-                        </div>
-                      </section>
+                        {state === "stopped" && (
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-3 font-mono text-xs text-muted-foreground">
+                            Stopped
+                            {chat.blueprintRunId && retryButton("Continue")}
+                          </div>
+                        )}
+                        {state === "failed" && (
+                          <section
+                            aria-label="Failure"
+                            className="space-y-2.5 rounded-md border border-status-fail/50 bg-status-fail-surface px-4 py-3.5"
+                          >
+                            <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-status-fail">
+                              <CircleX className="size-4 shrink-0" aria-hidden />
+                              The run failed
+                            </h2>
+                            {request.errorMessage && (
+                              <p className="max-h-60 overflow-y-auto font-mono text-xs leading-5 break-words whitespace-pre-wrap text-foreground">
+                                {request.errorMessage}
+                              </p>
+                            )}
+                            <div className="flex flex-wrap gap-2 empty:hidden">
+                              {retryButton("Try again")}
+                              {changes.files > 0 &&
+                                changesToggle(`See changes in ${fileCount}`, undefined, "outline")}
+                            </div>
+                          </section>
+                        )}
+                        {state === "pr" && pr && (
+                          <section
+                            aria-label="Pull request"
+                            className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-md border border-border bg-card px-4 py-3.5"
+                          >
+                            <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-foreground">
+                              <GitPullRequest className="size-4 shrink-0 text-status-ok" aria-hidden />
+                              {pr.number ? `PR #${pr.number}` : "The PR"} is ready
+                            </h2>
+                            <div className="flex flex-wrap gap-2 sm:ml-auto">
+                              <Button asChild variant="outline" className="px-3 text-xs">
+                                <a href={pr.url} target="_blank" rel="noreferrer">
+                                  {isGitHub(pr.url) ? "Open on GitHub" : "Open PR"}
+                                </a>
+                              </Button>
+                              {changesToggle("Review changes", undefined, "default")}
+                            </div>
+                          </section>
+                        )}
+                      </>
                     )}
-                    {state === "pr" && pr && (
-                      <section
-                        aria-label="Pull request"
-                        className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-md border border-border bg-card px-4 py-3.5"
-                      >
-                        <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-foreground">
-                          <GitPullRequest className="size-4 shrink-0 text-status-ok" aria-hidden />
-                          {pr.number ? `PR #${pr.number}` : "The PR"} is ready
-                        </h2>
-                        <div className="flex flex-wrap gap-2 sm:ml-auto">
-                          <Button asChild variant="outline" className="px-3 text-xs">
-                            <a href={pr.url} target="_blank" rel="noreferrer">
-                              {isGitHub(pr.url) ? "Open on GitHub" : "Open PR"}
-                            </a>
-                          </Button>
-                          {changesToggle("Review changes", undefined, "default")}
-                        </div>
-                      </section>
+                    {navigation && current && (
+                      <SessionDestinations navigation={navigation} current={current} />
                     )}
-                  </>
-                )}
-                {navigation && current && (
-                  <SessionDestinations navigation={navigation} current={current} />
-                )}
-                <p role="status" className="sr-only">
-                  {resolvedWorkflow ? resolvedWorkflow.label : (pendingLabel ?? stateLabel)}
-                </p>
-              </div>
-            </div>
-            {isBehind && (
-              <Button
-                size="icon"
-                variant="outline"
-                aria-label="Jump to latest"
-                title="Jump to latest"
-                className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-card"
-                onClick={jumpToLatest}
-              >
-                <ArrowDown />
-              </Button>
-            )}
-          </div>
-
-          {(resolvedWorkflow || composer || error || isStale) && (
-            <div
-              key={draftId}
-              className="mx-auto flex max-h-[75%] w-full max-w-[44rem] shrink-0 flex-col gap-2 overflow-y-auto px-3 pt-1 pb-3 sm:px-4 sm:pb-4 [&_textarea]:max-h-[min(12rem,22cqh)]"
-            >
-              {isStale && !error && (
-                <p role="alert" className="font-mono text-xs text-muted-foreground">
-                  Can&apos;t reach the server, so this chat may be out of date. Trying again.
-                </p>
-              )}
-              {error && (
-                <div
-                  role="alert"
-                  className="flex items-start justify-between gap-3 rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
-                >
-                  <span className="min-w-0 break-words">{error}</span>
-                  <button
-                    type="button"
-                    aria-label="Dismiss"
-                    onClick={onDismissError}
-                    className="mt-0.5 shrink-0 hover:text-foreground"
+                    <p role="status" className="sr-only">
+                      {resolvedWorkflow ? resolvedWorkflow.label : (pendingLabel ?? stateLabel)}
+                    </p>
+                  </div>
+                </div>
+                {isBehind && (
+                  <Button
+                    size="icon"
+                    variant="outline"
+                    aria-label="Jump to latest"
+                    title="Jump to latest"
+                    className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-card"
+                    onClick={jumpToLatest}
                   >
-                    <X className="size-4" />
-                  </button>
+                    <ArrowDown />
+                  </Button>
+                )}
+              </div>
+
+              {(resolvedWorkflow || composer || error || isStale) && (
+                <div
+                  key={draftId}
+                  className={cn(
+                    "mx-auto flex max-h-[75%] w-full max-w-[44rem] shrink-0 flex-col gap-2 overflow-y-auto px-3 pt-1 pb-3 sm:px-4 sm:pb-4 [&_textarea]:max-h-[min(12rem,22cqh)]",
+                    simple && "px-4",
+                  )}
+                >
+                  {isStale && !error && (
+                    <p role="alert" className="font-mono text-xs text-muted-foreground">
+                      Can&apos;t reach the server, so this chat may be out of date. Trying again.
+                    </p>
+                  )}
+                  {error && (
+                    <div
+                      role="alert"
+                      className="flex items-start justify-between gap-3 rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
+                    >
+                      <span className="min-w-0 break-words">{error}</span>
+                      <button
+                        type="button"
+                        aria-label="Dismiss"
+                        onClick={onDismissError}
+                        className="mt-0.5 shrink-0 hover:text-foreground"
+                      >
+                        <X className="size-4" />
+                      </button>
+                    </div>
+                  )}
+                  {resolvedWorkflow ? readOnlyWorkflowComposer : composer}
                 </div>
               )}
-              {resolvedWorkflow ? readOnlyWorkflowComposer : composer}
-            </div>
+            </>
           )}
         </SessionNavigator>
       </section>
@@ -1120,6 +1160,42 @@ export function ChatView({
                       {resolvedWorkflow && " · Read-only"}
                     </p>
                   )}
+                  {simple && (resolvedWorkflow || request.agents || showDefinition || moveRun) && (
+                    <div className="space-y-2 border-b border-border px-4 py-3">
+                      {resolvedWorkflow ? (
+                        <WorkflowSessionInfo resolved={resolvedWorkflow} showWorker />
+                      ) : (
+                        request.agents && (
+                          <p className="text-xs text-muted-foreground">Agent: {request.agents}</p>
+                        )
+                      )}
+                      {(showDefinition || moveRun) && (
+                        <div className="flex flex-wrap gap-2">
+                          {resolvedWorkflow && (
+                            <span className="w-full text-xs text-muted-foreground">Main run</span>
+                          )}
+                          {showDefinition && (
+                            <Button size="sm" variant="outline" onClick={showDefinition}>
+                              {stages ? <Workflow /> : <FileCode2 />}
+                              {stages ? "Blueprint" : "Factory"}
+                            </Button>
+                          )}
+                          {moveRun && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setPanel(null);
+                                moveRun();
+                              }}
+                            >
+                              <FolderInput /> Move run to factory
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {source.kind === "run" && source.detail.workflowJobs?.length ? (
                     <details className="border-b border-border px-4 py-3">
                       <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
@@ -1143,11 +1219,7 @@ export function ChatView({
                       sessionId={chat.sessionId}
                       runId={detailsRunId}
                       onSelectRun={setDetailsRunId}
-                      onOpenFactory={
-                        renderGraph && !resolvedWorkflow
-                          ? () => openFactory(stages ? "blueprint" : "files")
-                          : undefined
-                      }
+                      onOpenFactory={resolvedWorkflow ? undefined : showDefinition}
                       canWrite={canWrite && !resolvedWorkflow}
                       isSampleMode={isSampleMode}
                       actions={actions}

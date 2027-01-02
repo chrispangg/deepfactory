@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, expectNoSidewaysScroll, test, useSampleData } from "./fixtures";
+import { expect, launchControl, expectNoSidewaysScroll, test, useSampleData } from "./fixtures";
 import { OPEN_URL } from "./servers";
 
 test.use({ baseURL: OPEN_URL });
@@ -22,7 +22,7 @@ test("sidebar has no duplicate Factory dropdown and still switches and creates F
 }, testInfo) => {
   await useSampleData(page);
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(launchControl(page)).toBeVisible();
 
   if (isMobile) {
     await page.getByRole("button", { name: "Show runs sidebar" }).click();
@@ -57,6 +57,7 @@ test("sidebar has no duplicate Factory dropdown and still switches and creates F
   // Choosing a Factory in the Factories section still navigates to it.
   await storefrontLink.click();
   await expect(page).toHaveURL(/\/manager\?id=ws-sample-storefront/);
+  if (isMobile) await page.getByRole("button", { name: "Factory details" }).click();
   await expect(page.getByRole("navigation", { name: "Factory breadcrumb" })).toContainText(
     "storefront",
   );
@@ -111,5 +112,4 @@ test("settings keeps sidebar navigation with no top bar, Factory Manager button 
   await expect(page.getByRole("list", { name: "Audit events" })).toBeVisible();
   await expect(page.getByTestId("control-plane-top-bar")).toHaveCount(0);
   await expectNoSidewaysScroll(page);
-  void isMobile;
 });

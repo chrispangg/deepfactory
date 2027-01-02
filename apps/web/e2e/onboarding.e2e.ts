@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { expect, expectNoSidewaysScroll, type Page, test } from "./fixtures";
+import { expect, launchControl, expectNoSidewaysScroll, type Page, test } from "./fixtures";
 import { OPEN_URL } from "./servers";
 
 /**
@@ -474,7 +474,7 @@ test("fresh install: an admin signs in, adds and tests a key, picks defaults, an
 
   await page.getByRole("link", { name: "Go to dashboard" }).click();
   await expect(page).toHaveURL(`${OPEN_URL}/`);
-  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(launchControl(page)).toBeVisible();
   await expect(page.locator('[data-slot="no-provider-banner"]')).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Add a provider API key" })).toHaveCount(0);
   await expectNoSidewaysScroll(page);
@@ -528,7 +528,7 @@ test("Configure later shows the persistent banner, its link opens Providers, and
   await page.getByRole("button", { name: "Configure later" }).click();
 
   await expect(page).toHaveURL(`${OPEN_URL}/`);
-  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(launchControl(page)).toBeVisible();
   expect(backend.state.status).toBe("skipped");
   expect(backend.state.step).toBeNull();
   expect(backend.state.keys).toEqual({});
@@ -606,7 +606,7 @@ test("abandoning at step 3 and signing in again resumes there with the stored pr
   expect(backend.state.status).toBe("done");
   await page.getByRole("link", { name: "Go to dashboard" }).click();
   await expect(page).toHaveURL(`${OPEN_URL}/`);
-  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(launchControl(page)).toBeVisible();
 });
 
 test("step 3 offers only harnesses the stored keys unlock and providers that fit the harness", async ({
@@ -687,7 +687,7 @@ test("a non-admin is never routed into the wizard and never sees the banner", as
   const backend = await installFakeBackend(page, { role: "operator", user: "omar" });
 
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(launchControl(page)).toBeVisible();
   await expect(page).toHaveURL(`${OPEN_URL}/`);
   await expect(page.locator('[data-slot="no-provider-banner"]')).toHaveCount(0);
 
@@ -707,7 +707,7 @@ test("with sign-in off there is no wizard, only the banner linking to providers"
   await installFakeBackend(page, { authEnabled: false, signedIn: false });
 
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(launchControl(page)).toBeVisible();
   await expect(page).toHaveURL(`${OPEN_URL}/`);
   const banner = page.locator('[data-slot="no-provider-banner"]');
   await expect(banner).toBeVisible();
@@ -737,7 +737,7 @@ test("once a credential exists neither the wizard nor the banner appears", async
   });
 
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(launchControl(page)).toBeVisible();
   await expect(page).toHaveURL(`${OPEN_URL}/`);
   await expect(page.locator('[data-slot="no-provider-banner"]')).toHaveCount(0);
 

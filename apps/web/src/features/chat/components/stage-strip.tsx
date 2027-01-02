@@ -2,6 +2,7 @@ import { ListTree } from "lucide-react";
 import { Fragment } from "react";
 import { StageIcon, StageTrack } from "@/components/stage-track";
 import { SubAgentProgressBar } from "@/components/sub-agent-progress";
+import { useWorkspaceView } from "@/components/workspace-view";
 import { formatDuration } from "@/lib/format-duration";
 import type { SubAgentProgress } from "@/lib/requests";
 import {
@@ -35,17 +36,20 @@ export function StageStrip({
   onToggleOutline: () => void;
   onShowSubAgents: () => void;
 }) {
+  const { simple } = useWorkspaceView();
   const current = steps ? getCurrentSteps(steps) : [];
   const nowMs = useLiveClock(isTimed && current.some((step) => step.state === "working"));
 
-  if (!steps && !subAgents) return null;
+  const nested = current.filter((step) => step.path.length > 0);
+  // In Simple the run status opens All stages. Keep parallel work and sub-agents visible.
+  const showTrack = steps && !simple;
+  if (!showTrack && !nested.length && !subAgents) return null;
 
   const workedFor = (step: StageStep) =>
     isTimed && step.state === "working" && step.startedAt
       ? formatDuration(nowMs - Date.parse(step.startedAt))
       : "";
   const marks = steps ? getTrackMarks(steps) : [];
-  const nested = current.filter((step) => step.path.length > 0);
   // Few names fit beside a panel, and more of them need the whole width.
   const isNarrowOnly = marks.length <= 4 ? "@2xl:hidden" : "@4xl:hidden";
   const isWideOnly = marks.length <= 4 ? "hidden @2xl:flex" : "hidden @4xl:flex";
@@ -55,7 +59,7 @@ export function StageStrip({
       aria-label="Progress"
       className="@container relative shrink-0 border-b border-border bg-card/50 px-4 font-mono text-xs"
     >
-      {steps && (
+      {showTrack && (
         <div className="flex h-10 items-center gap-3">
           <StageTrack steps={steps} className={isNarrowOnly} />
           <ol
@@ -119,7 +123,7 @@ export function StageStrip({
         <div
           className={cn(
             "flex flex-wrap items-center gap-x-6 gap-y-1.5",
-            steps ? "-mt-0.5 pb-2.5" : "py-2.5",
+            showTrack ? "-mt-0.5 pb-2.5" : "py-2.5",
           )}
         >
           {nested.length > MAX_NAMED
