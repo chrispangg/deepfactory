@@ -46,6 +46,8 @@ export interface SessionMapNode {
   session: ChatSession;
   /** A plan node may run more than once. Its default destination is the latest visit. */
   visits?: ChatSession[];
+  /** Aggregate activity across every visit, owned by the workflow graph model. */
+  status?: PlanGraphStatus;
   phase?: string;
   kind?: string;
   note?: string;
@@ -165,7 +167,15 @@ function workflowNavigation({
         },
       };
       if (!visits.length) items.push(session);
-      return { id: node.id, phase: node.phase, kind: node.kind, note: node.note, session, visits };
+      return {
+        id: node.id,
+        phase: node.phase,
+        kind: node.kind,
+        note: node.note,
+        session,
+        visits,
+        status: node.status,
+      };
     });
     // Inferred timing waves describe order only. Never present them as handoffs.
     if (graph.hasMetadata) {
@@ -320,6 +330,11 @@ export function buildSessionNavigation(source: ChatSource): SessionNavigation | 
     return source.detail.sessions?.length ? blueprintNavigation(source.detail) : undefined;
   }
   return source.detail.workflowJobs?.length ? workflowNavigation(source) : undefined;
+}
+
+/** Highlight and click target: the selected visit, otherwise the latest visit (or planned node). */
+export function selectedMapNodeSession(node: SessionMapNode, current: ChatSession): ChatSession {
+  return node.visits?.find((item) => item.href === current.href) ?? node.session;
 }
 
 /** A planned node follows its first real step. Explicit step links always name a particular visit. */
