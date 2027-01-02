@@ -41,10 +41,14 @@ export function chatRoute(id: string): string {
 }
 
 export const MANAGER_PATH = "/manager";
+export type ManagerPanelLink = "tasks" | "library";
 
 /** A Factory Manager workspace route (static-export compatible query parameter). */
-export function managerRoute(id?: string): string {
-  return id ? `${MANAGER_PATH}?${new URLSearchParams({ id }).toString()}` : MANAGER_PATH;
+export function managerRoute(id?: string, panel?: ManagerPanelLink): string {
+  if (!id) return MANAGER_PATH;
+  const params = new URLSearchParams({ id });
+  if (panel) params.set("panel", panel);
+  return `${MANAGER_PATH}?${params}`;
 }
 
 interface LegacyTarget {

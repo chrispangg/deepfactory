@@ -29,14 +29,16 @@ export function useWorkflowTranscript(options: {
   refreshKey?: string | number;
 }) {
   const { childRunId, isSampleMode, refreshKey } = options;
-  const [state, setState] = useState<WorkflowTranscriptState>({ status: "idle" });
+  const [loaded, setLoaded] = useState<WorkflowTranscriptState & { id?: string }>({ status: "idle" });
+  // A different child can be selected before its load effect runs.
+  const state: WorkflowTranscriptState = loaded.id === childRunId ? loaded : { status: "loading" };
   const [attempt, setAttempt] = useState(0);
-  const [tick, setTick] = useState(0);
   const cacheRef = useRef(new Map<string, WorkflowTranscriptData>());
 
   const reload = useCallback(() => setAttempt((value) => value + 1), []);
 
   useEffect(() => {
+    const setState = (next: WorkflowTranscriptState) => setLoaded({ ...next, id: childRunId });
     if (!childRunId) {
       setState({ status: "idle" });
       return;
@@ -75,16 +77,21 @@ export function useWorkflowTranscript(options: {
     return () => {
       cancelled = true;
     };
-  }, [childRunId, isSampleMode, refreshKey, attempt, tick]);
+  }, [childRunId, isSampleMode, refreshKey, attempt]);
 
-  const activeStatus = state.data?.run?.status;
   useEffect(() => {
-    if (!childRunId || isSampleMode || !activeStatus) return;
-    const run = state.data?.run;
-    if (!isWorkflowTranscriptRunActive(run)) return;
-    const timer = window.setInterval(() => setTick((value) => value + 1), CHILD_POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [childRunId, isSampleMode, activeStatus, state.data?.run]);
+    if (
+      !childRunId ||
+      isSampleMode ||
+      state.isRefreshing ||
+      !isWorkflowTranscriptRunActive(state.data?.run)
+    ) {
+      return;
+    }
+    // Schedule the next poll after this load settles, even on a slow connection.
+    const timer = window.setTimeout(reload, CHILD_POLL_MS);
+    return () => window.clearTimeout(timer);
+  }, [childRunId, isSampleMode, state.isRefreshing, state.data?.run, reload]);
 
   return { state, reload };
 }

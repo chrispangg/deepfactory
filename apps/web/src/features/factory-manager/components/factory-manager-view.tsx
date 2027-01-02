@@ -2,24 +2,18 @@
 
 import {
   ArrowDown,
-  ArrowLeft,
   BookOpen,
   CalendarClock,
   Check,
-  FolderGit2,
   Kanban,
   Layers,
-  Lock,
   Maximize2,
   MessageSquare,
   Minimize2,
-  PanelRightOpen,
   Plus,
   SlidersHorizontal,
-  Users,
   X,
 } from "lucide-react";
-import Link from "next/link";
 import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -33,17 +27,15 @@ import { ApprovalList } from "@/components/approval-list";
 import { Composer, type ComposerTarget } from "@/components/composer";
 import { Markdown } from "@/components/markdown";
 import { type QuestionAnswerInput, QuestionList } from "@/components/question-list";
-import { formatFactoryRepoLabel } from "@/components/new-factory-dialog";
 import { ResizeHandle } from "@/components/resize-handle";
-import { ThemeToggle } from "@/components/theme-toggle";
+import { useWorkspaceView } from "@/components/workspace-view";
 import { Button } from "@/components/ui/button";
 import type { AuthCapabilities } from "@/lib/auth-roles";
 import { browserStorage } from "@/lib/browser-storage";
-import { HOME_ROUTE } from "@/lib/control-plane-routes";
+import type { ManagerPanelLink } from "@/lib/control-plane-routes";
 import type { RequestItem } from "@/lib/requests";
 import { stageLabel } from "@/lib/stages";
 import { useFollowOutput } from "@/lib/use-follow-output";
-import { useMediaQuery, WIDE_SCREEN } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 import type {
   CreateTaskRequest,
@@ -70,6 +62,7 @@ import type {
   PendingWorkspaceMessage,
   TaskMutationResult,
 } from "../hooks/use-factory-manager-workspace";
+import { FactoryManagerHeader } from "./factory-manager-header";
 import type {
   BasePanelKind,
   DropZone,
@@ -338,6 +331,8 @@ function panelSupportsExpand(kind: MultiplexerTileKind): boolean {
 
 export function FactoryManagerView({
   detail,
+  panel,
+  showPanel,
   workspaceRequests,
   projectTasks,
   documents,
@@ -379,6 +374,8 @@ export function FactoryManagerView({
   renderWorkerInspector,
 }: {
   detail: FactoryDetailResponse;
+  panel: ManagerPanelLink | "active" | null;
+  showPanel: (kind?: string) => void;
   workspaceRequests: RequestItem[];
   projectTasks: TaskRecord[];
   documents: LibraryDocumentRecord[];
@@ -447,7 +444,7 @@ export function FactoryManagerView({
     onClose: () => void;
   }) => ReactNode;
 }) {
-  const isWideScreen = useMediaQuery(WIDE_SCREEN);
+  const { docked } = useWorkspaceView();
   const { factory: workspace, messages, runs, blueprintRuns: tasks, gates } = detail;
   const {
     canMessage,
@@ -463,7 +460,12 @@ export function FactoryManagerView({
   );
   const { width: multiplexerWidth, paneTree, focusedPaneId } = layout;
   const [inspectorTabs, setInspectorTabs] = useState<Record<string, WorkerInspectorTab>>({});
-  const [isMultiplexerOpen, setIsMultiplexerOpen] = useState(false);
+  const isMultiplexerOpen = panel !== null;
+  // The links in Simple open the existing panel. Retain its pane, editor and saved splits.
+  useEffect(() => {
+    if (panel !== "tasks" && panel !== "library") return;
+    setLayout((prev) => addTileToPane(prev, { id: panel, kind: panel }));
+  }, [panel]);
   const [addMenuPaneId, setAddMenuPaneId] = useState<string | null>(null);
   const [tabDrag, setTabDrag] = useState<TabDragState | null>(null);
   const [taskViewMode, setTaskViewMode] = useState<TaskBoardViewMode>("list");
@@ -498,7 +500,10 @@ export function FactoryManagerView({
       null
     );
   }, [focusedPane]);
-  const inspectedId = activeTile?.kind === "inspector" ? (activeTile.targetId ?? null) : null;
+  const inspectedId =
+    (docked || isMultiplexerOpen) && activeTile?.kind === "inspector"
+      ? (activeTile.targetId ?? null)
+      : null;
   const inspectedTab: WorkerInspectorTab = inspectedId
     ? (inspectorTabs[inspectedId] ?? "transcript")
     : "transcript";
@@ -535,26 +540,38 @@ export function FactoryManagerView({
     [workspaceRequests, runs, tasks],
   );
 
-  const addTile = useCallback((kind: BasePanelKind, paneId?: string | null) => {
-    setLayout((prev) =>
-      addTileToPane(prev, { id: kind, kind }, paneId ?? prev.focusedPaneId),
-    );
-    setAddMenuPaneId(null);
-    setIsMultiplexerOpen(true);
-    if (kind === "runs" || kind === "settings") setIsExpanded(false);
-  }, []);
+  const addTile = useCallback(
+    (kind: BasePanelKind, paneId?: string | null) => {
+      setLayout((prev) =>
+        addTileToPane(prev, { id: kind, kind }, docked ? (paneId ?? prev.focusedPaneId) : undefined),
+      );
+      setAddMenuPaneId(null);
+      showPanel(kind);
+      if (kind === "runs" || kind === "settings") setIsExpanded(false);
+    },
+    [docked, showPanel],
+  );
 
-  const activateTile = useCallback((paneId: string, tileId: string) => {
-    const tile = findTile(layoutRef.current.paneTree, tileId);
-    setLayout((prev) => activateTabInPane(prev, paneId, tileId));
-    setIsMultiplexerOpen(true);
-    if (!tile || !panelSupportsExpand(tile.kind)) setIsExpanded(false);
-  }, []);
+  const activateTile = useCallback(
+    (paneId: string, tileId: string) => {
+      const tile = findTile(layoutRef.current.paneTree, tileId);
+      setLayout((prev) => activateTabInPane(prev, paneId, tileId));
+      showPanel(tileId);
+      if (!tile || !panelSupportsExpand(tile.kind)) setIsExpanded(false);
+    },
+    [showPanel],
+  );
 
-  const closeTile = useCallback((paneId: string, tileId: string) => {
-    setLayout((prev) => closeTabInPane(prev, paneId, tileId));
-    setIsExpanded(false);
-  }, []);
+  const closeTile = useCallback(
+    (paneId: string, tileId: string) => {
+      const next = closeTabInPane(layoutRef.current, paneId, tileId);
+      setLayout(next);
+      const focused = next.focusedPaneId && findPane(next.paneTree, next.focusedPaneId);
+      showPanel((focused && focused.activeTabId) || "active");
+      setIsExpanded(false);
+    },
+    [showPanel],
+  );
 
   const moveTabBy = useCallback((paneId: string, tileId: string, delta: number) => {
     setLayout((prev) => {
@@ -596,8 +613,8 @@ export function FactoryManagerView({
         targetPaneId,
       );
     });
-    setIsMultiplexerOpen(true);
-  }, []);
+    showPanel("active");
+  }, [showPanel]);
 
   const reorderTabLive = useCallback(
     (sourcePaneId: string, tileId: string, pointerX: number) => {
@@ -878,23 +895,29 @@ export function FactoryManagerView({
       : MULTIPLEXER_MAX_WIDTH;
 
   useEffect(() => {
+    if (!docked) return;
     setLayout((prev) =>
       prev.width > maxMultiplexerWidth ? { ...prev, width: maxMultiplexerWidth } : prev,
     );
-  }, [maxMultiplexerWidth]);
+  }, [docked, maxMultiplexerWidth]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (addMenuPaneId) return;
+      if (
+        addMenuPaneId ||
+        document.querySelector('[role="dialog"][data-state="open"], [role="menu"][data-state="open"]')
+      )
+        return;
+      if (!docked && !isMultiplexerOpen) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT")) return;
       if (activeTile?.kind === "inspector" && focusedPane) {
         closeTile(focusedPane.id, activeTile.id);
-      } else if (isExpanded) {
+      } else if (docked && isExpanded) {
         setIsExpanded(false);
-      } else if (!isWideScreen && isMultiplexerOpen) {
-        setIsMultiplexerOpen(false);
+      } else if (!docked && isMultiplexerOpen) {
+        showPanel();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -906,7 +929,8 @@ export function FactoryManagerView({
     focusedPane,
     isExpanded,
     isMultiplexerOpen,
-    isWideScreen,
+    docked,
+    showPanel,
   ]);
 
   const questionLabel = useCallback(
@@ -991,6 +1015,22 @@ export function FactoryManagerView({
     }
   };
 
+  const approvals = waitingGates.map((gate) => ({
+    gate,
+    label: gateLabel(gate),
+    areChangesShown: inspectedId === (gate.blueprintRunId || gate.runId) && inspectedTab === "changes",
+  }));
+  const toggleGateChanges = (gate: GateRecord) => {
+    const target = gate.blueprintRunId || gate.runId;
+    if (inspectedId !== target || inspectedTab !== "changes") {
+      openInspector(target, "changes");
+      return;
+    }
+    const tileId = `${INSPECTOR_PREFIX}${target}`;
+    const owner = findPaneByTile(paneTree, tileId);
+    if (owner) closeTile(owner.id, tileId);
+  };
+
   const composerNode = (() => {
     if (!canMessage) {
       const hasGatesOrQuestions = waitingGates.length > 0 || openQuestions.length > 0;
@@ -1002,31 +1042,11 @@ export function FactoryManagerView({
                 (canApproveGate ? (
                   <ApprovalList
                     alwaysShowLabels
-                    approvals={waitingGates.map((gate) => {
-                      const target = gate.blueprintRunId || gate.runId;
-                      return {
-                        gate,
-                        label: gateLabel(gate),
-                        areChangesShown: inspectedId === target && inspectedTab === "changes",
-                      };
-                    })}
+                    approvals={approvals}
                     canAskForChanges={false}
                     onApprove={(gate) => void onAnswerGate(gate, { answer: "approved" })}
                     onAskForChanges={() => {}}
-                    onToggleChanges={(gate) => {
-                      const target = gate.blueprintRunId || gate.runId;
-                      const alreadyShowing =
-                        activeTile?.kind === "inspector" &&
-                        activeTile.targetId === target &&
-                        inspectedTab === "changes";
-                      if (alreadyShowing) {
-                        const tileId = `${INSPECTOR_PREFIX}${target}`;
-                        const owner = findPaneByTile(paneTree, tileId);
-                        if (owner) closeTile(owner.id, tileId);
-                      } else {
-                        openInspector(target, "changes");
-                      }
-                    }}
+                    onToggleChanges={toggleGateChanges}
                   />
                 ) : (
                   waitingGates.map((gate) => (
@@ -1085,18 +1105,13 @@ export function FactoryManagerView({
           {waitingGates.length > 0 && (
             <ApprovalList
               alwaysShowLabels
-              approvals={waitingGates.map((gate) => {
-                const target = gate.blueprintRunId || gate.runId;
-                return {
-                  gate,
-                  label: gateLabel(gate),
-                  areChangesShown: inspectedId === target && inspectedTab === "changes",
-                };
-              })}
+              approvals={approvals}
               note={
                 waitingGates.length > 1
                   ? `${waitingGates.length} approvals waiting across this factory. Factory Manager chat stays open below.`
-                  : "Factory Manager chat stays open while this Blueprint gate waits for your decision."
+                  : docked
+                    ? "Factory Manager chat stays open while this Blueprint gate waits for your decision."
+                    : undefined
               }
               canApprove={canApproveGate}
               canAskForChanges={canApproveGate}
@@ -1110,20 +1125,7 @@ export function FactoryManagerView({
                 setTargetKey(gate.id);
                 inputRef.current?.focus();
               }}
-              onToggleChanges={(gate) => {
-                const target = gate.blueprintRunId || gate.runId;
-                const alreadyShowing =
-                  activeTile?.kind === "inspector" &&
-                  activeTile.targetId === target &&
-                  inspectedTab === "changes";
-                if (alreadyShowing) {
-                  const tileId = `${INSPECTOR_PREFIX}${target}`;
-                  const owner = findPaneByTile(paneTree, tileId);
-                  if (owner) closeTile(owner.id, tileId);
-                } else {
-                  openInspector(target, "changes");
-                }
-              }}
+              onToggleChanges={toggleGateChanges}
             />
           )}
         </>
@@ -1183,7 +1185,7 @@ export function FactoryManagerView({
           }}
           onClose={() => {
             closeTile(paneId, tile.id);
-            setIsMultiplexerOpen(false);
+            showPanel();
           }}
         >
           {renderWorkerInspector({
@@ -1196,7 +1198,7 @@ export function FactoryManagerView({
               })),
             onClose: () => {
               closeTile(paneId, tile.id);
-              setIsMultiplexerOpen(false);
+              showPanel();
             },
           })}
         </WorkerInspectorDrawer>
@@ -1305,7 +1307,7 @@ export function FactoryManagerView({
           onPointerDown={() => focusPane(pane.id)}
           className={cn(
             "relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background",
-            paneCount > 1 && isFocused && "ring-1 ring-inset ring-signal/50",
+            docked && paneCount > 1 && isFocused && "ring-1 ring-inset ring-signal/50",
           )}
         >
           <div
@@ -1345,7 +1347,9 @@ export function FactoryManagerView({
                       role="tab"
                       aria-selected={active}
                       title={meta.title ?? meta.label}
-                      onPointerDown={(event) => beginTabDrag(event, pane.id, tile.id)}
+                      onPointerDown={
+                        docked ? (event) => beginTabDrag(event, pane.id, tile.id) : undefined
+                      }
                       onClick={() => {
                         if (suppressTabClickRef.current) return;
                         activateTile(pane.id, tile.id);
@@ -1360,7 +1364,10 @@ export function FactoryManagerView({
                           moveTabBy(pane.id, tile.id, 1);
                         }
                       }}
-                      className="inline-flex cursor-grab touch-none items-center gap-1.5 rounded-md px-2 py-1 font-mono text-xs outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-signal"
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-md px-2 py-1 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-signal",
+                        docked && "cursor-grab touch-none active:cursor-grabbing",
+                      )}
                     >
                       <Icon className="size-3.5" aria-hidden />
                       <span className="max-w-[9rem] truncate">{meta.label}</span>
@@ -1430,7 +1437,7 @@ export function FactoryManagerView({
               )}
             </div>
 
-            {isFocused && paneActiveTile && panelSupportsExpand(paneActiveTile.kind) && (
+            {docked && isFocused && paneActiveTile && panelSupportsExpand(paneActiveTile.kind) && (
               <Button
                 type="button"
                 size="icon"
@@ -1501,6 +1508,8 @@ export function FactoryManagerView({
       );
     }
     const isRow = node.direction === "row";
+    const firstVisible = docked || !!(focusedPane && findPane(node.first, focusedPane.id));
+    const secondVisible = docked || !firstVisible;
     return (
       <div
         key={node.id}
@@ -1510,19 +1519,21 @@ export function FactoryManagerView({
         )}
       >
         <div
-          style={{ flexGrow: node.ratio, flexBasis: 0 }}
-          className="flex min-h-0 min-w-0 overflow-hidden"
+          style={{ flexGrow: docked ? node.ratio : 1, flexBasis: 0 }}
+          className={cn("min-h-0 min-w-0 overflow-hidden", firstVisible ? "flex" : "hidden")}
         >
           {renderPaneNode(node.first)}
         </div>
-        <SplitDivider
-          direction={node.direction}
-          ratio={node.ratio}
-          onRatioChange={(ratio) => handleSplitRatioChange(node.id, ratio)}
-        />
+        {docked && (
+          <SplitDivider
+            direction={node.direction}
+            ratio={node.ratio}
+            onRatioChange={(ratio) => handleSplitRatioChange(node.id, ratio)}
+          />
+        )}
         <div
-          style={{ flexGrow: 1 - node.ratio, flexBasis: 0 }}
-          className="flex min-h-0 min-w-0 overflow-hidden"
+          style={{ flexGrow: docked ? 1 - node.ratio : 1, flexBasis: 0 }}
+          className={cn("min-h-0 min-w-0 overflow-hidden", secondVisible ? "flex" : "hidden")}
         >
           {renderPaneNode(node.second)}
         </div>
@@ -1530,7 +1541,8 @@ export function FactoryManagerView({
     );
   };
 
-  const isFullWidthPanel = isExpanded && activeTile !== null && panelSupportsExpand(activeTile.kind);
+  const isFullWidthPanel =
+    docked && isExpanded && activeTile !== null && panelSupportsExpand(activeTile.kind);
 
   return (
     <div
@@ -1541,214 +1553,97 @@ export function FactoryManagerView({
         aria-label="Factory Manager"
         className={cn(
           "@container flex min-w-0 flex-1 flex-col",
-          isMultiplexerOpen && "max-lg:invisible",
-          isExpanded && "lg:hidden",
+          !docked && isMultiplexerOpen && "invisible",
+          isFullWidthPanel && "hidden",
         )}
       >
-        <header className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2 sm:gap-2 sm:px-3 lg:hidden">
-          <Button asChild size="icon" variant="ghost" className="text-foreground">
-            <Link href={HOME_ROUTE} aria-label="All runs">
-              <ArrowLeft />
-            </Link>
-          </Button>
-          <div className="ml-auto flex items-center gap-0.5">
-            {canCreateFactory && onNewFactory && (
+        <FactoryManagerHeader
+          detail={detail}
+          headerStart={headerStart}
+          organizationName={organizationName}
+          teamName={teamName}
+          factoryRole={factoryRole}
+          accessHref={accessHref}
+          streamConnected={isSampleMode ? undefined : streamConnected}
+          onNewFactory={canCreateFactory ? onNewFactory : undefined}
+          onOpenPanels={docked ? undefined : () => showPanel(activeTile?.kind ?? "active")}
+        />
+
+        <div className="flex min-h-0 flex-1 flex-col [container-type:size]">
+          <div className="relative min-h-0 flex-1">
+            <div
+              ref={scrollRef}
+              onScroll={onScroll}
+              tabIndex={0}
+              role="region"
+              aria-label="Factory Manager messages"
+              className="relative h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
+            >
+              <WorkspaceMessageList
+                workspace={workspace}
+                messages={messages}
+                pendingMessages={pendingMessages}
+                runs={runs}
+                tasks={tasks}
+                gates={gates}
+                inspectedId={inspectedId}
+                isCoordinatorWorking={isCoordinatorWorking}
+                canWrite={canMessage}
+                onInspect={(id) => openInspector(id, "transcript")}
+                onQuickPrompt={(prompt) => {
+                  void onSendMessage(prompt);
+                }}
+              />
+            </div>
+            {isBehind && (
               <Button
                 type="button"
                 size="icon"
-                variant="ghost"
-                className="text-muted-foreground"
-                aria-label="New factory"
-                title="New factory"
-                onClick={onNewFactory}
+                variant="outline"
+                aria-label="Jump to latest"
+                title="Jump to latest"
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-card"
+                onClick={jumpToLatest}
               >
-                <Plus />
+                <ArrowDown />
               </Button>
             )}
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="text-muted-foreground"
-              aria-label="Open panels"
-              title="Open panels"
-              onClick={() => setIsMultiplexerOpen(true)}
-            >
-              <PanelRightOpen />
-            </Button>
-            <ThemeToggle />
           </div>
-        </header>
 
-        {/* Repo pills (0..N repos) + optional goal + SSE indicator */}
-        <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border bg-muted/40 px-3 py-1.5 font-mono text-[11px]">
-          {headerStart && <div className="hidden lg:flex">{headerStart}</div>}
-          <nav aria-label="Factory breadcrumb" className="flex min-w-0 items-center gap-1 truncate">
-            {organizationName && (
-              <span className="hidden items-center gap-1 sm:inline-flex">
-                <span className="truncate text-muted-foreground">{organizationName}</span>
-                <span className="text-muted-foreground">/</span>
-              </span>
-            )}
-            {teamName && (
-              <span className="hidden items-center gap-1 sm:inline-flex">
-                <span className="truncate text-muted-foreground">{teamName}</span>
-                <span className="text-muted-foreground">/</span>
-              </span>
-            )}
-            <span className="inline-flex items-center gap-1 truncate font-semibold text-foreground">
-              {workspace.kind === "private" ? (
-                <Lock className="size-3 shrink-0 text-muted-foreground" aria-hidden />
-              ) : (
-                <FolderGit2 className="size-3 shrink-0 text-muted-foreground" aria-hidden />
-              )}
-              {workspace.name}
-            </span>
-            <span
-              className={cn(
-                "ml-1 shrink-0 rounded-sm border px-1 py-0.5 text-[9px] tracking-wider uppercase",
-                workspace.kind === "private"
-                  ? "border-border text-muted-foreground"
-                  : "border-border text-muted-foreground",
-              )}
-            >
-              {workspace.kind === "private" ? "Private" : "Shared"}
-            </span>
-            {factoryRole && (
-              <span className="shrink-0 rounded-sm border border-border px-1 py-0.5 text-[9px] tracking-wider text-muted-foreground uppercase">
-                {factoryRole}
-              </span>
-            )}
-          </nav>
-          {detail.effectiveFactory && (
-            <span
-              data-testid="manager-effective-factory"
-              title={detail.effectiveFactory.reason}
-              className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border px-1 py-0.5 text-[10px] text-muted-foreground"
-            >
-              <span className="size-1.5 rounded-full bg-signal" aria-hidden />
-              {detail.effectiveFactory.factoryName}
-              <span className="text-muted-foreground/70">· {detail.effectiveFactory.source}</span>
-            </span>
-          )}
-          <span
-            data-testid="private-manager-context"
-            title="Your Factory Manager chat is private. Tasks, Library, Repos, and Runs are shared with Factory members."
-            className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border px-1 py-0.5 text-[10px] text-muted-foreground"
-          >
-            <Lock className="size-3 text-signal-text" aria-hidden />
-            Private to you
-          </span>
-          {accessHref && (
-            <Link
-              href={accessHref}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground hover:border-signal hover:text-foreground"
-            >
-              <Users className="size-3" aria-hidden />
-              Members
-            </Link>
-          )}
-          {workspace.repos.length > 0 ? (
-            <ul aria-label="Factory repositories" className="flex flex-wrap items-center gap-1.5">
-              {workspace.repos.map((repo, idx) => (
-                <li
-                  key={`${formatFactoryRepoLabel(repo)}-${idx}`}
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-foreground"
-                >
-                  <FolderGit2 className="size-3 shrink-0 text-muted-foreground" aria-hidden />
-                  <span className="max-w-[16rem] truncate">{formatFactoryRepoLabel(repo)}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <span className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-muted-foreground">
-              <FolderGit2 className="size-3 shrink-0" aria-hidden />
-              No repos · Docs / research factory
-            </span>
-          )}
-          {!isSampleMode && (
-            <span
-              className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[10px] tracking-wider text-muted-foreground uppercase"
-              title={streamConnected ? "Live SSE connected" : "Reconnecting"}
-            >
-              <span
-                className={cn(
-                  "size-1.5 rounded-full",
-                  streamConnected ? "bg-status-ok" : "bg-status-warn",
-                )}
-              />
-              {streamConnected ? "Live" : "Syncing"}
-            </span>
-          )}
-        </div>
-
-        <div className="relative min-h-0 flex-1">
           <div
-            ref={scrollRef}
-            onScroll={onScroll}
-            tabIndex={0}
-            role="region"
-            aria-label="Factory Manager messages"
-            className="relative h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
+            className={cn(
+              "mx-auto flex w-full max-w-[44rem] shrink-0 flex-col gap-2 overflow-y-auto px-3 pt-1 pb-3 sm:px-4 sm:pb-4 [&_textarea]:max-h-[min(12rem,22cqh)]",
+              docked ? "max-h-[50%]" : "max-h-[82%]",
+              "[@media(max-height:30rem)]:pb-2",
+            )}
           >
-            <WorkspaceMessageList
-              workspace={workspace}
-              messages={messages}
-              pendingMessages={pendingMessages}
-              runs={runs}
-              tasks={tasks}
-              gates={gates}
-              inspectedId={inspectedId}
-              isCoordinatorWorking={isCoordinatorWorking}
-              canWrite={canMessage}
-              onInspect={(id) => openInspector(id, "transcript")}
-              onQuickPrompt={(prompt) => {
-                void onSendMessage(prompt);
-              }}
-            />
-          </div>
-          {isBehind && (
-            <Button
-              type="button"
-              size="icon"
-              variant="outline"
-              aria-label="Jump to latest"
-              title="Jump to latest"
-              className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-card"
-              onClick={jumpToLatest}
-            >
-              <ArrowDown />
-            </Button>
-          )}
-        </div>
-
-        <div className="mx-auto w-full max-w-[44rem] shrink-0 space-y-2 px-3 pt-1 pb-3 sm:px-4 sm:pb-4">
-          {isStale && !error && (
-            <p role="alert" className="font-mono text-xs text-muted-foreground">
-              Can&apos;t reach the server, so this factory may be out of date. Trying again.
-            </p>
-          )}
-          {error && (
-            <div
-              role="alert"
-              className="flex items-start justify-between gap-3 rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
-            >
-              <span className="min-w-0 break-words">{error}</span>
-              <button
-                type="button"
-                aria-label="Dismiss"
-                onClick={onDismissError}
-                className="mt-0.5 shrink-0 hover:text-foreground"
+            {isStale && !error && (
+              <p role="alert" className="font-mono text-xs text-muted-foreground">
+                Can&apos;t reach the server, so this factory may be out of date. Trying again.
+              </p>
+            )}
+            {error && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-3 rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
               >
-                <X className="size-4" />
-              </button>
-            </div>
-          )}
-          {composerNode}
+                <span className="min-w-0 break-words">{error}</span>
+                <button
+                  type="button"
+                  aria-label="Dismiss"
+                  onClick={onDismissError}
+                  className="mt-0.5 shrink-0 hover:text-foreground"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+            )}
+            {composerNode}
+          </div>
         </div>
       </section>
 
-      {!isExpanded && (
+      {docked && !isFullWidthPanel && (
         <ResizeHandle
           label="Resize panels"
           edge="left"
@@ -1763,13 +1658,11 @@ export function FactoryManagerView({
         ref={panelRef}
         tabIndex={-1}
         aria-label="Factory multiplexer panel"
-        style={
-          isWideScreen && !isFullWidthPanel ? { width: `${multiplexerWidth}px` } : undefined
-        }
+        style={docked && !isFullWidthPanel ? { width: `${multiplexerWidth}px` } : undefined}
         className={cn(
-          "absolute inset-0 z-20 flex min-w-0 flex-col bg-background outline-none lg:static lg:flex",
-          !isMultiplexerOpen && "max-lg:hidden",
-          isFullWidthPanel ? "lg:flex-1" : "lg:shrink-0",
+          "z-20 min-w-0 flex-col bg-background outline-none",
+          docked ? "flex" : isMultiplexerOpen ? "absolute inset-0 flex" : "hidden",
+          isFullWidthPanel ? "flex-1" : "shrink-0",
         )}
       >
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1781,16 +1674,13 @@ export function FactoryManagerView({
             </div>
           )}
         </div>
-        <div className="flex shrink-0 gap-2 border-t border-border p-3 lg:hidden">
-          <Button
-            type="button"
-            variant="outline"
-            className="flex-1"
-            onClick={() => setIsMultiplexerOpen(false)}
-          >
-            Back to Factory Manager
-          </Button>
-        </div>
+        {!docked && (
+          <div className="flex shrink-0 gap-2 border-t border-border p-3">
+            <Button type="button" variant="outline" className="flex-1" onClick={() => showPanel()}>
+              Back to Factory Manager
+            </Button>
+          </div>
+        )}
       </aside>
       {tabDrag &&
         (() => {

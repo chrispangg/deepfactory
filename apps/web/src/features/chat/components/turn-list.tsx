@@ -1,4 +1,4 @@
-import { Bot, ChevronRight, Loader2, TriangleAlert } from "lucide-react";
+import { Bot, ChevronRight, Loader2, TriangleAlert, Workflow } from "lucide-react";
 import { memo, type ReactNode, useState } from "react";
 import { getAgentName } from "@/lib/agents";
 import { formatDuration } from "@/lib/format-duration";
@@ -75,9 +75,7 @@ function ToolCall({ step }: { step: ToolStep }) {
             {step.isError && " failed"}
           </span>
           {target && (
-            <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
-              {target}
-            </span>
+            <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{target}</span>
           )}
         </summary>
         <div className="space-y-2.5 py-2">
@@ -117,8 +115,7 @@ function SubagentCard({ item }: { item: Extract<Activity, { kind: "subagent" }> 
   ].filter(Boolean);
   const status = subagent.status;
   const hasSummaryInTranscript = activities.some(
-    (activity) =>
-      activity.kind === "text" && activity.text.trim() === (subagent.summary ?? "").trim(),
+    (activity) => activity.kind === "text" && activity.text.trim() === (subagent.summary ?? "").trim(),
   );
   const showSummaryInTranscript = Boolean(subagent.summary && !hasSummaryInTranscript);
   const latestText = [...activities]
@@ -365,16 +362,43 @@ export function StageHeading({ stage }: { stage: TurnStage }) {
   );
 }
 
+function Speaker({ name, at, parent }: { name: string; at: string; parent?: boolean }) {
+  const Icon = parent ? Workflow : Bot;
+  const date = new Date(at);
+  return (
+    <h3 className="flex items-center gap-2 text-[13px] font-semibold">
+      <span
+        className={cn("rounded-md p-1", parent ? "bg-signal-surface text-signal-text" : "bg-secondary")}
+      >
+        <Icon aria-hidden className="size-4" />
+      </span>
+      <span className="min-w-0 truncate">{name}</span>
+      {Number.isFinite(date.getTime()) && (
+        <time
+          dateTime={at}
+          title={date.toLocaleString()}
+          className="font-mono text-[11px] font-normal text-muted-foreground"
+        >
+          {date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+        </time>
+      )}
+    </h3>
+  );
+}
+
 export const TurnList = memo(function TurnList({
   turns,
   isOpen,
   isTimed,
+  assignment,
 }: {
   turns: Turn[];
   /** Whether the last turn still has its work in view. */
   isOpen: boolean;
   /** False for sample data, whose clock stopped long ago. */
   isTimed: boolean;
+  /** For workflow children, distinguish messages sent by the parent from human follow-ups. */
+  assignment?: { parentRunId?: string; worker: string };
 }) {
   return turns.map((turn, index) => {
     const isCurrent = turn.live !== undefined || (isOpen && index === turns.length - 1);
@@ -382,8 +406,20 @@ export const TurnList = memo(function TurnList({
     const duration = Date.parse(turn.endedAt) - Date.parse(turn.startedAt);
     return (
       <div key={turn.id} className="space-y-4">
-        {turn.lead && <Lead lead={turn.lead} />}
+        {turn.lead?.kind === "message" &&
+        assignment?.parentRunId &&
+        turn.lead.author === assignment.parentRunId ? (
+          <div className="space-y-2">
+            <Speaker name="Main agent" at={turn.startedAt} parent />
+            <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.lead.text}</p>
+          </div>
+        ) : (
+          turn.lead && <Lead lead={turn.lead} />
+        )}
         {turn.stage && <StageHeading stage={turn.stage} />}
+        {assignment && (turn.activity.length > 0 || turn.live) && (
+          <Speaker name={assignment.worker} at={turn.activity[0]?.at ?? turn.startedAt} />
+        )}
         {work.length > 0 && (
           <Fold label={`Worked for ${formatDuration(duration)}`}>
             <div className="mt-3 ml-[7px] space-y-4 border-l border-border pl-3.5">

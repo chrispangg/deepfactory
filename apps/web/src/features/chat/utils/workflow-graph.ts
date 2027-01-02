@@ -356,8 +356,3 @@ export function buildWorkflowGraphModel(job: WorkflowJobView): WorkflowGraphMode
   }
   return { nodes, edges, phases, hasMetadata: true };
 }
-
-/** Human label for a step's session tab, using the friendly worker labels. */
-export function workflowStepSessionLabel(step: WorkflowStepView): string {
-  return step.title ?? workflowAgentLabel(step.workerName);
-}

@@ -1,12 +1,11 @@
 "use client";
 
-import { Loader2, PanelLeftOpen } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useControlPlane } from "@/app/provider";
 import { MoveToFactoryDialog } from "@/components/move-to-factory-dialog";
-import { NewFactoryDialog } from "@/components/new-factory-dialog";
 import { Button } from "@/components/ui/button";
 import { BlueprintGraph } from "@/features/blueprints/components/blueprint-graph";
 import { ChangesView } from "@/features/changes/components/changes-view";
@@ -14,19 +13,16 @@ import { buildFileChanges, countChanges } from "@/features/changes/utils/run-cha
 import { ChatView } from "@/features/chat/components/chat-view";
 import { useAnswerQuestion } from "@/features/chat/hooks/use-answer-question";
 import { useChanges, useChat } from "@/features/chat/hooks/use-chat";
+import { useChatSessions } from "@/features/chat/hooks/use-chat-sessions";
 import { useChatActions } from "@/features/chat/hooks/use-chat-actions";
 import { buildContinuePayload } from "@/features/chat/utils/continue-run";
-import { RequestSidebar } from "@/features/requests/components/request-sidebar";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { useMarkOpened } from "@/features/requests/hooks/use-opened-requests";
 import { getAgentNameInText, planAgent } from "@/lib/agents";
 import { authCapabilities } from "@/lib/auth-roles";
-import { browserStorage } from "@/lib/browser-storage";
-import { managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
-import { buildRequests } from "@/lib/requests";
+import { HOME_ROUTE } from "@/lib/control-plane-routes";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
-
-const SIDEBAR_KEY = "deepfactory:chat-sidebar";
+import { useWorkspace } from "./workspace-frame";
 
 function Message({ headerStart, children }: { headerStart: ReactNode; children: ReactNode }) {
   return (
@@ -63,12 +59,17 @@ function ChatLoader({
     handleAttachToWorkspace,
     setBanner,
   } = useControlPlane();
-  const { chat, source, error: loadError, reload } = useChat(
-    id,
-    isSampleMode,
-    factoryData?.blueprintGraph,
-    sessionId,
-  );
+  const {
+    chat,
+    source,
+    error: loadError,
+    reload,
+  } = useChat(id, isSampleMode, factoryData?.blueprintGraph, sessionId);
+  const sessions = useChatSessions(source, isSampleMode);
+  const [mainDiffFor, setMainDiffFor] = useState<string>();
+  const selected = sessions.current?.transcript;
+  const showChildChanges = !!selected && mainDiffFor !== sessions.current?.href;
+  useEffect(() => setMainDiffFor(undefined), [sessions.current?.href]);
   const [chosenBranch, setChosenBranch] = useState<string>();
   const [moveDialogOpen, setMoveDialogOpen] = useState(false);
 
@@ -78,8 +79,13 @@ function ChatLoader({
     chat?.branches.find(({ run }) => run.id === chat.request.gate?.runId) ??
     chat?.branches.find(({ changesRun }) => changesRun.id === chat.changesRun?.id) ??
     chat?.branches[0];
-  const { diff, files, loading } = useChanges(
-    changesBranch?.changesRun ?? chat?.changesRun,
+  const {
+    diff,
+    files,
+    loading,
+    error: changesError,
+  } = useChanges(
+    showChildChanges ? sessions.transcript.data?.run : (changesBranch?.changesRun ?? chat?.changesRun),
     isSampleMode,
   );
   const totals = useMemo(() => countChanges(buildFileChanges(diff, files)), [diff, files]);
@@ -162,6 +168,7 @@ function ChatLoader({
     <>
       <ChatView
         chat={chat}
+        sessions={sessions}
         source={source}
         linkedRunId={id === chat.id ? undefined : id}
         isSampleMode={isSampleMode}
@@ -173,13 +180,45 @@ function ChatLoader({
         changes={totals}
         changesBranch={changesBranch?.name}
         onChangesBranch={setChosenBranch}
-        renderChanges={(buttons, picker) => (
+        renderChanges={(picker) => (
           <ChangesView
             diff={diff}
             files={files}
-            loading={loading}
-            actions={buttons}
-            picker={picker}
+            key={
+              showChildChanges
+                ? sessions.current?.href
+                : (changesBranch?.name ?? chat.changesRun?.id ?? id)
+            }
+            loading={loading || (showChildChanges && sessions.transcript.status === "loading")}
+            showHeading={false}
+            error={
+              showChildChanges && sessions.transcript.status === "error"
+                ? "Couldn’t load the child run. Retry from the session."
+                : showChildChanges && !selected?.childRunId
+                  ? "This step has no child run yet."
+                  : changesError
+            }
+            picker={
+              selected ? (
+                <label className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2 text-xs text-muted-foreground">
+                  <span className="shrink-0">Changes for</span>
+                  <select
+                    className="h-7 min-w-0 rounded-md border border-border bg-card px-1.5 text-foreground"
+                    value={showChildChanges ? (selected.childRunId ?? "") : chat.id}
+                    onChange={(event) =>
+                      setMainDiffFor(
+                        event.target.value === chat.id ? sessions.current?.href : undefined,
+                      )
+                    }
+                  >
+                    <option value={selected.childRunId ?? ""}>{sessions.current?.label}</option>
+                    <option value={chat.id}>Main chat</option>
+                  </select>
+                </label>
+              ) : (
+                picker
+              )
+            }
           />
         )}
         renderGraph={(props) => <BlueprintGraph {...props} />}
@@ -236,8 +275,7 @@ function ChatLoader({
           if (ok) {
             await reload({ fresh: true });
             const factoryName =
-              workspaces.find((w) => w.factory.id === targetFactoryId)?.factory.name ??
-              targetFactoryId;
+              workspaces.find((w) => w.factory.id === targetFactoryId)?.factory.name ?? targetFactoryId;
             setBanner(`Moved to factory '${factoryName}'.`);
           }
           return ok;
@@ -252,105 +290,20 @@ export function ChatPageClient() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id");
   const sessionId = searchParams.get("session") ?? undefined;
-  const {
-    isSampleMode,
-    authState,
-    factoryData,
-    cloudRuns,
-    runsLoadedAt,
-    tasks,
-    taskBlueprints,
-    gates,
-    workspaces,
-    organizations,
-    teams,
-    activeFactoryId,
-    setActiveFactory,
-    coordinatorEnabled,
-    handleCreateWorkspace,
-  } = useControlPlane();
-  const [isSidebarOpen, setIsSidebarOpen] = useState(
-    () => browserStorage.get(SIDEBAR_KEY) !== "closed",
-  );
-  const [newWorkspaceOpen, setNewWorkspaceOpen] = useState(false);
-
-  const requests = useMemo(
-    () =>
-      buildRequests({
-        runs: cloudRuns,
-        tasks,
-        openGates: gates,
-        graph: factoryData?.blueprintGraph,
-        blueprints: taskBlueprints,
-        loadedAt: runsLoadedAt,
-      }),
-    [cloudRuns, runsLoadedAt, tasks, taskBlueprints, gates, factoryData],
-  );
+  const { headerStart, openNewFactory } = useWorkspace();
 
   useEffect(() => {
     if (!id) router.replace(HOME_ROUTE);
   }, [id, router]);
 
-  const toggleSidebar = (isOpen: boolean) => {
-    setIsSidebarOpen(isOpen);
-    browserStorage.set(SIDEBAR_KEY, isOpen ? "open" : "closed");
-  };
-
   if (!id) return null;
-
-  const capabilities = authCapabilities(authState);
-  const showWorkspaces = coordinatorEnabled && !process.env.NEXT_PUBLIC_DEMO_REQUEST;
-
   return (
-    <div className="flex h-full">
-      {isSidebarOpen && (
-        <RequestSidebar
-          requests={requests}
-          currentId={id}
-          workspaces={workspaces}
-          currentWorkspaceId={activeFactoryId}
-          showWorkspaces={showWorkspaces}
-          canCreateWorkspace={capabilities.canCreateFactory && showWorkspaces}
-          onNewWorkspace={() => setNewWorkspaceOpen(true)}
-          isSampleMode={isSampleMode}
-          user={authState?.authenticated ? authState.user : null}
-          onCollapse={() => toggleSidebar(false)}
-        />
-      )}
-      <ChatLoader
-        key={`${id}:${sessionId ?? ""}`}
-        id={id}
-        sessionId={sessionId}
-        onNewWorkspace={() => setNewWorkspaceOpen(true)}
-        headerStart={
-          !isSidebarOpen && (
-            <Button
-              size="icon"
-              variant="ghost"
-              className="hidden text-muted-foreground lg:inline-flex"
-              aria-label="Show sidebar"
-              title="Show sidebar"
-              onClick={() => toggleSidebar(true)}
-            >
-              <PanelLeftOpen />
-            </Button>
-          )
-        }
-      />
-      <NewFactoryDialog
-        open={newWorkspaceOpen}
-        onOpenChange={setNewWorkspaceOpen}
-        factory={factoryData?.factory}
-        organizations={organizations}
-        teams={teams}
-        onCreate={async (payload) => {
-          const created = await handleCreateWorkspace(payload);
-          if (!created) return false;
-          setActiveFactory(created.id);
-          router.push(managerRoute(created.id));
-          return true;
-        }}
-      />
-    </div>
+    <ChatLoader
+      key={id}
+      id={id}
+      sessionId={sessionId}
+      onNewWorkspace={openNewFactory}
+      headerStart={headerStart}
+    />
   );
 }

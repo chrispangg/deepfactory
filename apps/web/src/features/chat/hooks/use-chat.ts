@@ -33,6 +33,7 @@ export interface Changes {
   diff: RunDiffResponse | null;
   files: RunFilesResponse | null;
   loading: boolean;
+  error?: string;
 }
 
 export function useChat(
@@ -145,7 +146,7 @@ export function useChat(
 
 /** Loads a run's diff and files, and loads them again when the agent saves a new snapshot. */
 export function useChanges(run: RunRecord | undefined, isSampleMode: boolean): Changes {
-  const [changes, setChanges] = useState<Changes>({ diff: null, files: null, loading: true });
+  const [changes, setChanges] = useState<Changes & { runId: string }>();
   const runId = run?.id;
   const snapshotKey = run?.workspaceSnapshotKey;
 
@@ -153,6 +154,7 @@ export function useChanges(run: RunRecord | undefined, isSampleMode: boolean): C
     if (!runId) return;
     if (isSampleMode) {
       setChanges({
+        runId,
         diff: getSampleRunDiff(runId),
         files: getSampleRunFiles(runId),
         loading: false,
@@ -165,12 +167,20 @@ export function useChanges(run: RunRecord | undefined, isSampleMode: boolean): C
         api.getRunDiff(runId).catch(() => null),
         api.getRunFiles(runId).catch(() => null),
       ]);
-      if (active) setChanges({ diff, files, loading: false });
+      if (active)
+        setChanges({
+          runId,
+          diff,
+          files,
+          loading: false,
+          error: !diff ? "Couldn’t load this run’s diff. Try reloading the page." : undefined,
+        });
     })();
     return () => {
       active = false;
     };
   }, [runId, snapshotKey, isSampleMode]);
 
-  return runId ? changes : { ...changes, loading: false };
+  // A session switch must never show the preceding worker's diff while this one loads.
+  return changes && changes.runId === runId ? changes : { diff: null, files: null, loading: !!runId };
 }

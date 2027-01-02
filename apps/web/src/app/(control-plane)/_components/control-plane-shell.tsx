@@ -1,20 +1,12 @@
 "use client";
 
-import {
-  ArrowUpRight,
-  BookOpen,
-  Loader2,
-  PanelLeftOpen,
-  RefreshCw,
-  Search,
-  Settings,
-  XCircle,
-} from "lucide-react";
+import { ArrowUpRight, BookOpen, Loader2, RefreshCw, Search, Settings, XCircle } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, Suspense, useEffect } from "react";
 import { useControlPlane } from "@/app/provider";
 import { BrandMark } from "@/components/brand-mark";
+import { WorkspaceViewProvider } from "@/components/workspace-view";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,6 +21,7 @@ import {
 } from "@/lib/control-plane-routes";
 import { cn } from "@/lib/utils";
 import { DemoBar } from "./demo-bar";
+import { WorkspaceFrame } from "./workspace-frame";
 
 function TopBarLink({
   href,
@@ -166,15 +159,15 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
   }
 
   const user = authState?.authenticated ? (authState.name ?? authState.user) : null;
-  const isHome = normalizedPathname === HOME_ROUTE;
-  // Chat and Factory Manager have their own header and sidebar, and scroll internally. Home uses
-  // the same sidebar on desktop; its shell header stays only for phone widths.
-  const isChat = pathname.startsWith(CHAT_PATH) || pathname.startsWith(MANAGER_PATH);
+  const isWorkspace =
+    normalizedPathname === HOME_ROUTE ||
+    normalizedPathname === CHAT_PATH ||
+    normalizedPathname === MANAGER_PATH;
   // Settings keeps its own sidebar navigation and has no shared top bar.
   const isSettings =
     normalizedPathname === SETTINGS_ROUTE || normalizedPathname.startsWith(`${SETTINGS_ROUTE}/`);
   // The onboarding wizard is full-screen too: no header, no page chrome.
-  const isFullScreen = isChat || isHome || isOnboarding || isSettings;
+  const isFullScreen = isWorkspace || isOnboarding || isSettings;
 
   return (
     <div
@@ -185,13 +178,10 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           : "min-h-screen overflow-x-hidden lg:h-screen lg:overflow-hidden",
       )}
     >
-      {(!isFullScreen || isHome) && (
+      {!isFullScreen && (
         <header
           data-testid="control-plane-top-bar"
-          className={cn(
-            "flex h-12 shrink-0 items-center gap-1 border-b border-border bg-background px-2 sm:px-4",
-            isHome && "lg:hidden",
-          )}
+          className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-background px-2 sm:px-4"
         >
           <Link
             href={HOME_ROUTE}
@@ -202,44 +192,27 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           </Link>
 
           <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
-            {isHome && (
-              <button
-                type="button"
-                aria-label="Show runs sidebar"
-                title="Show runs sidebar"
-                onClick={() =>
-                  window.dispatchEvent(new Event("deepfactory:open-mobile-sidebar"))
-                }
-                className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
-              >
-                <PanelLeftOpen className="h-4 w-4" aria-hidden />
-              </button>
-            )}
             <TopBarLink href="/?q=" label="Search runs">
               <Search className="h-4 w-4" />
             </TopBarLink>
-            {!isHome && (
-              <>
-                <TopBarLink href="/docs">Docs</TopBarLink>
-                <TopBarLink
-                  href={SETTINGS_ROUTE}
-                  active={pathname.startsWith(SETTINGS_ROUTE)}
-                  label="Settings"
-                >
-                  <Settings className="h-4 w-4" />
-                </TopBarLink>
-                <ThemeToggle />
-                {user && (
-                  <Link
-                    href={SETTINGS_ROUTE}
-                    aria-label={`Account: ${user}`}
-                    title={user}
-                    className="ml-1 flex h-7 w-7 items-center justify-center rounded-md border border-border bg-secondary font-mono text-[11px] font-medium text-foreground uppercase hover:border-foreground"
-                  >
-                    {user.slice(0, 2)}
-                  </Link>
-                )}
-              </>
+            <TopBarLink href="/docs">Docs</TopBarLink>
+            <TopBarLink
+              href={SETTINGS_ROUTE}
+              active={pathname.startsWith(SETTINGS_ROUTE)}
+              label="Settings"
+            >
+              <Settings className="h-4 w-4" />
+            </TopBarLink>
+            <ThemeToggle />
+            {user && (
+              <Link
+                href={SETTINGS_ROUTE}
+                aria-label={`Account: ${user}`}
+                title={user}
+                className="ml-1 flex h-7 w-7 items-center justify-center rounded-md border border-border bg-secondary font-mono text-[11px] font-medium text-foreground uppercase hover:border-foreground"
+              >
+                {user.slice(0, 2)}
+              </Link>
             )}
           </div>
         </header>
@@ -257,7 +230,7 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
             >
               Sample Data Preview
             </Badge>
-            <span className="text-foreground/90">
+            <span className="hidden text-foreground/90 sm:inline">
               Self-host with{" "}
               <code className="rounded border border-border bg-background px-1 font-mono text-[11px] text-foreground">
                 deepfactory serve
@@ -299,8 +272,8 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
           className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-status-warn/40 bg-status-warn-surface px-4 py-1.5 font-mono text-xs text-status-warn"
         >
           <span>
-            No model provider is configured. Runs use the practice agent, and agents can&apos;t
-            call models until you add a key.
+            No model provider is configured. Runs use the practice agent, and agents can&apos;t call
+            models until you add a key.
           </span>
           <Link
             href={ADMIN_ROUTES.providers}
@@ -340,7 +313,15 @@ export function ControlPlaneShell({ children }: { children: ReactNode }) {
 
       {/* Main Content */}
       <main className={cn("min-h-0 flex-1 lg:overflow-hidden", isFullScreen && "overflow-hidden")}>
-        {children}
+        {isWorkspace ? (
+          <WorkspaceViewProvider>
+            <Suspense fallback={<div className="h-full bg-background" />}>
+              <WorkspaceFrame>{children}</WorkspaceFrame>
+            </Suspense>
+          </WorkspaceViewProvider>
+        ) : (
+          children
+        )}
       </main>
     </div>
   );

@@ -17,6 +17,12 @@ async function openMobileSidebar(page: Page, isMobile: boolean) {
   await expect(sidebarNav(page)).toBeVisible();
 }
 
+async function closeMobileSidebar(page: Page, isMobile: boolean) {
+  if (!isMobile) return;
+  await page.getByRole("button", { name: "Hide sidebar" }).click();
+  await expect(sidebarNav(page)).toBeHidden();
+}
+
 async function swipe(page: Page, target: ReturnType<Page["locator"]>, direction: "left" | "right") {
   await target.scrollIntoViewIfNeeded();
   const box = await target.boundingBox();
@@ -66,6 +72,7 @@ test("swiping right in the sidebar pins a request under Pinned, keeps approvals,
     "true",
   );
   // Pinning never changes the home list.
+  await closeMobileSidebar(page, isMobile);
   await expect(homeRegion(page, "Needs you")).toContainText(APPROVAL_TITLE);
 
   await page.reload();
@@ -101,8 +108,10 @@ test("swiping left in the sidebar still settles without pinning, and left-swipin
   await expect(sidebarNav(page).getByRole("link", { name: FAILED_TITLE })).toHaveCount(0);
   await expect(settledToggle(page)).toHaveText(/Show settled \(1\)/);
   await expect(notice(page, `Settled “${FAILED_TITLE}”`)).toBeVisible();
+  await closeMobileSidebar(page, isMobile);
   await expect(homeRegion(page, "Needs you")).not.toContainText(FAILED_TITLE);
 
+  await openMobileSidebar(page, isMobile);
   await settledToggle(page).click();
   const settled = sidebarGroup(page, "Settled");
   await expect(settled.getByRole("link", { name: FAILED_TITLE })).toBeVisible();
@@ -205,10 +214,10 @@ test("the home list keeps swipe-to-settle and has no Pin controls", async ({ pag
 });
 
 test("the Factory Manager sidebar pins requests too", async ({ page, isMobile }) => {
-  test.skip(isMobile, "Factory Manager's sidebar is desktop-only.");
   test.setTimeout(60_000);
   await useSampleData(page);
   await page.goto("/manager?id=ws-sample-storefront");
+  await openMobileSidebar(page, isMobile);
   await expect(sidebarGroup(page, "Needs you")).toBeVisible();
   await sidebarNav(page).getByRole("button", { name: `Pin: ${APPROVAL_TITLE}` }).click();
   await expect(

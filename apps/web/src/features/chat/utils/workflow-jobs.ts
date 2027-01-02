@@ -197,6 +197,21 @@ function tryParseJson(text: string): { parsed: unknown } | undefined {
   return undefined;
 }
 
+/** Use the bounded preview for the timeline. Only verdict enums are meant to read as words. */
+export function workflowStepSummary(step: WorkflowStepView): string | undefined {
+  if (step.error) return step.error;
+  if (!step.result?.structured) return step.result?.text;
+  if (!step.result.truncated) {
+    const fields = tryParseJson(step.result.text)?.parsed as Record<string, unknown> | undefined;
+    for (const key of ["summary", "verdict", "message", "note"]) {
+      const value = fields?.[key];
+      if (typeof value !== "string" || !value.trim()) continue;
+      return key === "verdict" ? value.replaceAll("_", " ") : value;
+    }
+  }
+  return "Structured result available";
+}
+
 function clip(value: string, maxChars: number): { text: string; truncated: boolean } {
   if (value.length <= maxChars) return { text: value, truncated: false };
   return { text: `${value.slice(0, Math.max(0, maxChars - 1))}…`, truncated: true };

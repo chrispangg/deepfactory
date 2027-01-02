@@ -124,6 +124,7 @@ function Json({ label, value }: { label: string; value: unknown }) {
 /** IDs, settings, tokens, scores, sub-agents and raw events for one step of a chat. */
 export function DetailsPanel({
   source,
+  sessionId,
   runId,
   onSelectRun,
   onOpenFactory,
@@ -132,6 +133,7 @@ export function DetailsPanel({
   actions,
 }: {
   source: ChatSource;
+  sessionId?: string;
   runId: string | undefined;
   onSelectRun: (runId: string) => void;
   onOpenFactory?: () => void;
@@ -142,12 +144,20 @@ export function DetailsPanel({
   const [busy, setBusy] = useState<"score" | "interrupt" | "subAgent" | null>(null);
   const [subAgentPrompt, setSubAgentPrompt] = useState("");
 
-  const runs = source.kind === "task" ? withMergeNames(source.detail.runs) : [source.detail.run];
+  const runs =
+    source.kind === "task"
+      ? withMergeNames(source.detail.runs).filter((run) => !sessionId || run.sessionId === sessionId)
+      : [source.detail.run];
   const run = runs.find((r) => r.id === runId) ?? runs.at(-1);
   const isLive = run?.status === "running" || run?.status === "cancelling";
   const nowMs = useLiveClock(isLive && !isSampleMode);
 
-  if (!run) return <p className="p-4 font-mono text-xs text-muted-foreground">No steps have started yet.</p>;
+  if (!run)
+    return (
+      <p className="p-4 font-mono text-xs text-muted-foreground">
+        {sessionId ? "No steps recorded for this session." : "No steps have started yet."}
+      </p>
+    );
 
   const step: Partial<RunDetailResponse> | undefined =
     source.kind === "task" ? source.steps.get(run.id) : source.detail;

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { buildChat } from "../src/features/chat/utils/build-chat";
 import type { ChatSource } from "../src/features/chat/utils/chat-source";
+import { buildSessionNavigation, selectedSession } from "../src/features/chat/utils/session-navigation";
 import type {
   EventRecord,
   GateRecord,
@@ -128,6 +129,45 @@ const texts = (source: ChatSource, sessionId?: string) =>
     .turns.flatMap((turn) => turn.activity.filter((item) => item.kind === "text").map((item) => item.text));
 
 describe("task sessions in the chat", () => {
+  test("the map shows worker ownership while the timeline follows recorded transitions", () => {
+    const source = taskSource();
+    const nav = buildSessionNavigation(source)!;
+    expect(nav.items.map((item) => item.label)).toEqual(["Overview", "Factory Foreman", "builder", "reviewer"]);
+    const [overview, foreman, builder, reviewer] = nav.items;
+    expect(nav.maps[0]?.edges.map(({ source, target }) => [source, target])).toEqual([
+      [overview!.href, foreman!.href], [foreman!.href, builder!.href], [foreman!.href, reviewer!.href],
+    ]);
+    expect(builder?.inputs).toEqual([]);
+    expect(reviewer?.inputs).toEqual([builder!.href]);
+    expect(selectedSession(nav, new URLSearchParams("session=sess-reviewer"))).toBe(reviewer!);
+    expect(selectedSession(nav, new URLSearchParams("session=missing"))).toBe(overview!);
+    source.detail.events = [];
+    expect(buildSessionNavigation(source)!.items.every((item) => !item.inputs.length)).toBe(true);
+  });
+
+  test("missing parents and cycles leave each worker reachable exactly once", () => {
+    const source = taskSource();
+    source.detail.sessions = [
+      { ...sessions[2]!, parentSessionId: "sess-builder" },
+      { ...sessions[1]!, parentSessionId: "sess-reviewer" },
+      { ...sessions[0]!, parentSessionId: "deleted" },
+    ];
+    const nav = buildSessionNavigation(source)!;
+    expect(nav.items.map((item) => item.label)).toEqual(["Overview", "Factory Foreman", "reviewer", "builder"]);
+    expect(nav.maps[0]?.edges).toHaveLength(3);
+  });
+
+  test("timeline previews use the worker's own output or open approval, without repeating stage labels", () => {
+    const source = taskSource();
+    const items = () => buildSessionNavigation(source)!.items;
+    expect(items()[2]?.summary).toBe("builder summary");
+    expect(items()[3]?.summary).toBe("reviewer summary");
+    source.detail.gates = [{ ...gate, status: "open" }];
+    expect(items()[3]?.summary).toBe(gate.prompt);
+    source.detail.events = [];
+    expect(items()[2]?.summary).toBeUndefined();
+  });
+
   test("the overview shows every worker's work and lists the sessions", () => {
     const chat = buildChat(taskSource());
     expect(texts(taskSource())).toEqual(["builder summary", "reviewer summary"]);
@@ -138,6 +178,13 @@ describe("task sessions in the chat", () => {
     ]);
     expect(chat.sessionId).toBeUndefined();
     expect(chat.gates).toHaveLength(1);
+  });
+
+  test("an old session link falls back to the overview with its gates and conversations", () => {
+    const chat = buildChat(taskSource(), undefined, "removed");
+    expect(chat.sessionId).toBeUndefined();
+    expect(chat.gates).toEqual([gate]);
+    expect(texts(taskSource(), "removed")).toEqual(["builder summary", "reviewer summary"]);
   });
 
   test("a session view shows only that worker's conversation and its gates", () => {

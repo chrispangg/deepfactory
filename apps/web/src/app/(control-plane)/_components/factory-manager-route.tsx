@@ -1,20 +1,12 @@
 "use client";
 
-import {
-  FileDiff,
-  FolderKanban,
-  Loader2,
-  MessageSquare,
-  PanelLeftOpen,
-  Plus,
-} from "lucide-react";
+import { FileDiff, FolderKanban, Loader2, MessageSquare, Plus } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useControlPlane } from "@/app/provider";
 import { ApprovalList } from "@/components/approval-list";
 import { Composer } from "@/components/composer";
-import { NewFactoryDialog } from "@/components/new-factory-dialog";
 import { QuestionList } from "@/components/question-list";
 import { Button } from "@/components/ui/button";
 import { ChangesView } from "@/features/changes/components/changes-view";
@@ -23,12 +15,13 @@ import { LiveLine, TurnList, UserBubble } from "@/features/chat/components/turn-
 import { useAnswerQuestion } from "@/features/chat/hooks/use-answer-question";
 import { useChanges, useChat } from "@/features/chat/hooks/use-chat";
 import { useChatActions } from "@/features/chat/hooks/use-chat-actions";
-import { FactoryManagerView, type WorkerInspectorTab } from "@/features/factory-manager/components/factory-manager-view";
+import {
+  FactoryManagerView,
+  type WorkerInspectorTab,
+} from "@/features/factory-manager/components/factory-manager-view";
 import { useFactoryManagerWorkspace } from "@/features/factory-manager/hooks/use-factory-manager-workspace";
-import { RequestSidebar } from "@/features/requests/components/request-sidebar";
 import { useAnswerGate } from "@/features/requests/hooks/use-answer-gate";
 import { authCapabilities } from "@/lib/auth-roles";
-import { browserStorage } from "@/lib/browser-storage";
 import { ACCESS_ROUTE, managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
 import { buildRequests } from "@/lib/requests";
 import { SAMPLE_MODE_WRITE_NOTICE } from "@/lib/sample-data";
@@ -36,16 +29,9 @@ import { stageLabel } from "@/lib/stages";
 import { useFollowOutput } from "@/lib/use-follow-output";
 import { cn } from "@/lib/utils";
 import type { GateRecord, BlueprintRunListItem } from "@/types/api";
+import { useWorkspace } from "./workspace-frame";
 
-const SIDEBAR_KEY = "deepfactory:chat-sidebar";
-
-function ShellMessage({
-  headerStart,
-  children,
-}: {
-  headerStart: ReactNode;
-  children: ReactNode;
-}) {
+function ShellMessage({ headerStart, children }: { headerStart: ReactNode; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       <div className="flex h-12 items-center border-b border-border px-2">{headerStart}</div>
@@ -371,6 +357,7 @@ function FactoryManagerWorkspaceLoader({
   headerStart: ReactNode;
   onNewFactory: () => void;
 }) {
+  const { managerPanel, showManagerPanel } = useWorkspace();
   const {
     isSampleMode,
     authState,
@@ -513,6 +500,8 @@ function FactoryManagerWorkspaceLoader({
   return (
     <FactoryManagerView
       detail={detail}
+      panel={managerPanel}
+      showPanel={showManagerPanel}
       workspaceRequests={workspaceRequests}
       projectTasks={projectTasks}
       documents={documents}
@@ -652,43 +641,9 @@ function FactoryManagerWorkspaceLoader({
 export function FactoryManagerPageClient() {
   const router = useRouter();
   const id = useSearchParams().get("id");
-  const {
-    isSampleMode,
-    authState,
-    factoryData,
-    cloudRuns,
-    runsLoadedAt,
-    tasks,
-    taskBlueprints,
-    gates,
-    workspaces,
-    organizations,
-    teams,
-    activeFactoryId,
-    setActiveFactory,
-    coordinatorEnabled,
-    loading,
-    handleCreateWorkspace,
-  } = useControlPlane();
-
-  const [isSidebarOpen, setIsSidebarOpen] = useState(
-    () => browserStorage.get(SIDEBAR_KEY) !== "closed",
-  );
-  const [newFactoryOpen, setNewFactoryOpen] = useState(false);
-  const createdNavigationRef = useRef(false);
-
-  const requests = useMemo(
-    () =>
-      buildRequests({
-        runs: cloudRuns,
-        tasks,
-        openGates: gates,
-        graph: factoryData?.blueprintGraph,
-        blueprints: taskBlueprints,
-        loadedAt: runsLoadedAt,
-      }),
-    [cloudRuns, runsLoadedAt, tasks, taskBlueprints, gates, factoryData],
-  );
+  const { authState, workspaces, activeFactoryId, setActiveFactory, coordinatorEnabled, loading } =
+    useControlPlane();
+  const { headerStart, openNewFactory, creatingFactory } = useWorkspace();
 
   const activeWorkspaces = useMemo(
     () => workspaces.filter((item) => item.factory.status !== "archived"),
@@ -702,56 +657,17 @@ export function FactoryManagerPageClient() {
 
   // Visiting `/manager` with no `?id=` opens the persisted or most recent accessible Factory.
   useEffect(() => {
-    if (id) {
-      createdNavigationRef.current = false;
-      return;
-    }
-    if (loading || !coordinatorEnabled || newFactoryOpen || createdNavigationRef.current) return;
+    if (id || loading || !coordinatorEnabled || creatingFactory) return;
     const preferred =
-      activeWorkspaces.find((item) => item.factory.id === activeFactoryId) ??
-      activeWorkspaces[0];
+      activeWorkspaces.find((item) => item.factory.id === activeFactoryId) ?? activeWorkspaces[0];
     if (preferred) {
       router.replace(managerRoute(preferred.factory.id));
     }
-  }, [id, loading, coordinatorEnabled, newFactoryOpen, activeWorkspaces, activeFactoryId, router]);
-
-  const toggleSidebar = (isOpen: boolean) => {
-    setIsSidebarOpen(isOpen);
-    browserStorage.set(SIDEBAR_KEY, isOpen ? "open" : "closed");
-  };
+  }, [id, loading, coordinatorEnabled, creatingFactory, activeWorkspaces, activeFactoryId, router]);
 
   const capabilities = authCapabilities(authState);
-  const headerStart = !isSidebarOpen ? (
-    <Button
-      type="button"
-      size="icon"
-      variant="ghost"
-      className="hidden text-muted-foreground lg:inline-flex"
-      aria-label="Show sidebar"
-      title="Show sidebar"
-      onClick={() => toggleSidebar(true)}
-    >
-      <PanelLeftOpen />
-    </Button>
-  ) : null;
-
   return (
-    <div className="flex h-full">
-      {isSidebarOpen && (
-        <RequestSidebar
-          requests={requests}
-          currentId={null}
-          workspaces={workspaces}
-          currentWorkspaceId={id}
-          showWorkspaces={coordinatorEnabled}
-          canCreateWorkspace={capabilities.canCreateFactory && coordinatorEnabled}
-          onNewWorkspace={() => setNewFactoryOpen(true)}
-          isSampleMode={isSampleMode}
-          user={authState?.authenticated ? authState.user : null}
-          onCollapse={() => toggleSidebar(false)}
-        />
-      )}
-
+    <>
       {!coordinatorEnabled ? (
         <ShellMessage headerStart={headerStart}>
           <h1 className="font-display text-3xl text-foreground">Factory Manager is disabled</h1>
@@ -767,7 +683,7 @@ export function FactoryManagerPageClient() {
           key={id}
           factoryId={id}
           headerStart={headerStart}
-          onNewFactory={() => setNewFactoryOpen(true)}
+          onNewFactory={openNewFactory}
         />
       ) : (
         <ShellMessage headerStart={headerStart}>
@@ -788,7 +704,7 @@ export function FactoryManagerPageClient() {
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
               {capabilities.canCreateFactory && (
-                <Button type="button" onClick={() => setNewFactoryOpen(true)}>
+                <Button type="button" onClick={openNewFactory}>
                   <Plus className="size-4" aria-hidden />
                   New factory
                 </Button>
@@ -800,25 +716,6 @@ export function FactoryManagerPageClient() {
           </div>
         </ShellMessage>
       )}
-
-      <NewFactoryDialog
-        open={newFactoryOpen}
-        onOpenChange={setNewFactoryOpen}
-        factory={factoryData?.factory}
-        organizations={organizations}
-        teams={teams}
-        onCreate={async (payload) => {
-          createdNavigationRef.current = true;
-          const created = await handleCreateWorkspace(payload);
-          if (!created) {
-            createdNavigationRef.current = false;
-            return false;
-          }
-          setActiveFactory(created.id);
-          router.push(managerRoute(created.id));
-          return true;
-        }}
-      />
-    </div>
+    </>
   );
 }

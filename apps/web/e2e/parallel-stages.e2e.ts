@@ -209,6 +209,35 @@ test("changes are shown for one stage at a time until they are merged", async ({
   await expectNoSidewaysScroll(page);
 });
 
+test("Simple only offers the last approval while reviewing its own branch", async ({
+  page,
+  request,
+  isMobile,
+}, info) => {
+  const { id } = await startTask(request, info, "Add rupee prices. Change the same file", { hasRepo: true });
+  await page.goto(`/chat?id=${id}`);
+  const { messages, composer, approve } = chatOf(page);
+  await approve(CHECK).click();
+  await expect(messages.getByText("Approved", { exact: true })).toHaveCount(1);
+  await composer.getByRole("button", { name: "See changes" }).click();
+  const panel = page.getByRole("complementary", { name: "Changes panel" });
+  const showing = panel.getByLabel("Not merged yet. Showing");
+  await expect(showing).toHaveValue("backend");
+  await showing.selectOption("Order emails");
+  if (!isMobile) {
+    // A docked review can return directly to the waiting stage from its approval card.
+    await composer.getByRole("button", { name: "See changes" }).click();
+    await expect(showing).toHaveValue("backend");
+    await page.getByRole("button", { name: /^Workspace view/ }).click();
+    await page.getByRole("menuitemradio", { name: "Simple" }).click();
+    await showing.selectOption("Order emails");
+  }
+  await expect(panel.getByRole("button", { name: /^Approve/ })).toHaveCount(0);
+  await showing.selectOption("backend");
+  await expect(panel.getByRole("button", { name: "Approve Backend" })).toBeVisible();
+  await expectNoSidewaysScroll(page);
+});
+
 test("an approval that arrived isn't reported as lost when the server goes away", async ({
   page,
   request,

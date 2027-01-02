@@ -4,7 +4,7 @@
  * Display-only: coordinates and paths never affect runtime behavior.
  */
 
-export type PlanGraphStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled" | "idle";
+export type PlanGraphStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled" | "idle" | "approval";
 export type PlanGraphLinkStyle = "planned" | "used" | "loop" | "revise";
 export type PlanGraphEdgeKind = "next" | "branch" | "loop" | "revise";
 

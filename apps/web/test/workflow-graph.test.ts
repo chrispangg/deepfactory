@@ -2,10 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { layoutPlanGraph } from "../src/lib/plan-graph-layout";
-import { WorkflowDag } from "../src/features/chat/components/workflow-graph";
-import {
-  WorkflowSessionStrip,
-} from "../src/features/chat/components/workflow-jobs";
+import { SessionList } from "../src/features/chat/components/session-list";
+import { WorkflowMap } from "../src/features/chat/components/workflow-graph";
 import {
   buildWorkflowGraphModel,
   WORKFLOW_GRAPH_ROOT_ID,
@@ -14,10 +12,7 @@ import {
   buildWorkflowJobView,
   workflowAgentLabel,
 } from "../src/features/chat/utils/workflow-jobs";
-import {
-  buildWorkflowSessionTabs,
-  resolveWorkflowTranscriptSelection,
-} from "../src/features/chat/utils/workflow-transcript";
+import { buildSessionNavigation, selectedSession } from "../src/features/chat/utils/session-navigation";
 import type {
   WorkflowJobRecord,
   WorkflowPlanGraph,
@@ -252,22 +247,27 @@ describe("plan graph layout", () => {
   });
 });
 
-describe("workflow sessions and transcript selection", () => {
-  test("lists Default first, then each step's child run with friendly labels", () => {
-    const tabs = buildWorkflowSessionTabs([
-      job({
-        steps: [
-          step(0, { title: "Review auth", childRunId: "run_child_0", status: "succeeded" }),
-          step(1, { title: "Apply fix", workerName: "fixer", childRunId: "run_child_1", status: "failed" }),
-        ],
-      }),
-    ]);
-    expect(tabs.map((tab) => tab.label)).toEqual(["Default", "Review auth", "Apply fix"]);
-    expect(tabs[0]).toMatchObject({ kind: "root", workerLabel: "Default" });
-    expect(tabs[1]).toMatchObject({ kind: "step", stepId: "step-0", childRunId: "run_child_0" });
-    expect(tabs[2]).toMatchObject({ kind: "step", stepId: "step-1", childRunId: "run_child_1" });
-  });
+function navigation(...jobs: WorkflowJobRecord[]) {
+  return buildSessionNavigation({
+    kind: "run",
+    detail: {
+      run: {
+        id: "run_root",
+        status: "succeeded",
+        startedAt: at(0),
+        workerName: "foreman",
+        scopePath: [],
+        harnessType: "mock",
+      },
+      messages: [],
+      eventsCount: 0,
+      workflowJobs: jobs,
+    },
+    events: [],
+  })!;
+}
 
+describe("workflow sessions and transcript selection", () => {
   test("labels the standalone workflow foreman Default while keeping the internal worker name", () => {
     expect(workflowAgentLabel("foreman")).toBe("Default");
     expect(workflowAgentLabel(undefined)).toBe("Default");
@@ -280,83 +280,113 @@ describe("workflow sessions and transcript selection", () => {
     expect(workflowAgentLabel(view.steps[0]?.workerName)).toBe("Default");
   });
 
-  test("lists every plan revision's steps newest first after the Default root tab", () => {
-    const tabs = buildWorkflowSessionTabs([
-      job({
-        id: "wfj_1",
-        planRevision: 1,
-        steps: [step(0, { title: "First plan step", childRunId: "run_child_1" })],
-      }),
+  test("lists Main chat with Default, latest revision first, keeping every step and planned node", () => {
+    const nav = navigation(
+      job({ id: "wfj_1", graph: undefined, steps: [step(0, { title: "First plan step" })] }),
       job({
         id: "wfj_2",
         planRevision: 2,
-        createdAt: at(20),
-        updatedAt: at(40),
-        steps: [step(0, { title: "Second plan step", childRunId: "run_child_2" })],
+        steps: [
+          step(0, { title: "Review auth", childRunId: "run_child_0", nodeId: "review-a" }),
+          step(1, { title: "Review tokens", childRunId: "run_child_1", nodeId: "review-b" }),
+        ],
       }),
+    );
+    expect(nav.items.map((item) => item.label)).toEqual([
+      "Main chat",
+      "Review auth",
+      "Review tokens",
+      "Verify finding",
+      "Apply fix",
+      "First plan step",
     ]);
-    expect(tabs.map((tab) => tab.label)).toEqual(["Default", "Second plan step", "First plan step"]);
-    expect(tabs[1]).toMatchObject({ jobId: "wfj_2", planRevision: 2, childRunId: "run_child_2" });
+    expect(nav.root).toMatchObject({ href: "/chat?id=run_root", subtitle: "Default" });
+    expect(nav.items[1]).toMatchObject({
+      href: "/chat?id=run_root&job=wfj_2&step=step-0",
+      group: "Plan revision 2 · Fan-out review",
+      transcript: { stepId: "step-0", childRunId: "run_child_0", ordinal: 0, planRevision: 2 },
+    });
+    const resolve = (query: string) => selectedSession(nav, new URLSearchParams(query));
+    expect(resolve("job=wfj_1&step=step-0").label).toBe("First plan step");
+    expect(resolve("job=wfj_2&node=review-a")).toBe(nav.items[1]!);
+    expect(resolve("job=wfj_2&node=apply").transcript).toMatchObject({
+      kind: "planned",
+      label: "Apply fix",
+      workerLabel: "fixer",
+      nodeId: "apply",
+    });
+    expect(resolve("job=wfj_2&node=__root__")).toBe(nav.root);
+    expect(resolve("job=stale&step=step-0")).toBe(nav.root);
+    expect(resolve("job=wfj_1&step=missing")).toBe(nav.root);
   });
 
-  test("resolves node clicks to that node's latest step or a planned node", () => {
-    const jobs = [
-      job({
-        steps: [step(0, { title: "Review auth", childRunId: "run_child_0" })],
-      }),
+  test("links each handoff to the most recent preceding visit, with no handoffs inferred from timing", () => {
+    const steps = [
+      step(0, { nodeId: "review-a", result: { verdict: "request_changes" } }),
+      step(1, { nodeId: "review-b" }),
+      step(2, { nodeId: "verify", workerName: "verifier" }),
+      step(3, { nodeId: "apply", workerName: "fixer" }),
+      step(4, { nodeId: "verify", workerName: "verifier" }),
+      step(5, { nodeId: "apply", workerName: "fixer", status: "failed", error: "Apply conflict" }),
     ];
-    expect(resolveWorkflowTranscriptSelection(jobs, { kind: "root" })).toMatchObject({
-      kind: "root",
-      label: "Default",
-    });
-    expect(
-      resolveWorkflowTranscriptSelection(jobs, { kind: "step", jobId: "wfj_graph", stepId: "step-0" }),
-    ).toMatchObject({
-      kind: "step",
-      label: "Review auth",
-      workerLabel: "reviewer",
-      childRunId: "run_child_0",
-      ordinal: 0,
-      planRevision: 1,
-    });
-    expect(
-      resolveWorkflowTranscriptSelection(jobs, { kind: "node", jobId: "wfj_graph", nodeId: "review-a" }),
-    ).toMatchObject({ kind: "step", stepId: "step-0", childRunId: "run_child_0" });
-    expect(
-      resolveWorkflowTranscriptSelection(jobs, { kind: "node", jobId: "wfj_graph", nodeId: "apply" }),
-    ).toMatchObject({ kind: "planned", label: "Apply fix", workerLabel: "fixer", nodeId: "apply" });
-    expect(
-      resolveWorkflowTranscriptSelection(jobs, { kind: "node", jobId: "wfj_graph", nodeId: WORKFLOW_GRAPH_ROOT_ID }),
-    ).toMatchObject({ kind: "root", label: "Default" });
+    const nav = navigation(job({ steps }));
+    const [review, tokens, first, apply, again, retry] = nav.items.slice(1);
+    expect(first?.inputs).toEqual([review!.href, tokens!.href]);
+    expect(apply?.inputs).toEqual([first!.href]);
+    expect(again?.inputs).toContain(apply!.href);
+    expect(retry?.inputs).toEqual([again!.href]);
+    expect(retry?.transcript?.error).toBe("Apply conflict");
+    expect(review?.summary).toBe("request changes");
+    expect(selectedSession(nav, new URLSearchParams("job=wfj_graph&node=verify"))).toBe(again!);
+    expect(selectedSession(nav, new URLSearchParams("job=wfj_graph&step=step-2"))).toBe(first!);
+    const fallback = navigation(job({ steps, graph: undefined }));
+    expect(fallback.maps[0]?.source).toBe("timing");
+    expect(fallback.items.every((item) => !item.inputs.length)).toBe(true);
   });
 
-  test("renders DAG nodes as accessible buttons and the session strip with Default first", () => {
-    const view = buildWorkflowJobView(
-      job({ steps: [step(0, { title: "Review auth", nodeId: "review-a", childRunId: "run_child_0" })] }),
-    );
-    const html = renderToStaticMarkup(
-      createElement(WorkflowDag, {
-        job: view,
-        selection: { kind: "step", jobId: "wfj_graph", stepId: "step-0" },
-        onSelect: () => {},
-      }),
-    );
-    expect(html).toContain('aria-label="Workflow plan graph, plan revision 1"');
-    expect(html).toContain("Review auth");
-    expect(html).toContain("Default");
-    expect(html).toContain('aria-pressed="true"');
+  test("timeline summaries preserve code identifiers and tolerate incomplete results", () => {
+    const steps = [
+      step(0, { result: { summary: "Keep retry_ledger and customer_id." } }),
+      step(1, { result: JSON.stringify({ note: "Read orders_v2.sql" }) }),
+      step(2, { result: { message: "a".repeat(2_000) } }),
+      step(3, { result: { verdict: "request_changes" } }),
+    ];
+    const nav = navigation(job({ steps, graph: undefined }));
+    expect(nav.items.slice(1).map((item) => item.summary)).toEqual([
+      "Keep retry_ledger and customer_id.",
+      "Read orders_v2.sql",
+      "Structured result available",
+      "request changes",
+    ]);
+  });
 
-    const tabs = buildWorkflowSessionTabs([job({ steps: [step(0, { title: "Review auth", childRunId: "run_child_0" })] })]);
-    const strip = renderToStaticMarkup(
-      createElement(WorkflowSessionStrip, {
-        tabs,
-        selection: { kind: "root" },
+  test("renders accessible step buttons in the map and links to the same session in the list", () => {
+    const nav = navigation(job({ steps: [step(0, { title: "Review auth", nodeId: "review-a" })] }));
+    const current = nav.items[1]!;
+    const map = renderToStaticMarkup(
+      createElement(WorkflowMap, {
+        maps: nav.maps,
+        current,
         onSelect: () => {},
       }),
     );
-    expect(strip).toContain('aria-label="Workflow sessions"');
-    expect(strip).toContain("Default");
-    expect(strip).toContain("Review auth");
-    expect(strip).toContain('aria-current="page"');
+    expect(map).toContain("Review auth");
+    expect(map).toContain("Default");
+    expect(map).toContain('aria-pressed="true"');
+    const list = renderToStaticMarkup(
+      createElement(SessionList, {
+        navigation: nav,
+        current,
+        mode: "sessions",
+        isTimed: false,
+        onMode: () => {},
+        onNavigate: () => {},
+      }),
+    );
+    expect(list).toContain('aria-label="Workflow sessions"');
+    expect(list).toContain("Default");
+    expect(list).toContain("Review auth");
+    expect(list).toContain('aria-current="page"');
+    expect(list).toContain('href="/chat?id=run_root&amp;job=wfj_graph&amp;step=step-0"');
   });
 });
