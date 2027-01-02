@@ -17,6 +17,7 @@ import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
   CloudAgentRunEngine,
+  RunWorkerPool,
   startControlPlaneServer,
 } from "../src/index.ts";
 
@@ -61,7 +62,10 @@ async function openStore(database: (typeof DATABASES)[number], dir: string): Pro
   return store;
 }
 
-async function startEnv(database: (typeof DATABASES)[number]) {
+async function startEnv(
+  database: (typeof DATABASES)[number],
+  options: { worker?: boolean } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "deepfactory-task-create-order-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -91,14 +95,18 @@ async function startEnv(database: (typeof DATABASES)[number]) {
     runEngine,
     forceHarnessType: "mock",
   });
+  const workerPool = options.worker
+    ? new RunWorkerPool({ engine: runEngine, stateStore, pollIntervalMs: 20 })
+    : undefined;
   const server = startControlPlaneServer({
     factory: compiled.factory,
     stateStore,
     artifactStore,
     orchestrator,
     runEngine,
+    ...(workerPool ? { workerPool } : {}),
     secretProvider,
-    enableWorker: false,
+    enableWorker: Boolean(workerPool),
     enableCron: false,
     host: "127.0.0.1",
     port: 0,
@@ -109,29 +117,43 @@ async function startEnv(database: (typeof DATABASES)[number]) {
   return { base: `http://127.0.0.1:${server.port}`, stateStore };
 }
 
-async function jsonFetch<T>(
-  url: string,
-  init?: RequestInit,
+async function request<T>(
+  base: string,
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
 ): Promise<{ status: number; body: T }> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      ...(init?.body ? { "content-type": "application/json" } : {}),
-      ...(init?.headers ?? {}),
-    },
+  const res = await fetch(`${base}${path}`, {
+    method,
+    ...(body !== undefined
+      ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
+      : {}),
   });
   const text = await res.text();
   return { status: res.status, body: (text ? JSON.parse(text) : {}) as T };
 }
 
+const apiGet = <T>(base: string, path: string) => request<T>(base, "GET", path);
+const apiPost = <T>(base: string, path: string, body: unknown) =>
+  request<T>(base, "POST", path, body);
+const postTask = <T>(base: string, factoryId: string, body: unknown, sync = false) =>
+  apiPost<T>(base, `/api/v1/factories/${factoryId}/tasks${sync ? "?sync=true" : ""}`, body);
+const getTask = (base: string, factoryId: string, taskId: string) =>
+  apiGet<{ task: TaskRecord }>(base, `/api/v1/factories/${factoryId}/tasks/${taskId}`);
+
 async function createFactory(base: string, name: string): Promise<FactoryRecord> {
-  const res = await jsonFetch<{ factory: FactoryRecord }>(`${base}/api/v1/factories`, {
-    method: "POST",
-    body: JSON.stringify({ name }),
-  });
+  const res = await apiPost<{ factory: FactoryRecord }>(base, "/api/v1/factories", { name });
   expect(res.status).toBe(201);
   return res.body.factory;
 }
+
+const agentStart = (prompt: string) => ({
+  kind: "agent",
+  worker: "implementer",
+  harness: "mock",
+  prompt,
+});
+const blueprintStart = (prompt: string) => ({ kind: "blueprint", prompt });
 
 interface SseFrame {
   event: string;
@@ -200,13 +222,17 @@ async function subscribeSse(url: string) {
   };
 }
 
-function taskEventsFor(frames: SseFrame[], taskId: string) {
+async function subscribeFactoryEvents(base: string, factoryId: string) {
+  const sse = await subscribeSse(`${base}/api/events/stream?schema=2&factoryId=${factoryId}`);
+  cleanups.push(() => sse.close());
+  return sse;
+}
+
+type SseSession = Awaited<ReturnType<typeof subscribeFactoryEvents>>;
+
+function taskEvents(frames: SseFrame[], taskId: string) {
   return frames
-    .filter(
-      (frame) =>
-        frame.event === "task_updated" &&
-        frame.data.payload?.id === taskId,
-    )
+    .filter((frame) => frame.event === "task_updated" && frame.data.payload?.id === taskId)
     .map((frame) => ({
       action: frame.data.payload?.action,
       version: frame.data.payload?.version,
@@ -214,298 +240,271 @@ function taskEventsFor(frames: SseFrame[], taskId: string) {
     }));
 }
 
+const eventPairs = (events: ReturnType<typeof taskEvents>) =>
+  events.map((event) => [event.action, event.version]);
+
+/** A later task event proves every earlier frame was delivered; no sleep needed for duplicate checks. */
+async function markAndWait(
+  sse: SseSession,
+  base: string,
+  factoryId: string,
+  label: string,
+): Promise<string> {
+  const marker = await postTask<{ task: TaskRecord }>(base, factoryId, {
+    title: `Marker ${label}`,
+  });
+  expect(marker.status).toBe(201);
+  const markerId = marker.body.task.id;
+  await sse.waitFor((frames) =>
+    frames.some(
+      (frame) =>
+        frame.event === "task_updated" &&
+        frame.data.payload?.id === markerId &&
+        frame.data.payload?.action === "created",
+    ),
+  );
+  return markerId;
+}
+
 for (const database of DATABASES) {
   describe(`Task creation event order (${database})`, () => {
-    test("sync Agent start announces created v1 before updated v2 and returns the current Task", async () => {
+    test("sync Agent and Blueprint starts announce created v1 then updated v2 and return the current Task", async () => {
       const { base, stateStore } = await startEnv(database);
-      const ws = await createFactory(base, `Sync Agent ${database}`);
-      const sse = await subscribeSse(
-        `${base}/api/events/stream?schema=2&factoryId=${ws.id}`,
-      );
-      cleanups.push(() => sse.close());
-
-      const res = await jsonFetch<{ task: TaskRecord; run: { id: string } }>(
-        `${base}/api/v1/factories/${ws.id}/tasks?sync=true`,
+      const factory = await createFactory(base, `Sync ${database}`);
+      const sse = await subscribeFactoryEvents(base, factory.id);
+      const cases = [
         {
-          method: "POST",
-          body: JSON.stringify({
-            title: "Sync agent task",
-            start: {
-              kind: "agent",
-              worker: "implementer",
-              harness: "mock",
-              prompt: "Complete the sync agent task",
-            },
-          }),
+          title: "Sync agent task",
+          start: agentStart("Complete the sync agent task"),
+          status: "done",
         },
-      );
+        {
+          title: "Sync blueprint task",
+          start: blueprintStart("Add a database schema migration for user preferences table"),
+          status: "needs_you",
+        },
+      ] as const;
+
+      for (const item of cases) {
+        const res = await postTask<{ task: TaskRecord; run: { id: string } }>(
+          base,
+          factory.id,
+          { title: item.title, start: item.start },
+          true,
+        );
+        expect(res.status).toBe(201);
+        const taskId = res.body.task.id;
+        expect(res.body.task.status).toBe(item.status);
+        expect(res.body.task.version).toBe(2);
+        expect(res.body.task.linkedRunIds).toEqual([res.body.run.id]);
+
+        const get = await getTask(base, factory.id, taskId);
+        expect(get.status).toBe(200);
+        expect(get.body.task.status).toBe(item.status);
+        expect(get.body.task.version).toBe(2);
+        expect(get.body.task.linkedRunIds).toEqual(res.body.task.linkedRunIds);
+        expect(get.body.task.updatedAt).toBe(res.body.task.updatedAt);
+
+        const stored = await stateStore.getTask(factory.id, taskId);
+        expect(stored?.status).toBe(item.status);
+        expect(stored?.version).toBe(2);
+
+        await markAndWait(sse, base, factory.id, item.title);
+        const events = taskEvents(sse.frames, taskId);
+        expect(eventPairs(events)).toEqual([
+          ["created", 1],
+          ["updated", 2],
+        ]);
+        expect(events[0]?.status).toBe("in_progress");
+        expect(events[1]?.status).toBe(item.status);
+      }
+    }, 90_000);
+
+    test("async wake publishes created v1 before updated v2 and returns the linked Task", async () => {
+      const { base, stateStore } = await startEnv(database, { worker: true });
+      const factory = await createFactory(base, `Async wake ${database}`);
+      const sse = await subscribeFactoryEvents(base, factory.id);
+
+      const res = await postTask<{ task: TaskRecord; run: { id: string } }>(base, factory.id, {
+        title: "Async wake agent task",
+        start: agentStart("Complete after async wake"),
+      });
       expect(res.status).toBe(201);
+      expect(res.body.task.status).toBe("in_progress");
+      expect(res.body.task.version).toBe(1);
+      expect(res.body.task.linkedRunIds).toEqual([res.body.run.id]);
       const taskId = res.body.task.id;
 
-      const get = await jsonFetch<{ task: TaskRecord }>(
-        `${base}/api/v1/factories/${ws.id}/tasks/${taskId}`,
+      await sse.waitFor(
+        (frames) =>
+          taskEvents(frames, taskId).some(
+            (event) => event.action === "updated" && event.version === 2,
+          ),
+        30_000,
       );
-      expect(get.status).toBe(200);
-      await sse.waitFor((frames) => taskEventsFor(frames, taskId).length >= 2);
-      await Bun.sleep(50);
+      await waitUntil(async () => (await stateStore.getRun(res.body.run.id))?.status === "succeeded");
+      await markAndWait(sse, base, factory.id, "async wake");
 
-      const events = taskEventsFor(sse.frames, taskId);
-      expect(events.map((event) => [event.action, event.version])).toEqual([
+      const events = taskEvents(sse.frames, taskId);
+      expect(eventPairs(events)).toEqual([
         ["created", 1],
         ["updated", 2],
       ]);
       expect(events[0]?.status).toBe("in_progress");
       expect(events[1]?.status).toBe("done");
-
-      expect(res.body.task.status).toBe("done");
-      expect(res.body.task.version).toBe(2);
-      expect(res.body.task.linkedRunIds).toEqual([res.body.run.id]);
-      expect(get.body.task.status).toBe("done");
-      expect(get.body.task.version).toBe(2);
-      expect(get.body.task.linkedRunIds).toEqual(res.body.task.linkedRunIds);
-
-      const stored = await stateStore.getTask(ws.id, taskId);
+      const stored = await stateStore.getTask(factory.id, taskId);
       expect(stored?.status).toBe("done");
       expect(stored?.version).toBe(2);
     }, 60_000);
 
-    test("sync Blueprint start announces created v1 before updated v2 and returns the current needs_you Task", async () => {
+    test("an async start returns the linked Task without a post-wake read", async () => {
       const { base, stateStore } = await startEnv(database);
-      const ws = await createFactory(base, `Sync Blueprint ${database}`);
-      const sse = await subscribeSse(
-        `${base}/api/events/stream?schema=2&factoryId=${ws.id}`,
-      );
-      cleanups.push(() => sse.close());
+      const factory = await createFactory(base, `Async read ${database}`);
+      const sse = await subscribeFactoryEvents(base, factory.id);
 
-      const res = await jsonFetch<{ task: TaskRecord; run: { id: string } }>(
-        `${base}/api/v1/factories/${ws.id}/tasks?sync=true`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            title: "Sync blueprint task",
-            start: {
-              kind: "blueprint",
-              prompt: "Add a database schema migration for user preferences table",
-            },
-          }),
-        },
-      );
-      expect(res.status).toBe(201);
-      const taskId = res.body.task.id;
+      const originalGetTask = stateStore.getTask.bind(stateStore);
+      const originalUpdateTask = stateStore.updateTask.bind(stateStore);
+      let linkedTaskId: string | undefined;
+      stateStore.updateTask = async (factoryId, taskIdOrKey, patch, expectedVersion) => {
+        const updated = await originalUpdateTask(factoryId, taskIdOrKey, patch, expectedVersion);
+        if (
+          updated &&
+          Array.isArray(patch.linkedRunIds) &&
+          patch.linkedRunIds.length > 0
+        ) {
+          linkedTaskId = updated.id;
+        }
+        return updated;
+      };
+      stateStore.getTask = async (factoryId, taskIdOrKey) => {
+        if (linkedTaskId && taskIdOrKey === linkedTaskId) {
+          throw new Error("Unexpected post-wake Task read");
+        }
+        return originalGetTask(factoryId, taskIdOrKey);
+      };
+      try {
+        const res = await postTask<{ task: TaskRecord; run: { id: string } }>(base, factory.id, {
+          title: "Async read-free task",
+          start: agentStart("Queue without a post-wake read"),
+        });
+        expect(res.status).toBe(201);
+        expect(linkedTaskId).toBe(res.body.task.id);
+        expect(res.body.task.status).toBe("in_progress");
+        expect(res.body.task.version).toBe(1);
+        expect(res.body.task.linkedRunIds).toEqual([res.body.run.id]);
 
-      const get = await jsonFetch<{ task: TaskRecord }>(
-        `${base}/api/v1/factories/${ws.id}/tasks/${taskId}`,
-      );
-      expect(get.status).toBe(200);
-      await sse.waitFor((frames) => taskEventsFor(frames, taskId).length >= 2, 20_000);
-      await Bun.sleep(50);
-
-      const events = taskEventsFor(sse.frames, taskId);
-      expect(events.map((event) => [event.action, event.version])).toEqual([
-        ["created", 1],
-        ["updated", 2],
-      ]);
-      expect(events[0]?.status).toBe("in_progress");
-      expect(events[1]?.status).toBe("needs_you");
-
-      expect(res.body.task.status).toBe("needs_you");
-      expect(res.body.task.version).toBe(2);
-      expect(res.body.task.linkedRunIds).toEqual([res.body.run.id]);
-      expect(get.body.task.status).toBe("needs_you");
-      expect(get.body.task.version).toBe(2);
-      expect(get.body.task.linkedRunIds).toEqual(res.body.task.linkedRunIds);
-
-      const stored = await stateStore.getTask(ws.id, taskId);
-      expect(stored?.status).toBe("needs_you");
-      expect(stored?.version).toBe(2);
+        await markAndWait(sse, base, factory.id, "async read");
+        expect(eventPairs(taskEvents(sse.frames, res.body.task.id))).toEqual([["created", 1]]);
+        const stored = await originalGetTask(factory.id, res.body.task.id);
+        expect(stored?.status).toBe("in_progress");
+        expect(stored?.version).toBe(1);
+        expect((await stateStore.getRun(res.body.run.id))?.status).toBe("queued");
+      } finally {
+        stateStore.getTask = originalGetTask;
+        stateStore.updateTask = originalUpdateTask;
+      }
     }, 60_000);
 
-    test("async starts still announce created v1 first and keep the response current", async () => {
-      const { base, stateStore } = await startEnv(database);
-      const ws = await createFactory(base, `Async ${database}`);
-      const sse = await subscribeSse(
-        `${base}/api/events/stream?schema=2&factoryId=${ws.id}`,
-      );
-      cleanups.push(() => sse.close());
-
-      // Async Agent start: no worker pool runs it, so the Task stays at the linked v1 state.
-      const agent = await jsonFetch<{ task: TaskRecord; run: { id: string } }>(
-        `${base}/api/v1/factories/${ws.id}/tasks`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            title: "Async agent task",
-            start: {
-              kind: "agent",
-              worker: "implementer",
-              harness: "mock",
-              prompt: "Queue the async agent task",
-            },
-          }),
-        },
-      );
-      expect(agent.status).toBe(201);
-      const agentTaskId = agent.body.task.id;
-      const agentGet = await jsonFetch<{ task: TaskRecord }>(
-        `${base}/api/v1/factories/${ws.id}/tasks/${agentTaskId}`,
-      );
-      expect(agentGet.status).toBe(200);
-      expect(agent.body.task.version).toBe(1);
-      expect(agent.body.task.status).toBe("in_progress");
-      expect(agent.body.task.linkedRunIds).toEqual([agent.body.run.id]);
-      expect(agentGet.body.task.version).toBe(1);
-      expect(agentGet.body.task.linkedRunIds).toEqual(agent.body.task.linkedRunIds);
-      await sse.waitFor((frames) => taskEventsFor(frames, agentTaskId).length >= 1);
-      await Bun.sleep(100);
-      expect(
-        taskEventsFor(sse.frames, agentTaskId).map((event) => [event.action, event.version]),
-      ).toEqual([["created", 1]]);
-      expect((await stateStore.getRun(agent.body.run.id))?.status).toBe("queued");
-
-      // Starting another Run on that existing Task emits only the updated event, never a duplicate created.
-      const existingStart = await jsonFetch<{ run: { id: string } }>(
-        `${base}/api/v1/factories/${ws.id}/tasks/${agentTaskId}/runs`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            kind: "agent",
-            worker: "implementer",
-            harness: "mock",
-            prompt: "Second async agent run",
-          }),
-        },
-      );
-      expect(existingStart.status).toBe(202);
-      await sse.waitFor((frames) => taskEventsFor(frames, agentTaskId).length >= 2);
-      await Bun.sleep(50);
-      expect(
-        taskEventsFor(sse.frames, agentTaskId).map((event) => [event.action, event.version]),
-      ).toEqual([
-        ["created", 1],
-        ["updated", 2],
-      ]);
-
-      // Async Blueprint start: background execution may write updated v2, but only after created v1.
-      const blueprint = await jsonFetch<{ task: TaskRecord; run: { id: string } }>(
-        `${base}/api/v1/factories/${ws.id}/tasks`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            title: "Async blueprint task",
-            start: {
-              kind: "blueprint",
-              prompt: "Add a database schema migration for billing ledger",
-            },
-          }),
-        },
-      );
-      expect(blueprint.status).toBe(201);
-      const blueprintTaskId = blueprint.body.task.id;
-      await sse.waitFor((frames) => taskEventsFor(frames, blueprintTaskId).length >= 1, 15_000);
-      expect(taskEventsFor(sse.frames, blueprintTaskId)[0]).toMatchObject({
-        action: "created",
-        version: 1,
-        status: "in_progress",
-      });
-      await waitUntil(async () => {
-        const current = await jsonFetch<{ task: TaskRecord }>(
-          `${base}/api/v1/factories/${ws.id}/tasks/${blueprintTaskId}`,
-        );
-        return current.body.task.status === "needs_you" && current.body.task.version === 2;
-      }, 20_000);
-      await sse.waitFor((frames) => taskEventsFor(frames, blueprintTaskId).length >= 2, 10_000);
-      await Bun.sleep(50);
-      expect(
-        taskEventsFor(sse.frames, blueprintTaskId).map((event) => [
-          event.action,
-          event.version,
-        ]),
-      ).toEqual([
-        ["created", 1],
-        ["updated", 2],
-      ]);
-      const blueprintGet = await jsonFetch<{ task: TaskRecord }>(
-        `${base}/api/v1/factories/${ws.id}/tasks/${blueprintTaskId}`,
-      );
-      expect(blueprintGet.body.task.status).toBe("needs_you");
-      expect(blueprintGet.body.task.version).toBe(2);
-      expect([1, 2]).toContain(blueprint.body.task.version);
-    }, 60_000);
-
-    test("creation without start and invalid starts keep the existing event and Task behavior", async () => {
+    test("plain creation, invalid starts, and existing-Task starts keep their event behavior", async () => {
       const { base } = await startEnv(database);
-      const ws = await createFactory(base, `Validation ${database}`);
-      const sse = await subscribeSse(
-        `${base}/api/events/stream?schema=2&factoryId=${ws.id}`,
-      );
-      cleanups.push(() => sse.close());
+      const factory = await createFactory(base, `Validation ${database}`);
+      const sse = await subscribeFactoryEvents(base, factory.id);
 
-      const plain = await jsonFetch<{ task: TaskRecord }>(
-        `${base}/api/v1/factories/${ws.id}/tasks`,
-        {
-          method: "POST",
-          body: JSON.stringify({ title: "Plain board task" }),
-        },
-      );
+      const plain = await postTask<{ task: TaskRecord }>(base, factory.id, {
+        title: "Plain board task",
+      });
       expect(plain.status).toBe(201);
       expect(plain.body.task.version).toBe(0);
       expect(plain.body.task.status).toBe("queued");
       expect(plain.body.task.linkedRunIds).toEqual([]);
-      const plainGet = await jsonFetch<{ task: TaskRecord }>(
-        `${base}/api/v1/factories/${ws.id}/tasks/${plain.body.task.id}`,
-      );
+      const plainGet = await getTask(base, factory.id, plain.body.task.id);
       expect(plainGet.status).toBe(200);
       expect(plainGet.body.task.version).toBe(0);
 
-      const badWorker = await jsonFetch<{ error?: string }>(
-        `${base}/api/v1/factories/${ws.id}/tasks`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            title: "Bad worker",
-            start: {
-              kind: "agent",
-              worker: "does-not-exist",
-              harness: "mock",
-              prompt: "Nope",
-            },
-          }),
-        },
-      );
+      const badWorker = await postTask<{ error?: string }>(base, factory.id, {
+        title: "Bad worker",
+        start: { ...agentStart("Nope"), worker: "does-not-exist" },
+      });
       expect(badWorker.status).toBe(400);
-
-      const badStage = await jsonFetch<{ error?: string }>(
-        `${base}/api/v1/factories/${ws.id}/tasks`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            title: "Bad stage",
-            start: { kind: "blueprint", startStage: "no_such_stage" },
-          }),
-        },
-      );
+      const badStage = await postTask<{ error?: string }>(base, factory.id, {
+        title: "Bad stage",
+        start: { kind: "blueprint", startStage: "no_such_stage" },
+      });
       expect(badStage.status).toBe(400);
 
-      const list = await jsonFetch<{ tasks: TaskRecord[] }>(
-        `${base}/api/v1/factories/${ws.id}/tasks`,
+      const started = await postTask<{ task: TaskRecord; run: { id: string } }>(
+        base,
+        factory.id,
+        { title: "Existing task start", start: agentStart("Queue the async agent task") },
+      );
+      expect(started.status).toBe(201);
+      expect(started.body.task.version).toBe(1);
+      const existing = await apiPost<{ run: { id: string } }>(
+        base,
+        `/api/v1/factories/${factory.id}/tasks/${started.body.task.id}/runs`,
+        agentStart("Second async agent run"),
+      );
+      expect(existing.status).toBe(202);
+
+      const markerId = await markAndWait(sse, base, factory.id, "validation");
+      expect(eventPairs(taskEvents(sse.frames, plain.body.task.id))).toEqual([["created", 0]]);
+      expect(eventPairs(taskEvents(sse.frames, started.body.task.id))).toEqual([
+        ["created", 1],
+        ["updated", 2],
+      ]);
+      const eventIds = new Set(
+        sse.frames
+          .filter((frame) => frame.event === "task_updated")
+          .map((frame) => frame.data.payload?.id),
+      );
+      expect(eventIds).toEqual(new Set([plain.body.task.id, started.body.task.id, markerId]));
+
+      const list = await apiGet<{ tasks: TaskRecord[] }>(
+        base,
+        `/api/v1/factories/${factory.id}/tasks`,
       );
       expect(list.status).toBe(200);
-      expect(list.body.tasks.map((task) => task.id)).toEqual([plain.body.task.id]);
-
-      await sse.waitFor((frames) => taskEventsFor(frames, plain.body.task.id).length >= 1);
-      await Bun.sleep(100);
-      expect(
-        taskEventsFor(sse.frames, plain.body.task.id).map((event) => [
-          event.action,
-          event.version,
-        ]),
-      ).toEqual([["created", 0]]);
-      expect(sse.frames.filter((frame) => frame.event === "task_updated")).toHaveLength(1);
+      expect(list.body.tasks.map((task) => task.id).sort()).toEqual(
+        [plain.body.task.id, started.body.task.id, markerId].sort(),
+      );
     }, 60_000);
 
-    test("a read failure after a successful start leaves the durable Task in place", async () => {
+    test("a failed link does not return the unlinked v0 Task as started", async () => {
       const { base, stateStore } = await startEnv(database);
-      const ws = await createFactory(base, `Read failure ${database}`);
+      const factory = await createFactory(base, `Link failure ${database}`);
+      const sse = await subscribeFactoryEvents(base, factory.id);
+
+      const originalUpdateTask = stateStore.updateTask.bind(stateStore);
+      stateStore.updateTask = async (factoryId, taskIdOrKey, patch, expectedVersion) => {
+        if (Array.isArray(patch.linkedRunIds) && patch.linkedRunIds.length > 0) return null;
+        return originalUpdateTask(factoryId, taskIdOrKey, patch, expectedVersion);
+      };
+      try {
+        const res = await postTask<{ task?: TaskRecord; error?: string }>(base, factory.id, {
+          title: "Link failure task",
+          start: agentStart("Fail to link"),
+        });
+        expect(res.status).toBe(400);
+        expect(res.body.task).toBeUndefined();
+      } finally {
+        stateStore.updateTask = originalUpdateTask;
+      }
+
+      await markAndWait(sse, base, factory.id, "link failure");
+      const list = await apiGet<{ tasks: TaskRecord[] }>(
+        base,
+        `/api/v1/factories/${factory.id}/tasks`,
+      );
+      const failed = list.body.tasks.find((task) => task.title === "Link failure task");
+      expect(failed).toBeDefined();
+      expect(failed?.version).toBe(0);
+      expect(failed?.linkedRunIds).toEqual([]);
+      expect(taskEvents(sse.frames, failed!.id)).toEqual([]);
+    }, 60_000);
+
+    test("a sync read failure after a successful start leaves the durable Task in place", async () => {
+      const { base, stateStore } = await startEnv(database);
+      const factory = await createFactory(base, `Read failure ${database}`);
 
       const originalGetTask = stateStore.getTask.bind(stateStore);
       const originalUpdateTask = stateStore.updateTask.bind(stateStore);
@@ -522,20 +521,14 @@ for (const database of DATABASES) {
         return originalGetTask(factoryId, taskIdOrKey);
       };
       try {
-        const res = await jsonFetch<{ error?: string; task?: TaskRecord }>(
-          `${base}/api/v1/factories/${ws.id}/tasks?sync=true`,
+        const res = await postTask<{ error?: string; task?: TaskRecord }>(
+          base,
+          factory.id,
           {
-            method: "POST",
-            body: JSON.stringify({
-              title: "Read failure task",
-              start: {
-                kind: "agent",
-                worker: "implementer",
-                harness: "mock",
-                prompt: "Complete before the read fails",
-              },
-            }),
+            title: "Read failure task",
+            start: agentStart("Complete before the read fails"),
           },
+          true,
         );
         expect(res.status).toBe(400);
       } finally {
@@ -544,10 +537,10 @@ for (const database of DATABASES) {
       }
 
       expect(startedTaskId).toBeDefined();
-      const stored = await originalGetTask(ws.id, startedTaskId!);
+      const stored = await originalGetTask(factory.id, startedTaskId!);
       expect(stored?.status).toBe("done");
       expect(stored?.version).toBe(2);
-      const listed = await stateStore.listTasks(ws.id, { limit: 200 });
+      const listed = await stateStore.listTasks(factory.id, { limit: 200 });
       expect(listed.map((task) => task.id)).toContain(startedTaskId!);
     }, 60_000);
   });
