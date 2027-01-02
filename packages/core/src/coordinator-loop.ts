@@ -160,6 +160,9 @@ export class CoordinatorLoop {
     if (this.running) return;
     this.running = true;
     this.timer = setInterval(() => {
+      // A debounced background wake is pending; let its timer fire so events that
+      // arrived within the debounce window are claimed in one coalesced turn.
+      if (this.delayedWakeTimer) return;
       void this.tick();
     }, this.pollIntervalMs);
     void this.tick();

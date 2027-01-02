@@ -113,7 +113,9 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
     const loop = new CoordinatorLoop({
       stateStore,
       turnRunner: runner,
-      pollIntervalMs: 500,
+      // Polling often enough to race the debounce window proves poll ticks cannot claim
+      // the earliest event before the rest of the burst becomes available.
+      pollIntervalMs: 25,
     });
     cleanups.push(() => loop.stop());
     runEngine.setCoordinatorWakeCallback((_wsId, delayMs) => loop.wake(delayMs));
@@ -130,7 +132,12 @@ describe("CoordinatorLoop & lifecycle wake hooks", () => {
       runIds.push(run.id);
     }
 
-    await Promise.all(runIds.map((id) => runEngine.executeRun(id, `test-worker-${id}`)));
+    await Promise.all(
+      runIds.map(async (id, index) => {
+        if (index > 0) await Bun.sleep(index * 100);
+        await runEngine.executeRun(id, `test-worker-${id}`);
+      }),
+    );
 
     // Before debounce window expires, no turn should have executed yet
     expect(turns).toHaveLength(0);
