@@ -51,6 +51,7 @@ import type {
   BlueprintRunRecord,
   BlueprintRunRetry,
   BlueprintRunSessionRecord,
+  BlueprintRunStartHold,
   BlueprintRunStatus,
   BlueprintRunStep,
   UsageMetrics,
@@ -165,6 +166,7 @@ function mapBlueprintRunRow(row: Record<string, unknown>): BlueprintRunRecord {
       ? { factoryResolution: parseJson<FactoryResolution>(row.factory_resolution) }
       : {}),
     ...(row.retried_at != null ? { retriedAt: asIso(row.retried_at) } : {}),
+    ...(row.task_creation_owner != null ? { awaitingTaskCreation: true } : {}),
     version: Number(row.version ?? 0),
     createdAt: asIso(row.created_at),
     updatedAt: asIso(row.updated_at),
@@ -1412,11 +1414,14 @@ export class PgStateStore implements StateStore {
     };
   }
 
-  async createBlueprintRun(task: Omit<BlueprintRunRecord, "version">): Promise<void> {
+  async createBlueprintRun(
+    task: Omit<BlueprintRunRecord, "version" | "awaitingTaskCreation">,
+    hold?: BlueprintRunStartHold,
+  ): Promise<void> {
     await this.pg.query(
       `INSERT INTO blueprint_runs
-       (id, snapshot_id, factory_id, trigger_source, trigger_payload, prompt, attachments_json, status, scope_stack, error_message, budget, created_at, updated_at, definition_source, factory_resolution)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9::jsonb, $10, $11::jsonb, $12::timestamptz, $13::timestamptz, $14::jsonb, $15::jsonb)`,
+       (id, snapshot_id, factory_id, trigger_source, trigger_payload, prompt, attachments_json, status, scope_stack, error_message, budget, created_at, updated_at, definition_source, factory_resolution, task_creation_owner, lease_owner, lease_expires_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9::jsonb, $10, $11::jsonb, $12::timestamptz, $13::timestamptz, $14::jsonb, $15::jsonb, $16, $16, $17::timestamptz)`,
       [
         task.id,
         task.snapshotId,
@@ -1433,8 +1438,25 @@ export class PgStateStore implements StateStore {
         task.updatedAt,
         task.definitionSource ? JSON.stringify(task.definitionSource) : null,
         task.factoryResolution ? JSON.stringify(task.factoryResolution) : null,
+        hold?.owner ?? null,
+        hold?.expiresAt ?? null,
       ],
     );
+  }
+
+  async releaseBlueprintRunStart(id: string, owner: string): Promise<boolean> {
+    // A late publication must preserve a concurrent stop or recovery lease.
+    const res = await this.pg.query(
+      `UPDATE blueprint_runs
+       SET task_creation_owner = NULL, updated_at = $1::timestamptz,
+           lease_owner = CASE WHEN status <> 'queued' THEN lease_owner END,
+           lease_expires_at = CASE WHEN status <> 'queued' THEN lease_expires_at END
+       WHERE id = $2 AND task_creation_owner = $3
+         AND (status <> 'queued' OR lease_owner = $3)
+       RETURNING status`,
+      [new Date().toISOString(), id, owner],
+    );
+    return res.rows[0]?.status === "queued";
   }
 
   async getBlueprintRun(id: string): Promise<BlueprintRunRecord | null> {
@@ -1538,7 +1560,7 @@ export class PgStateStore implements StateStore {
     const res = await this.pg.query(
       `UPDATE blueprint_runs
        SET lease_owner = $1, lease_expires_at = $2::timestamptz, status = 'running', updated_at = $4::timestamptz
-       WHERE id = $3 AND status IN ('queued', 'running')
+       WHERE id = $3 AND status IN ('queued', 'running') AND task_creation_owner IS NULL
          AND (lease_expires_at IS NULL OR lease_expires_at <= $4::timestamptz)
        RETURNING id`,
       [leaseOwner, new Date(now.getTime() + leaseTtlMs).toISOString(), id, now.toISOString()],
@@ -1549,7 +1571,8 @@ export class PgStateStore implements StateStore {
   async renewBlueprintRunLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
     const res = await this.pg.query(
       `UPDATE blueprint_runs SET lease_expires_at = $1::timestamptz
-       WHERE id = $2 AND lease_owner = $3 AND status = 'running'
+       WHERE id = $2 AND lease_owner = $3
+         AND (status = 'running' OR (status = 'queued' AND task_creation_owner = lease_owner))
        RETURNING id`,
       [new Date(Date.now() + leaseTtlMs).toISOString(), id, leaseOwner],
     );
@@ -1580,13 +1603,14 @@ export class PgStateStore implements StateStore {
     });
   }
 
-  async stopBlueprintRun(id: string, stoppedAt: string): Promise<RunRecord[] | null> {
+  async stopBlueprintRun(id: string, stoppedAt: string, expectedLeaseOwner?: string): Promise<RunRecord[] | null> {
     return this.pg.transaction(async (pg) => {
       const task = await pg.query(
         `SELECT id FROM blueprint_runs
          WHERE id = $1 AND status IN ('queued', 'running', 'waiting_on_gate')
+           AND ($2::text IS NULL OR lease_owner = $2)
          FOR UPDATE`,
-        [id],
+        [id, expectedLeaseOwner ?? null],
       );
       if (task.rows.length === 0) return null;
       // Locked as well, so that a push either shows up here or finds out that it must not start.
@@ -1639,7 +1663,8 @@ export class PgStateStore implements StateStore {
         `UPDATE blueprint_runs
          SET status = $1, scope_stack = $2::jsonb, budget = $3::jsonb, retried_at = $4::timestamptz, error_message = NULL,
              version = version + 1, lease_owner = NULL, lease_expires_at = $5::timestamptz, updated_at = $4::timestamptz
-         WHERE id = $6 AND version = $7 AND status IN ('failed', 'cancelled', 'waiting_on_gate') AND NOT EXISTS (
+         WHERE id = $6 AND version = $7 AND task_creation_owner IS NULL
+           AND status IN ('failed', 'cancelled', 'waiting_on_gate') AND NOT EXISTS (
            SELECT 1 FROM runs
            WHERE runs.blueprint_run_id = blueprint_runs.id AND runs.status IN ('queued', 'running', 'cancelling')
          )

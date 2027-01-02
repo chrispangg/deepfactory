@@ -8,4 +8,6 @@ For runs outside a Blueprint, and replies to its finished stages, see [run-resta
 
 - On real Docker, a killed server's containers and networks are removed and the task still finishes: `apps/cli/test/docker-recovery.test.ts`. Set `DEEPFACTORY_TEST_DOCKER_IMAGE` as in [sandboxes.md](sandboxes.md).
 
+- In `packages/core/test/task-creation-event-order.test.ts`, check the start lease during a slow Task link. Recovery must skip a live start and cancel an abandoned one without running stages. Stop during foreman intake must leave no runnable child or message. Retry must wait for publication. A released Run should recover normally.
+
 After changing recovery or leases, also set `DEEPFACTORY_TEST_POSTGRES_URL` to an empty PostgreSQL database, to run the same cases plus several servers at once.

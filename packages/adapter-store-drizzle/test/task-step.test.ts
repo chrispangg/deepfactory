@@ -297,6 +297,62 @@ describe.each(DATABASES)("state store (%s)", (database) => {
     expect(await store.claimRun("run", "me", 60_000)).toBe(true);
   });
 
+  describe("starting a Blueprint with a new Task", () => {
+    async function heldStart() {
+      const db = await createDatabase(database);
+      const store = await db.open();
+      await store.saveSnapshot({
+        id: "snap",
+        factoryName: "f",
+        compiledIr: { name: "f" } as CompiledFactory,
+        createdAt: now,
+      });
+      const task = {
+        id: "held",
+        snapshotId: "snap",
+        triggerSource: "task",
+        prompt: "Go",
+        status: "queued" as const,
+        scopeStack: [frame("one")],
+        createdAt: now,
+        updatedAt: "2020-01-01T00:00:00.000Z",
+      };
+      const owner = "creating-server";
+      await store.createBlueprintRun(task, { owner, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+      return { store, peer: await db.open(), task, owner };
+    }
+
+    test("only the owner can release a live start and release resets the idle timer", async () => {
+      const { store, peer, task, owner } = await heldStart();
+      expect(await peer.claimNextRunnableBlueprintRun("recovery", 60_000)).toBeNull();
+      expect(await peer.leaseBlueprintRun(task.id, "other", 60_000)).toBe(false);
+      expect(await peer.renewBlueprintRunLease(task.id, "other", 0)).toBe(false);
+      expect(await peer.releaseBlueprintRunStart(task.id, "other")).toBe(false);
+      expect(await store.renewBlueprintRunLease(task.id, owner, 60_000)).toBe(true);
+      expect(await store.releaseBlueprintRunStart(task.id, owner)).toBe(true);
+      expect(await store.releaseBlueprintRunStart(task.id, owner)).toBe(false);
+      expect(await peer.claimNextRunnableBlueprintRun("recovery", 60_000)).toBeNull();
+      expect(await store.leaseBlueprintRun(task.id, "orchestrator", 60_000)).toBe(true);
+    });
+
+    test("an expired, unpublished start cannot be leased for execution", async () => {
+      const { store, peer, task, owner } = await heldStart();
+      expect(await store.renewBlueprintRunLease(task.id, owner, 0)).toBe(true);
+      expect(await peer.leaseBlueprintRun(task.id, "direct", 60_000)).toBe(false);
+      const recovered = await peer.claimNextRunnableBlueprintRun("recovery", 60_000);
+      expect(recovered).toMatchObject({ id: task.id, awaitingTaskCreation: true });
+      expect(await store.renewBlueprintRunLease(task.id, owner, 60_000)).toBe(false);
+      expect(await store.stopBlueprintRun(task.id, now, owner)).toBeNull();
+      // A late publication ends the wait but cannot take the lease back or veto cancellation.
+      expect(await peer.releaseBlueprintRunStart(task.id, "recovery")).toBe(false);
+      expect((await store.getBlueprintRun(task.id))?.awaitingTaskCreation).toBe(true);
+      expect(await store.releaseBlueprintRunStart(task.id, owner)).toBe(false);
+      expect(await store.claimNextRunnableBlueprintRun("second", 60_000)).toBeNull();
+      expect(await peer.stopBlueprintRun(task.id, now, "recovery")).toEqual([]);
+      expect((await store.getBlueprintRun(task.id))?.status).toBe("cancelled");
+    });
+  });
+
   describe("stopping and retrying a task", () => {
     const gate: GateRecord = {
       id: "gate",

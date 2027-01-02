@@ -94,6 +94,8 @@ curl -X POST http://localhost:4310/api/v1/runs/<run-id>/followups \
   -d '{ "content": "Add regression tests for 429 responses" }'
 ```
 
+While the server is [creating a Task with a Blueprint](/docs/cloud-runs/launching-runs#creating-a-task-with-a-run), a reply to the Blueprint or its Factory Foreman returns `409 Conflict`. The server saves no new message, even with `?sync=true`. Wait for the creation request to finish, then send the reply again.
+
 <Callout type="warn" title="Runs paused on a human gate">
 Follow-ups are rejected with `409 Conflict` while a Blueprint Run is paused on a gate. Answer the open gate in the chat, from **Needs you** on the home page, or with `deepfactory approve` or `deepfactory revise` instead. On a Blueprint Run ID, `POST /api/v1/runs/:id/followups` targets its single active stage run, or the stage named by `runId` in the body; with none it returns `409 code: "NO_ACTIVE_STAGE_RUN"`, and with several active stages `400 code: "AMBIGUOUS_STAGE_RUN"` plus `runIds`.
 </Callout>

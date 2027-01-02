@@ -68,7 +68,7 @@ Execute the matching conformance suite from `packages/protocol/src/conformance.t
 
 For a workflow completion, the store returns the records to publish. An adapter must [commit the state and events together](/docs/developers/plugins/state-artifact-secrets#statestore).
 
-When upgrading a custom state store, implement [`listTasksForRun`](/docs/developers/plugins/state-artifact-secrets#statestore) so gates and Run outcomes reach every linked Task in a Factory.
+When upgrading a custom state store, implement [Task links and Blueprint start reservations](/docs/developers/plugins/state-artifact-secrets#statestore). `listTasksForRun` finds every linked Task in a Factory. A reservation keeps another replica from opening an approval before a new Task is announced.
 </Step>
 </Steps>
 

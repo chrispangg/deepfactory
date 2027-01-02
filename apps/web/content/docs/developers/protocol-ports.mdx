@@ -137,6 +137,8 @@ Key record types: `NotificationSubscriptionRecord` (`kind`/`format` `t3code|team
 
 `StateStore.listTasks` returns one page for browsing. `StateStore.listTasksForRun` returns the full set of [linked Tasks](/docs/concepts/cloud-agent-runs#linked-task-status) in one Factory. Both Agent and Blueprint Runs use this lookup, including when a Blueprint gate opens or closes.
 
+When a new Task starts a Blueprint, `createBlueprintRun` accepts a [start reservation](/docs/developers/plugins/state-artifact-secrets#statestore). The orchestrator renews it until the server publishes Task creation. Only the owner can release the Run for execution.
+
 ### Factory Schedule Records & `StateStore` Methods
 
 Factory cron jobs live in `factory_schedules` (SQLite schema and PostgreSQL migration `0031_factory_schedules_pg.sql`) and are exposed through `StateStore` alongside Tasks and Runs:

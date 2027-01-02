@@ -100,7 +100,12 @@ import {
   type OnboardingStep,
   type ProviderCredentialStore,
 } from "./provider-credentials.ts";
-import { type CloudAgentRunEngine, type RunWorkerPool, UnknownWorkerError } from "./cloud-agent-runner.ts";
+import {
+  type CloudAgentRunEngine,
+  type RunWorkerPool,
+  RunFollowUpConflictError,
+  UnknownWorkerError,
+} from "./cloud-agent-runner.ts";
 import { MODEL_GATEWAY_PATH } from "./model-gateway.ts";
 import type { CoordinatorLoop } from "./coordinator-loop.ts";
 import { CronScheduler, formatUtcMinuteKey, matchesCron, nextCronOccurrence, parseCronExpression } from "./cron.ts";
@@ -3105,6 +3110,13 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         prompt: prepared.prompt,
         ...(opts.factoryId ? { factoryId: opts.factoryId } : {}),
         ...(task ? { taskId: task.id } : {}),
+        ...(task?.attachments?.length ? { attachments: task.attachments } : {}),
+        publishTaskCreation: publishTaskCreation
+          ? async (run) => {
+              publishBlueprintRunCreated(run);
+              await publishTaskCreation(run.id);
+            }
+          : undefined,
         triggerSource: prepared.triggerSource,
         ...(prepared.startStage ? { startStage: prepared.startStage } : {}),
         ...(prepared.repo ? { repo: prepared.repo } : {}),
@@ -3113,12 +3125,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         ...(prepared.resolution ? { factoryResolution: prepared.resolution } : {}),
         ...(prepared.budget ? { budget: prepared.budget as TaskBudget } : {}),
       });
-      if (task?.attachments && task.attachments.length > 0) {
-        await deps.stateStore.updateBlueprintRun(bp.id, { attachments: task.attachments });
-        bp.attachments = task.attachments;
-      }
-      publishBlueprintRunCreated(bp);
-      await (publishTaskCreation ?? linkExistingTask)?.(bp.id);
+      if (!publishTaskCreation) publishBlueprintRunCreated(bp);
+      await linkExistingTask?.(bp.id);
+      if (bp.status !== "queued") return { kind: "blueprint", run: bp };
       if (opts.sync) {
         const outcome = await executeTaskAndBroadcast(bp.id);
         return { kind: "blueprint", run: outcome.task };
@@ -11454,11 +11463,12 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        const status = msg.includes("not found")
-          ? 404
-          : msg.includes("waiting on a human gate")
+        const status =
+          err instanceof RunFollowUpConflictError
             ? 409
-            : 400;
+            : msg.includes("not found")
+              ? 404
+              : 400;
         return jsonResponse({ error: msg }, status);
       }
     }

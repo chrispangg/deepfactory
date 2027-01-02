@@ -55,6 +55,7 @@ A task carries on after its server stops, whether it crashed or you redeployed i
 
 | The server stopped | What happens next |
 | --- | --- |
+| While [creating a Task with a Blueprint Run](/docs/reference/rest-api#creating-and-starting-a-task), before releasing the Run | Once the start lease expires, recovery cancels the Run and any queued Factory Foreman work. No stage starts or opens an approval. |
 | Between stages | The task goes on to the next stage. Finished stages never run again. |
 | While a stage was waiting for a place | The stage waits again. This doesn't count as an attempt. |
 | While a stage's agent was working | The stage starts again once, in a new sandbox, from the files it began with. Anything that attempt changed is lost, and the agent is told that this is a second attempt. |
@@ -70,7 +71,7 @@ When a task fails this way, the work from its finished stages is kept.
 
 The new attempt can't undo what the first one did outside its files, such as a deployment or a branch the agent pushed itself. Child runs that the first attempt started are stopped if they hadn't finished, and so are theirs.
 
-After a restart, all unfinished tasks continue, and their stages wait for a place like any others.
+Once the server releases a new Blueprint Run, its stages follow the usual recovery rules and wait for a place like any others.
 
 With several servers on one PostgreSQL database, a server only takes over a task when no other server is working on it. That server then runs the rest of the task's stages.
 

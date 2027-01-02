@@ -273,7 +273,7 @@ Every run endpoint resolves the run's owning Factory (`run.factoryId`, or the Bl
 | `GET` | `/api/v1/runs/:id/factory` | Returns `{ snapshotId, sourceKind, definitionSource?, gitSha?, factory, blueprintGraph, files, filesAvailable, edit? }` — the exact pinned factory version, Blueprint, source files, and whether this account can propose edits as a pull request; resolves either Run kind |
 | `POST` | `/api/v1/runs/:id/factory/validate` | Validates `{ edits, baseFiles? }` for a repo-backed Run against the Open Factory Spec `v0.2.0` schema and repo-factory limits (`{ ok, problems, notices }`). Refuses server-factory runs (`400`), `viewer` accounts and scoped non-owner roles (`403 FORBIDDEN_ROLE`/`FORBIDDEN_SCOPE`); resolves either kind |
 | `POST` | `/api/v1/runs/:id/factory/pr` | Same as `POST /api/tasks/:id/factory/pr` for a standalone, stage, or Blueprint Run (`201` on PR creation, `409` on concurrent edit or merge conflict, `403` on missing push/PR token permissions); requires factory `owner` capability or global operator/admin; the active Run keeps its pinned snapshot unchanged |
-| `POST` | `/api/v1/runs/:id/followups` | Submits a follow-up turn `{ content, author?, runId? }` (`202`, or `?sync=true` for `200`). Agent Run returns `409` if paused on a gate. Blueprint Run targets its single active stage run, or the stage selected by `runId`; with none it returns `409 code: "NO_ACTIVE_STAGE_RUN"`, and with several active stages `400 code: "AMBIGUOUS_STAGE_RUN"` plus `runIds` |
+| `POST` | `/api/v1/runs/:id/followups` | Submits a follow-up turn `{ content, author?, runId? }` (`202`, or `?sync=true` for `200`). An Agent Run paused on a gate returns `409`. Replies to a Blueprint or its Factory Foreman also return `409` during [Task creation](/docs/reference/rest-api#creating-and-starting-a-task). A Blueprint Run targets its single active stage run or the stage selected by `runId`. With none it returns `409 code: "NO_ACTIVE_STAGE_RUN"`, and with several active stages `400 code: "AMBIGUOUS_STAGE_RUN"` plus `runIds` |
 | `POST` | `/api/v1/runs/:id/cancel` | Agent Run: requests cooperative cancellation (`202`). Blueprint Run: maps to stopping the Blueprint Run with its stage runs (`202`), returning `{ run, kind }` |
 | `POST` | `/api/v1/runs/:id/retry` | Blueprint Run: maps to retrying a failed/stopped Blueprint Run, with optional `{ budget? }` and `?sync=true` (`202`, or `200` when sync). Agent Runs resume via `/followups`; this route returns `400 code: "RETRY_NOT_SUPPORTED"` for them |
 | `POST` | `/api/v1/runs/:id/interrupt` | Interrupts an actively running Agent Run turn (`202`, or `409` if not running) |
@@ -322,7 +322,7 @@ A **Factory** is the grouping object (formerly "Workspace"): it has `0..N` repos
 | Blueprint Run created | `task_updated` | `blueprint_run_created` |
 | Blueprint Run changed | `task_updated` | `blueprint_run_updated` |
 
-For a Task created with `start`, the server saves the Run link and publishes `created` at version 1 before work on that Run can produce `updated` at version 2. Listen for `task_updated` in `schema=2` or `project_task_updated` in `schema=1`.
+For a Task created with `start`, the server saves the Run link and publishes `created` at version 1 before work on that Run can produce `updated`. For example, a Blueprint that immediately opens an approval sends `created` with `in_progress` at version 1, followed by `updated` with `needs_you` at version 2. Listen for `task_updated` in `schema=2` or `project_task_updated` in `schema=1`.
 
 Payloads in `schema=1` use legacy record keys (`workspaceId`, `taskId`, `factoryChoice`, `factoryName`, `factorySource`, and `linkedTaskIds` derived from Blueprint Run IDs in `linkedRunIds`). In `schema=2` the keys are `factoryId`, `blueprintRunId`, `definitionMode`, `definitionName`, `definitionSource`, and a single `linkedRunIds` list.
 
@@ -347,11 +347,13 @@ Omit `start` to create a Task without launching work. To start a Run, choose one
 - Agent Run — `{ kind: "agent", prompt?, worker?, harness?, model?, reasoningLevel?, runner?, repo?, budget? }`
 - Blueprint Run — `{ kind: "blueprint", prompt?, repo?, startStage?, budget? }`
 
-The prompt defaults to the Task title and description. The server validates the start before creating the Task. If the Run exists but linking fails, the server keeps the Task and cancels the unlinked Agent Run.
+The prompt defaults to the Task title and description. The server validates the start before creating the Task. If saving the link fails after the Run exists, the server keeps the Task and cancels the unlinked Run.
 
 By default, the response includes the linked Task. With `?sync=true`, the server waits for execution and reads the Task again. For example, a successful Agent Run without a PR can return `done`, and a Blueprint waiting for approval returns `needs_you`.
 
 The engine reserves the Agent Run until the server publishes Task creation. Even a worker polling independently must wait. Only the current lease owner can release the Run, and a concurrent stop prevents release. If [recovery](/docs/concepts/cloud-agent-runs#server-restarts) takes over an unfinished start, it cancels the Run. The Run’s initial `user_message` and `queued` status remain available for replay.
+
+The server reserves a Blueprint Run until it publishes the Task. During a slow link, the server renews the lease so [recovery](/docs/concepts/blueprints-and-gates#server-restarts) on another replica cannot start a stage. A stop during linking leaves the Run `cancelled`. A retry during creation returns `409`. You can retry a stopped Run after publication. Starting a Run on an existing Task only publishes updates.
 
 Each Task pins its `factoryResolution` (source, reason and snapshot). A linked Run shares that resolution. Legacy `linkedTaskIds` and `linkedBlueprintRunIds` inputs map to `linkedRunIds`. Legacy `/api/v1/workspaces` responses derive `linkedTaskIds` from Blueprint Run IDs.
 

@@ -142,6 +142,10 @@ export interface StartTaskRequest {
   taskId?: string;
   /** @deprecated Legacy alias for `taskId`. */
   projectTaskId?: string;
+  /** Validated Factory Library images from the board Task. */
+  attachments?: BlueprintRunRecord["attachments"];
+  /** Link and announce a new board Task before this Blueprint can execute. */
+  publishTaskCreation?: (run: BlueprintRunRecord) => Promise<void>;
   /** Optional explicit normalized Factory Library paths stage runs are permitted to write. */
   allowedWritePaths?: string[];
   triggerSource?: string;
@@ -547,6 +551,7 @@ export class BlueprintOrchestrator {
       triggerSource: req.triggerSource ?? "cli",
       ...(triggerPayload ? { triggerPayload } : {}),
       prompt: req.prompt,
+      ...(req.attachments?.length ? { attachments: req.attachments } : {}),
       status: "queued",
       scopeStack,
       ...(req.budget ? { budget: req.budget } : {}),
@@ -554,41 +559,94 @@ export class BlueprintOrchestrator {
       updatedAt: now,
     };
 
-    await this.stateStore.createBlueprintRun(task);
-    const root = await this.ensureRootSession(blueprintRunId, factory.foreman || factory.blueprint?.worker || "foreman");
-    if (factory.blueprint) {
-      task.scopeStack = task.scopeStack.map((frame, index) =>
-        index === 0 ? { ...frame, sessionId: root.id } : frame,
-      );
-      await this.stateStore.updateBlueprintRun(blueprintRunId, { scopeStack: task.scopeStack });
-      // Open the foreman's long-lived conversation at intake. In rules mode (and when a test
-      // injects a consultant) no foreman agent run is created.
-      if (this.foremanModeFor(factory) === "agent" && !this.foremanConsultant) {
-        const foremanName = factory.foreman || factory.blueprint?.worker;
-        const worker = foremanName ? factory.workers?.[foremanName] : undefined;
-        if (worker) {
-          const { run } = await this.runEngine.enqueueRun(
-            {
-              prompt: buildForemanIntakePrompt(factory.name, blueprintRunId, req.prompt),
-              title: `[Factory Foreman] ${req.prompt.slice(0, 56)}`,
-              worker: worker.name,
-              blueprintRunId,
-              sessionId: root.id,
-              triggerSource: task.triggerSource || "blueprint",
-              factory,
-              ...(req.definitionSource ? { definitionSource: req.definitionSource } : {}),
-              ...(factoryResolution ? { factoryResolution } : {}),
-            },
-            { deferWake: true },
-          );
-          await this.stateStore.updateSession(root.id, {
-            primaryRunId: run.id,
-            latestRunId: run.id,
-          });
-        }
-      }
+    const publish = req.publishTaskCreation;
+    if (!publish) {
+      await this.stateStore.createBlueprintRun(task);
+      await this.prepareBlueprintIntake(factory, task);
+      return { ...task, version: 0 };
     }
-    return { ...task, version: 0 };
+
+    // Recovery runs on other servers, including during a slow Task link. Reserve the Run in
+    // the same write that makes it visible and renew it only while this request is alive.
+    const owner = `before-link:${randomUUID()}`;
+    await this.stateStore.createBlueprintRun(task, {
+      owner,
+      expiresAt: new Date(Date.now() + this.leaseTtlMs).toISOString(),
+    });
+    const heartbeat = setInterval(() => {
+      void this.stateStore.renewBlueprintRunLease(blueprintRunId, owner, this.leaseTtlMs).catch(() => {});
+    }, this.leaseTtlMs / 3);
+    try {
+      await this.prepareBlueprintIntake(factory, task, owner).catch((err) => {
+        // A stop can win the foreman insert. Still announce the linked, cancelled Run.
+        if (!(err instanceof TaskReleasedError)) throw err;
+      });
+      const { awaitingTaskCreation: _, ...created } = (await this.stateStore.getBlueprintRun(blueprintRunId))!;
+      await publish(created);
+      if (await this.stateStore.releaseBlueprintRunStart(blueprintRunId, owner)) return created;
+      return (await this.stateStore.getBlueprintRun(blueprintRunId))!;
+    } catch (err) {
+      // If the store is offline, recovery will cancel the abandoned start after expiry.
+      await this.cancelUnpublishedStart(blueprintRunId, owner).catch(() => {});
+      throw err;
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }
+
+  private async prepareBlueprintIntake(
+    factory: CompiledFactory,
+    task: Omit<BlueprintRunRecord, "version">,
+    startOwner?: string,
+  ): Promise<void> {
+    const foreman = factory.foreman || factory.blueprint?.worker;
+    const root = await this.ensureRootSession(task.id, foreman || "foreman");
+    if (!factory.blueprint) return;
+    task.scopeStack = task.scopeStack.map((frame, index) =>
+      index === 0 ? { ...frame, sessionId: root.id } : frame,
+    );
+    await this.stateStore.updateBlueprintRun(task.id, { scopeStack: task.scopeStack });
+
+    // The agent foreman keeps one conversation from intake through the final stage.
+    const worker = foreman ? factory.workers?.[foreman] : undefined;
+    if (!worker || this.foremanModeFor(factory) !== "agent" || this.foremanConsultant) return;
+    const { run } = await this.runEngine.enqueueRun(
+      {
+        prompt: buildForemanIntakePrompt(factory.name, task.id, task.prompt),
+        title: `[Factory Foreman] ${task.prompt.slice(0, 56)}`,
+        worker: worker.name,
+        blueprintRunId: task.id,
+        sessionId: root.id,
+        triggerSource: task.triggerSource || "blueprint",
+        factory,
+        ...(task.definitionSource ? { definitionSource: task.definitionSource } : {}),
+        ...(task.factoryResolution ? { factoryResolution: task.factoryResolution } : {}),
+      },
+      {
+        deferWake: true,
+        // A late foreman on a cancelled Blueprint would be eligible for a standalone worker.
+        // Check the start lease and save the Run and its message in one transaction.
+        save: startOwner
+          ? async (record, message) => {
+              const saved = await this.stateStore.commitBlueprintRunStep({
+                blueprintRunId: task.id,
+                leaseOwner: startOwner,
+                version: 0,
+                task: {},
+                run: { record, message },
+              });
+              if (!saved) throw new TaskReleasedError();
+            }
+          : undefined,
+      },
+    );
+    await this.stateStore.updateSession(root.id, { primaryRunId: run.id, latestRunId: run.id });
+  }
+
+  /** No stage can have started. Avoid synchronizing or waking the board before publication. */
+  private async cancelUnpublishedStart(id: string, owner: string): Promise<void> {
+    const runs = await this.stateStore.stopBlueprintRun(id, new Date().toISOString(), owner);
+    for (const run of runs ?? []) this.runEngine.announceRun(run);
   }
 
   async respondToGate(
@@ -760,7 +818,8 @@ export class BlueprintOrchestrator {
     for (const run of await this.stateStore.listRunTree(blueprintRunId)) {
       if (run.status === "queued" || run.status === "running") await this.runEngine.cancelRun(run.id);
     }
-    await this.notifyWorkspaceTaskFinished(blueprintRunId, "cancelled");
+    // Synchronizing before publication would add the link and send an update before creation.
+    if (!task.awaitingTaskCreation) await this.notifyWorkspaceTaskFinished(blueprintRunId, "cancelled");
     return task;
   }
 
@@ -784,6 +843,11 @@ export class BlueprintOrchestrator {
   async retryBlueprintRun(blueprintRunId: string, options: { budget?: TaskBudget } = {}): Promise<BlueprintRunRecord> {
     const task = await this.stateStore.getBlueprintRun(blueprintRunId);
     if (!task) throw new Error(`Task '${blueprintRunId}' not found.`);
+    if (task.awaitingTaskCreation) {
+      throw new TaskConflictError(
+        `Blueprint Run '${blueprintRunId}' cannot be retried before its Task is announced.`,
+      );
+    }
     const refusal = () =>
       new TaskConflictError(
         `Task '${blueprintRunId}' has status '${task.status}'. Only a failed or stopped task can be retried.`,
@@ -926,6 +990,10 @@ export class BlueprintOrchestrator {
     const owner = `orchestrator-${randomUUID().slice(0, 8)}`;
     const task = await this.stateStore.claimNextRunnableBlueprintRun(owner, this.leaseTtlMs);
     if (!task) return null;
+    if (task.awaitingTaskCreation) {
+      await this.cancelUnpublishedStart(task.id, owner);
+      return { blueprintRunId: task.id, outcome: this.getOutcome(task.id) };
+    }
     return { blueprintRunId: task.id, outcome: this.runLeasedTask(task.id, owner) };
   }
 

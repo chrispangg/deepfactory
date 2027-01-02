@@ -97,6 +97,8 @@ For enterprise deployments hosted entirely inside Azure using **Managed Identity
 - Azure Database for PostgreSQL Flexible Server for `PgStateStore`. The store finds every Task linked to a Run in one Factory-scoped query. Workflow completion and replay events commit together. PostgreSQL serializes sequence allocation per stream and sends `NOTIFY` at commit, so other replicas can read the saved event.
 - ACA Dynamic Sessions pool and Control Plane Container App
 
+Keep replicas on the same release when they share PostgreSQL. A replica creating a Task renews the Blueprint Run’s start lease while it saves the link. Older revisions that lack the [start reservation](/docs/developers/plugins/state-artifact-secrets#statestore) can pick up an interrupted start as ordinary work.
+
 ### Deploy via Azure CLI
 
 ```bash

@@ -213,6 +213,7 @@ export const blueprintRuns = sqliteTable(
     definitionSourceJson: text("definition_source_json"),
     factoryResolutionJson: text("factory_resolution_json"),
     retriedAt: text("retried_at"),
+    taskCreationOwner: text("task_creation_owner"),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: text("lease_expires_at"),
     createdAt: text("created_at").notNull(),
