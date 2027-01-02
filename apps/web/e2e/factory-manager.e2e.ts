@@ -4,17 +4,31 @@ const managerMessages = (page: Page) => page.getByRole("region", { name: "Factor
 const composerBox = (page: Page) =>
   page.getByRole("form", { name: "Message" }).first().getByRole("textbox");
 
+async function chooseAdvanced(page: Page) {
+  await page.getByRole("button", { name: /^Workspace view/ }).click();
+  await page.getByRole("menuitemradio", { name: "Advanced", exact: true }).click();
+}
+
 async function openPanel(
   page: Page,
   name: "Tasks" | "Library" | "Runs" | "Settings",
   isMobile: boolean,
 ) {
-  if (isMobile) {
-    const addPanel = page.getByRole("button", { name: "Add panel" });
-    if (!(await addPanel.isVisible())) {
-      await page.getByRole("button", { name: "Open panels" }).click();
-      await expect(addPanel).toBeVisible();
-    }
+  const openPanels = page.getByRole("button", { name: "Open panels" });
+  if (isMobile && !(await openPanels.isVisible())) {
+    const label = name === "Settings" ? "Factory Settings" : name;
+    const link = page
+      .getByRole("navigation", { name: "Factory", exact: true })
+      .getByRole("link", { name: label, exact: true });
+    await expect(link).toBeVisible();
+    await link.click();
+    return;
+  }
+  const addPanel = page.getByRole("button", { name: "Add panel" });
+  if (!(await addPanel.isVisible())) {
+    await expect(openPanels).toBeVisible();
+    await openPanels.click();
+    await expect(addPanel).toBeVisible();
   }
   const tab = page.getByRole("tab", { name: new RegExp(`^${name}`) });
   if ((await tab.count()) > 0 && (await tab.first().isVisible())) {
@@ -84,7 +98,10 @@ test("creates a 0..N repo factory via 3-field modal, spawns a worker, and opens 
   await settingsPanel.getByRole("button", { name: "Save changes" }).click();
   await expect(settingsPanel.getByRole("status")).toHaveText("Saved");
   if (isMobile) {
-    await page.getByRole("button", { name: "Back to Factory Manager" }).click();
+    await page
+      .getByRole("navigation", { name: "Factory", exact: true })
+      .getByRole("link", { name: "Manager", exact: true })
+      .click();
   } else {
     await page.getByRole("button", { name: "Close Settings tab" }).click();
   }
@@ -230,6 +247,7 @@ test("supports docked multi-gate approvals and moving an existing run to a facto
   await backLink.click();
   await page.waitForURL(`**/manager?id=${factory.id}`);
 
+  if (isMobile) await chooseAdvanced(page);
   await openPanel(page, "Runs", isMobile);
   const runsPanel = page.getByRole("tabpanel", { name: "Factory runs panel" });
   await expect(runsPanel).toContainText(standalonePrompt.slice(0, 40), { timeout: 10_000 });
@@ -384,6 +402,7 @@ test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and 
   });
 
   await page.goto(`/manager?id=${factory.id}`);
+  if (isMobile) await chooseAdvanced(page);
   await openPanel(page, "Tasks", isMobile);
   const tasksPanel = page.getByRole("tabpanel", { name: "Factory tasks panel" });
   await expect(tasksPanel).toBeVisible();
@@ -696,6 +715,7 @@ test("multiplexer opens panels from + menu, reorders tabs by drag and drop, pers
   }
 
   if (isMobile) {
+    await chooseAdvanced(page);
     await page.getByRole("button", { name: "Open panels" }).click();
   }
   const multiplexer = page.getByRole("complementary", { name: "Factory multiplexer panel" });

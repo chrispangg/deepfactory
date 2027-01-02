@@ -10,11 +10,13 @@ const composerBox = (page: Page) =>
 
 async function openPanel(page: Page, name: "Tasks" | "Library" | "Runs" | "Settings", isMobile: boolean) {
   if (isMobile) {
-    const addPanel = page.getByRole("button", { name: "Add panel" });
-    if (!(await addPanel.isVisible())) {
-      await page.getByRole("button", { name: "Open panels" }).click();
-      await expect(addPanel).toBeVisible();
-    }
+    const label = name === "Settings" ? "Factory Settings" : name;
+    const link = page
+      .getByRole("navigation", { name: "Factory", exact: true })
+      .getByRole("link", { name: label, exact: true });
+    await expect(link).toBeVisible();
+    await link.click();
+    return;
   }
   const tab = page.getByRole("tab", { name: new RegExp(`^${name}`) });
   if ((await tab.count()) > 0 && (await tab.first().isVisible())) {

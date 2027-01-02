@@ -1,11 +1,30 @@
 import { describe, expect, test } from "bun:test";
-import { managerRoute, resolveLegacyRoute } from "../src/lib/control-plane-routes";
+import {
+  isManagerPanelLink,
+  managerRoute,
+  resolveLegacyRoute,
+} from "../src/lib/control-plane-routes";
 
 test("Manager panel links keep the factory ID intact and use a static route", () => {
   expect(managerRoute()).toBe("/manager");
   expect(managerRoute("shop & cart")).toBe("/manager?id=shop+%26+cart");
   expect(managerRoute("shop & cart", "tasks")).toBe("/manager?id=shop+%26+cart&panel=tasks");
   expect(managerRoute("shop & cart", "library")).toBe("/manager?id=shop+%26+cart&panel=library");
+  expect(managerRoute("shop & cart", "schedules")).toBe(
+    "/manager?id=shop+%26+cart&panel=schedules",
+  );
+  expect(managerRoute("shop & cart", "settings")).toBe(
+    "/manager?id=shop+%26+cart&panel=settings",
+  );
+});
+
+test("Manager panel deep links include every top-bar destination", () => {
+  for (const panel of ["tasks", "library", "schedules", "settings"] as const) {
+    expect(isManagerPanelLink(panel)).toBe(true);
+  }
+  for (const panel of [null, undefined, "", "active", "inspector"]) {
+    expect(isManagerPanelLink(panel)).toBe(false);
+  }
 });
 
 describe("resolveLegacyRoute", () => {

@@ -41,7 +41,13 @@ export function chatRoute(id: string): string {
 }
 
 export const MANAGER_PATH = "/manager";
-export type ManagerPanelLink = "tasks" | "library";
+const MANAGER_PANEL_LINKS = ["tasks", "library", "schedules", "settings"] as const;
+export type ManagerPanelLink = (typeof MANAGER_PANEL_LINKS)[number];
+
+/** A Simple-view Manager panel deep link (query parameter `panel`). */
+export function isManagerPanelLink(value: string | null | undefined): value is ManagerPanelLink {
+  return value != null && (MANAGER_PANEL_LINKS as readonly string[]).includes(value);
+}
 
 /** A Factory Manager workspace route (static-export compatible query parameter). */
 export function managerRoute(id?: string, panel?: ManagerPanelLink): string {
