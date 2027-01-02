@@ -949,6 +949,128 @@ test.describe("live", () => {
     await expectNoSidewaysScroll(page);
   });
 
+  test("a repeat-visit node keeps aggregate activity visible while visiting each step", async ({
+    page,
+    request,
+    isMobile,
+  }) => {
+    const id = await startRun(request, "Coordinate a repeat review");
+    const base = Date.parse("2026-12-22T10:00:00.000Z");
+    const workflowJobs = [
+      {
+        id: "wfj_e2e_activity",
+        planRevision: 1,
+        status: "running",
+        graph: {
+          phases: [{ id: "review", title: "Review" }],
+          nodes: [
+            { id: "review-auth", worker: "reviewer", title: "Review auth.ts", phase: "review" },
+          ],
+          edges: [],
+        },
+        workers: [
+          {
+            name: "reviewer",
+            systemPrompt: "Review the diff carefully.",
+            role: "review",
+            harness: "scripted",
+            model: "scripted-1",
+            skills: [],
+            applyChanges: false,
+          },
+        ],
+        steps: [
+          {
+            id: "wfs_e2e_activity_0",
+            ordinal: 0,
+            callHash: "hash-activity-0",
+            workerName: "reviewer",
+            title: "Review auth.ts",
+            nodeId: "review-auth",
+            prompt: "Review auth.ts",
+            changes: "none",
+            status: "running",
+            createdAt: new Date(base).toISOString(),
+            startedAt: new Date(base).toISOString(),
+          },
+          {
+            id: "wfs_e2e_activity_1",
+            ordinal: 1,
+            callHash: "hash-activity-1",
+            workerName: "reviewer",
+            title: "Review auth.ts",
+            nodeId: "review-auth",
+            prompt: "Review auth.ts",
+            changes: "none",
+            status: "succeeded",
+            result: { verdict: "approve" },
+            createdAt: new Date(base + 5000).toISOString(),
+            startedAt: new Date(base + 5000).toISOString(),
+            finishedAt: new Date(base + 9000).toISOString(),
+          },
+        ],
+        createdAt: new Date(base).toISOString(),
+        startedAt: new Date(base).toISOString(),
+        updatedAt: new Date(base + 1000).toISOString(),
+      },
+    ];
+    await page.route(`**/api/v1/runs/${id}`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const body = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({ response, json: { ...body, workflowJobs } });
+    });
+
+    const visitUrl = (step: string) =>
+      `/chat?id=${id}&job=wfj_e2e_activity&step=wfs_e2e_activity_${step}`;
+    const openMap = async (active: boolean) => {
+      await page.getByRole("button", { name: "Workflow map" }).click();
+      const graph = page.getByRole("dialog", { name: "Workflow map" });
+      await expect(graph).toBeVisible();
+      const node = graph.getByTestId("workflow-graph-node-review-auth");
+      await expect(node).toHaveAttribute("data-status", "running");
+      await expect(node).toContainText("Review auth.ts");
+      await expect(node).toContainText("Running");
+      const button = graph.getByRole("button", { name: /Review auth\.ts/ });
+      await expect(button).toHaveAttribute("aria-pressed", String(active));
+      return { graph, button };
+    };
+
+    await page.goto(`/chat?id=${id}`);
+    // Existing sessions keep each visit's own status.
+    const sessions = await openSessions(page, isMobile);
+    await expect(
+      sessions.getByRole("link", { name: /Review auth\.ts · step 1/ }),
+    ).toContainText("Running");
+    await expect(
+      sessions.getByRole("link", { name: /Review auth\.ts · step 2/ }),
+    ).toContainText("Succeeded");
+    if (isMobile) {
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name: "Choose a session" })).toBeHidden();
+    }
+
+    // Main chat shows aggregate activity and the node opens the latest visit.
+    const firstMap = await openMap(false);
+    await firstMap.button.click();
+    await expect(firstMap.graph).toBeHidden();
+    await expect(page).toHaveURL(new RegExp(`/chat\\?id=${id}&job=wfj_e2e_activity&step=wfs_e2e_activity_1$`));
+
+    // An explicit visit keeps its own selection while the map still shows its aggregate activity.
+    await page.goto(visitUrl("0"));
+    const visitOneMap = await openMap(true);
+    await visitOneMap.button.click();
+    await expect(visitOneMap.graph).toBeHidden();
+    await expect(page).toHaveURL(/job=wfj_e2e_activity&step=wfs_e2e_activity_0$/);
+
+    await page.goto(visitUrl("1"));
+    const visitTwoMap = await openMap(true);
+    await visitTwoMap.button.click();
+    await expect(visitTwoMap.graph).toBeHidden();
+    await expect(page).toHaveURL(/job=wfj_e2e_activity&step=wfs_e2e_activity_1$/);
+    await expectNoSidewaysScroll(page);
+  });
+
   test("an active child transcript refreshes live while its step is selected", async ({
     page,
     request,

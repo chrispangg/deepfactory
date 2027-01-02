@@ -5,7 +5,13 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PlanGraph } from "@/components/plan-graph";
 import { useMediaQuery } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
-import type { ChatSession, SessionMap, SessionMapNode } from "../utils/session-navigation";
+import type {
+  ChatSession,
+  SessionMap,
+  SessionMapNode,
+  SessionStatus,
+} from "../utils/session-navigation";
+import { selectedMapNodeSession } from "../utils/session-navigation";
 import { SessionStatusIcon, sessionStatusLabel } from "./session-status";
 
 interface MapProps {
@@ -13,9 +19,10 @@ interface MapProps {
   onSelect: (session: ChatSession) => void;
 }
 
-/** Keep the highlighted visit when a worker ran more than once in a loop. */
-function targetOf(node: SessionMapNode, current: ChatSession) {
-  return node.visits?.find((item) => item.href === current.href) ?? node.session;
+/** Real nodes show aggregate activity from the graph model; planned nodes keep their planned label. */
+function displayStatus(node: SessionMapNode, session: ChatSession): SessionStatus {
+  if (session.status === "planned") return "planned";
+  return node.status ?? session.status;
 }
 
 function VerticalMap({ map, current, onSelect }: MapProps & { map: SessionMap }) {
@@ -27,7 +34,8 @@ function VerticalMap({ map, current, onSelect }: MapProps & { map: SessionMap })
   return (
     <ol className="space-y-2">
       {map.nodes.map((node) => {
-        const item = targetOf(node, current);
+        const item = selectedMapNodeSession(node, current);
+        const status = displayStatus(node, item);
         const active = current.href === item.href;
         const from = map.edges
           .filter((edge) => edge.target === node.id)
@@ -46,7 +54,7 @@ function VerticalMap({ map, current, onSelect }: MapProps & { map: SessionMap })
               ref={active ? selected : undefined}
               type="button"
               data-testid={`workflow-graph-node-${node.id}`}
-              data-status={item.status}
+              data-status={status}
               aria-pressed={active}
               onClick={() => onSelect(item)}
               className={cn(
@@ -54,11 +62,11 @@ function VerticalMap({ map, current, onSelect }: MapProps & { map: SessionMap })
                 active && "border-signal bg-signal-surface",
               )}
             >
-              <SessionStatusIcon status={item.status} />
+              <SessionStatusIcon status={status} />
               <span className="min-w-0 break-words">
                 <span className="block font-medium">{item.label}</span>
                 <span className="text-xs text-muted-foreground">
-                  {item.subtitle} · {sessionStatusLabel(item.status)}
+                  {item.subtitle} · {sessionStatusLabel(status)}
                 </span>
               </span>
             </button>
@@ -76,10 +84,11 @@ export function WorkflowMap({ maps, current, onSelect }: MapProps & { maps: Sess
   const nodes = useMemo(
     () =>
       map.nodes.map((node) => {
-        const session = targetOf(node, current);
+        const session = selectedMapNodeSession(node, current);
         const label = session.label;
-        const status = session.status === "planned" ? "pending" : session.status;
-        const sublabel = [session.subtitle, sessionStatusLabel(session.status)]
+        const display = displayStatus(node, session);
+        const status = display === "planned" ? "pending" : display;
+        const sublabel = [session.subtitle, sessionStatusLabel(display)]
           .filter(Boolean)
           .join(" · ");
         return {

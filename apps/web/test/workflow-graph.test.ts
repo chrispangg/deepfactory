@@ -12,7 +12,12 @@ import {
   buildWorkflowJobView,
   workflowAgentLabel,
 } from "../src/features/chat/utils/workflow-jobs";
-import { buildSessionNavigation, selectedSession } from "../src/features/chat/utils/session-navigation";
+import {
+  buildSessionNavigation,
+  selectedMapNodeSession,
+  selectedSession,
+  type ChatSession,
+} from "../src/features/chat/utils/session-navigation";
 import type {
   WorkflowJobRecord,
   WorkflowPlanGraph,
@@ -358,6 +363,59 @@ describe("workflow sessions and transcript selection", () => {
       "Structured result available",
       "request changes",
     ]);
+  });
+
+  test("keeps aggregate node activity visible while selection stays on a visit", () => {
+    const oneNodeGraph: WorkflowPlanGraph = {
+      nodes: [{ id: "review-a", worker: "reviewer", title: "Review auth", kind: "agent" }],
+      edges: [],
+    };
+    const steps = [
+      step(0, {
+        title: "Review auth",
+        workerName: "reviewer",
+        nodeId: "review-a",
+        status: "running",
+        finishedAt: undefined,
+      }),
+      step(1, {
+        title: "Review auth",
+        workerName: "reviewer",
+        nodeId: "review-a",
+        status: "succeeded",
+      }),
+    ];
+    const nav = navigation(job({ status: "running", graph: oneNodeGraph, steps }));
+    const visitOne = nav.items.find((item) => item.transcript?.stepId === "step-0")!;
+    const visitTwo = nav.items.find((item) => item.transcript?.stepId === "step-1")!;
+    const mapNode = nav.maps[0]!.nodes.find((node) => node.id === "review-a")!;
+    expect(mapNode.visits?.map((visit) => visit.href)).toEqual([visitOne.href, visitTwo.href]);
+    // Aggregate activity is owned by the workflow graph model and stays visible on every view.
+    expect(mapNode.status).toBe("running");
+    const button = (current: ChatSession) => {
+      const markup = renderToStaticMarkup(
+        createElement(WorkflowMap, { maps: nav.maps, current, onSelect: () => {} }),
+      );
+      return (
+        markup.match(/<button[^>]*data-testid="workflow-graph-node-review-a"[\s\S]*?<\/button>/)?.[0] ??
+        ""
+      );
+    };
+    for (const current of [nav.root, visitOne, visitTwo]) {
+      const rendered = button(current);
+      expect(rendered).toContain('data-status="running"');
+      expect(rendered).toContain("Running");
+      expect(rendered).not.toContain("Succeeded");
+    }
+    expect(button(nav.root)).toContain('aria-pressed="false"');
+    expect(button(visitOne)).toContain('aria-pressed="true"');
+    expect(button(visitTwo)).toContain('aria-pressed="true"');
+    // Click targets still follow the selection, defaulting to the latest visit.
+    expect(selectedMapNodeSession(mapNode, nav.root)).toBe(visitTwo);
+    expect(selectedMapNodeSession(mapNode, visitOne)).toBe(visitOne);
+    expect(selectedMapNodeSession(mapNode, visitTwo)).toBe(visitTwo);
+    expect(selectedSession(nav, new URLSearchParams("job=wfj_graph&step=step-0"))).toBe(visitOne);
+    expect(selectedSession(nav, new URLSearchParams("job=wfj_graph&step=step-1"))).toBe(visitTwo);
   });
 
   test("renders accessible step buttons in the map and links to the same session in the list", () => {
