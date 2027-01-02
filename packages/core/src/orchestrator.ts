@@ -579,9 +579,7 @@ export class BlueprintOrchestrator {
               ...(req.definitionSource ? { definitionSource: req.definitionSource } : {}),
               ...(factoryResolution ? { factoryResolution } : {}),
             },
-            // Hold the foreman run while the Task's `created` event is published; runLeasedTask
-            // requeues it before the first stage or foreman turn runs.
-            { deferWake: true, claimImmediately: { leaseOwner: `foreman-intake:${blueprintRunId}` } },
+            { deferWake: true },
           );
           await this.stateStore.updateSession(root.id, {
             primaryRunId: run.id,
@@ -985,7 +983,6 @@ export class BlueprintOrchestrator {
     // A failed renewal needs nothing here, because the lease is checked before each step.
     const heartbeat = setInterval(() => void holdLease().catch(() => {}), this.leaseTtlMs / 3);
     try {
-      await this.releaseHeldForemanRun(blueprintRunId);
       await this.advanceTask(blueprintRunId, owner, { holdLease, holdLeaseToFinish });
       return this.getOutcome(blueprintRunId);
     } catch (err) {
@@ -996,16 +993,6 @@ export class BlueprintOrchestrator {
     } finally {
       clearInterval(heartbeat);
       this.leases.delete(lease);
-    }
-  }
-
-  /** Releases the foreman run held at intake once the Task's `created` event is out. */
-  private async releaseHeldForemanRun(blueprintRunId: string): Promise<void> {
-    const leaseOwner = `foreman-intake:${blueprintRunId}`;
-    for (const run of await this.stateStore.listRunsForBlueprintRun(blueprintRunId)) {
-      if (run.status === "running" && run.leaseOwner === leaseOwner) {
-        await this.stateStore.requeueRun(run.id);
-      }
     }
   }
 
