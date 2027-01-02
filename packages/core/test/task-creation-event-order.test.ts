@@ -357,6 +357,52 @@ for (const database of DATABASES) {
       expect(stored?.version).toBe(2);
     }, 60_000);
 
+    test("a polling worker pool cannot claim the run before created is published", async () => {
+      const { base, stateStore } = await startEnv(database, { worker: true });
+      const factory = await createFactory(base, `Claim after created ${database}`);
+      const sse = await subscribeFactoryEvents(base, factory.id);
+
+      const originalUpdateTask = stateStore.updateTask.bind(stateStore);
+      let linkStarted = false;
+      let outcomeBeforeCreated = false;
+      stateStore.updateTask = async (factoryId, taskIdOrKey, patch, expectedVersion) => {
+        if (!linkStarted && Array.isArray(patch.linkedRunIds) && patch.linkedRunIds.length > 0) {
+          linkStarted = true;
+          // Widen the window between enqueuing the run and publishing `created`. Without a
+          // lease hold the poll it would claim and finish the queued run here.
+          const deadline = Date.now() + 400;
+          while (Date.now() < deadline && !outcomeBeforeCreated) await Bun.sleep(10);
+        } else if (linkStarted && patch.status === "done") {
+          outcomeBeforeCreated = true;
+        }
+        return originalUpdateTask(factoryId, taskIdOrKey, patch, expectedVersion);
+      };
+      try {
+        const res = await postTask<{ task: TaskRecord; run: { id: string } }>(base, factory.id, {
+          title: "Held until created",
+          start: agentStart("Wait for created before claiming"),
+        });
+        expect(res.status).toBe(201);
+        expect(res.body.task.version).toBe(1);
+        const taskId = res.body.task.id;
+
+        await sse.waitFor(
+          (frames) =>
+            taskEvents(frames, taskId).some(
+              (event) => event.action === "updated" && event.status === "done",
+            ),
+          30_000,
+        );
+        await markAndWait(sse, base, factory.id, "claim after created");
+        expect(eventPairs(taskEvents(sse.frames, taskId))).toEqual([
+          ["created", 1],
+          ["updated", 2],
+        ]);
+      } finally {
+        stateStore.updateTask = originalUpdateTask;
+      }
+    }, 60_000);
+
     test("an async start returns the linked Task without a post-wake read", async () => {
       const { base, stateStore } = await startEnv(database);
       const factory = await createFactory(base, `Async read ${database}`);

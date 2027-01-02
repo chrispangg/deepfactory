@@ -3112,6 +3112,9 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
     const runEngine = deps.runEngine;
     if (!runEngine) throw new Error("CloudAgentRunEngine is not configured on this server.");
     const deferWake = opts.sync === true || Boolean(opts.onCreated);
+    // Hold the run under our own lease while the created event is published, so a polling
+    // worker pool can't claim it and emit an `updated` Task event before `created`.
+    const leaseOwner = `task-start:${randomUUID().slice(0, 8)}`;
     const created = await runEngine.enqueueRun(
       {
         prompt: prepared.prompt,
@@ -3134,12 +3137,18 @@ export function createControlPlaneHandler(deps: ControlPlaneDeps): ControlPlaneH
         ...(opts.taskId ? { taskId: opts.taskId } : {}),
         ...(prepared.budget ? { budget: prepared.budget as RunBudgetConfig } : {}),
       },
-      { deferWake },
+      { deferWake, ...(opts.onCreated ? { claimImmediately: { leaseOwner } } : {}) },
     );
     if (opts.onCreated) await opts.onCreated(created.run.id);
     if (opts.sync) {
-      const finalRun = await runEngine.executeRun(created.run.id);
+      const finalRun = await runEngine.executeRun(created.run.id, leaseOwner);
       return { kind: "agent", run: finalRun };
+    }
+    if (opts.onCreated) {
+      await deps.stateStore.requeueRun(created.run.id);
+      const queued = (await deps.stateStore.getRun(created.run.id)) ?? created.run;
+      runEngine.wakeRuns();
+      return { kind: "agent", run: queued };
     }
     if (deferWake) runEngine.wakeRuns();
     return { kind: "agent", run: created.run };
