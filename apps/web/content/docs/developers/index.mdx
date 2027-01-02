@@ -25,6 +25,8 @@ DeepFactory is a Bun TypeScript monorepo structured around **hexagonal (ports-an
 
 `packages/core` depends **only** on `@deepagentsdk/factory-spec` and `@deepagentsdk/factory-protocol` — never on SQLite, Postgres, Docker, or Azure SDKs directly. Concrete adapters live in `packages/adapter-*` and are instantiated at the composition root in `apps/cli/src/runtime.ts`.
 
+For example, `CloudAgentRunEngine` decides when a worker can take a new Task’s Run. Both `StateStore` adapters enforce the lease and check cancellation when releasing it. The [PostgreSQL tests](/docs/developers/contributing#docker-and-postgresql-tests) exercise the same Task lifecycle as the SQLite unit tests.
+
 ## Frontend Structure (`apps/web/src/`)
 
 `apps/web` follows [Bulletproof React](https://github.com/alan2207/bulletproof-react/blob/master/docs/project-structure.md) unidirectional layering with direct imports (no barrel files):

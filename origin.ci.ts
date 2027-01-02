@@ -287,6 +287,8 @@ origin(({ event, branch }) => {
           "packages/{adapter-sandbox-docker,adapter-store-drizzle}/**",
           "packages/{core,protocol,spec}/src/**",
           "packages/core/test/session-restore.test.ts",
+          "packages/core/test/task-creation-event-order.test.ts",
+          "packages/core/test/task-run-sync.test.ts",
           "apps/cli/**",
           "package.json",
           "bun.lock",
@@ -330,7 +332,7 @@ origin(({ event, branch }) => {
             "log_dir=$(mktemp -d)",
             'docker_rc=0; bun test --parallel=2 packages/adapter-sandbox-docker packages/core/test/session-restore.test.ts apps/cli/test/docker-blueprint.test.ts apps/cli/test/docker-parallel.test.ts apps/cli/test/docker-recovery.test.ts --timeout 30000 >"$log_dir/docker.log" 2>&1 || docker_rc=$?',
             // The unit tests check the same cases on SQLite.
-            'postgres_rc=0; bun test --parallel=4 packages/adapter-store-drizzle apps/cli/test -t postgres --timeout 30000 >"$log_dir/postgres.log" 2>&1 || postgres_rc=$?',
+            'postgres_rc=0; bun test --parallel=4 packages/adapter-store-drizzle apps/cli/test packages/core/test/task-creation-event-order.test.ts packages/core/test/task-run-sync.test.ts -t postgres --timeout 30000 >"$log_dir/postgres.log" 2>&1 || postgres_rc=$?',
             'echo "=== Docker tests (exit $docker_rc) ==="',
             'cat "$log_dir/docker.log"',
             'echo "=== PostgreSQL tests (exit $postgres_rc) ==="',
