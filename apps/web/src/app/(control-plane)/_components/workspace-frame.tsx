@@ -2,6 +2,7 @@
 
 import {
   BookOpen,
+  CalendarClock,
   ChevronDown,
   Layers,
   ListChecks,
@@ -10,6 +11,7 @@ import {
   PanelLeftOpen,
   Search,
   Settings,
+  SlidersHorizontal,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -41,6 +43,7 @@ import { browserStorage } from "@/lib/browser-storage";
 import {
   CHAT_PATH,
   HOME_ROUTE,
+  isManagerPanelLink,
   MANAGER_PATH,
   type ManagerPanelLink,
   managerRoute,
@@ -82,12 +85,22 @@ function FactoryNavigation({
       ? "Tasks"
       : panel === "library"
         ? "Library"
-        : "Manager";
+        : panel === "schedules"
+          ? "Schedules"
+          : panel === "settings"
+            ? "Factory Settings"
+            : "Manager";
   const links = [
     { label: "Runs", icon: Layers, href: HOME_ROUTE },
     { label: "Tasks", icon: ListChecks, href: managerRoute(factoryId, "tasks") },
     { label: "Manager", icon: MessagesSquare, href: managerRoute(factoryId) },
     { label: "Library", icon: BookOpen, href: managerRoute(factoryId, "library") },
+    { label: "Schedules", icon: CalendarClock, href: managerRoute(factoryId, "schedules") },
+    {
+      label: "Factory Settings",
+      icon: SlidersHorizontal,
+      href: managerRoute(factoryId, "settings"),
+    },
   ];
   return (
     <nav
@@ -96,7 +109,7 @@ function FactoryNavigation({
         location === "drawer" && "grid grid-cols-2 gap-1 border-b border-border p-2",
         location === "header" && "hidden h-full shrink-0 items-stretch gap-3 sm:flex lg:gap-6",
         location === "footer" &&
-          "grid shrink-0 grid-cols-4 border-t border-border bg-card px-2 pb-[env(safe-area-inset-bottom)]",
+          "grid shrink-0 grid-cols-6 border-t border-border bg-card px-1 pb-[env(safe-area-inset-bottom)]",
       )}
     >
       {links.map(({ label, icon: Icon, href }) => (
@@ -109,7 +122,8 @@ function FactoryNavigation({
             "flex items-center gap-1.5 text-[13px] font-medium outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset",
             location === "drawer" && "h-10 rounded-md px-2 hover:bg-muted",
             location === "header" && "-mb-px border-b-2 border-transparent",
-            location === "footer" && "h-14 flex-col justify-center gap-1 text-xs",
+            location === "footer" &&
+              "h-14 flex-col justify-center gap-1 px-0.5 text-center text-[10px] leading-tight",
             active === label ? "text-foreground" : "text-muted-foreground",
             active === label && location === "header" && "border-signal",
             active === label && location === "drawer" && "bg-secondary",
@@ -172,9 +186,9 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
   // Use viewport height so blurring the composer never moves an action under a tap.
   const phone = useMediaQuery("(max-width: 39.999rem) and (min-height: 40rem)");
   const bottomNavigation = simple && phone && !path.startsWith(CHAT_PATH);
-  // Tasks and Library have shareable links. Opening a local tab or inspector keeps the Manager URL.
+  // Top-bar links have shareable URLs. Opening a local tab or inspector keeps the Manager URL.
   const panel = query.get("panel");
-  const linkedPanel = panel === "tasks" || panel === "library" ? panel : null;
+  const linkedPanel = isManagerPanelLink(panel) ? panel : null;
   const [localPanelOpen, setLocalPanelOpen] = useState(false);
   useEffect(() => setLocalPanelOpen(false), [managerId]);
   useEffect(() => {
@@ -184,8 +198,8 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
     (kind?: string) => {
       const url = new URL(window.location.href);
       if (docked && !url.searchParams.has("panel")) return;
-      // In Simple the main navigation owns deep links. Explicit "Open panels" stays in tab mode.
-      const linked = !simple && (kind === "tasks" || kind === "library");
+      // In Simple the main navigation owns deep links. Local tabs and inspectors stay in tab mode.
+      const linked = !simple && isManagerPanelLink(kind);
       setLocalPanelOpen(!!kind && !linked);
       if (linked) url.searchParams.set("panel", kind);
       else url.searchParams.delete("panel");

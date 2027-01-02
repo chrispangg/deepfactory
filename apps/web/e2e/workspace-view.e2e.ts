@@ -180,6 +180,17 @@ test("Simple links to the same factory tasks, Manager and Library and keeps the 
   await library.getByRole("button", { name: "Factory Library", exact: true }).click();
   await page.goBack();
   await expect(page.getByRole("tabpanel", { name: /tasks/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open panels" })).toHaveCount(0);
+  await go("Schedules");
+  await expect(page).toHaveURL(/manager\?id=ws-sample-storefront&panel=schedules/);
+  const schedules = page.getByRole("tabpanel", { name: "Factory schedules panel" });
+  await expect(schedules).toBeVisible();
+  await expect(page.getByRole("tablist", { name: "Factory panels" })).toBeHidden();
+  await go("Factory Settings");
+  await expect(page).toHaveURL(/manager\?id=ws-sample-storefront&panel=settings/);
+  const settings = page.getByRole("tabpanel", { name: "Factory settings panel" });
+  await expect(settings.getByLabel("Factory name")).toHaveValue("storefront");
+  await expect(page.getByRole("tablist", { name: "Factory panels" })).toBeHidden();
   await go("Manager");
   await expect(draft(page)).toHaveValue("Please review checkout.");
   await go("Runs");

@@ -58,7 +58,7 @@ Follow the repository’s [DESIGN.md](https://github.com/chrispangg/deepfactory/
 
 - **Runs** uses the same request groups, approval handlers, permissions and settle controls. Simple renders `InboxItem` inside `RequestRow`. Keep `PromptBox` mounted when the form is collapsed so the draft survives. The `new=1` query opens it.
 - **Chat** keeps one mounted reader, composer and review state per chat. `SessionNavigator` provides the same handoffs to the session heading in Advanced and the workflow transcript in Simple. The status button and the stage strip open the same stage outline.
-- **Manager** uses `managerRoute` for the Tasks and Library links. In Simple the focused panel renders its list as a page. It reuses the existing task dialog, document editors and permissions. **Open panels** retains the tab controls. Advanced restores the saved split layout.
+- **Manager** uses `managerRoute` for the Tasks, Library, Schedules and Factory Settings links. In Simple the focused panel renders as a page and the top bar links every destination, with no right-pane toggle. It reuses the existing task dialog, document editors, settings and schedules panels, and permissions. Advanced restores the saved split layout; **Open panels** retains the tab controls when Advanced is not docked.
 
 Exercise both modes, short screens and draft continuity in `e2e/workspace-view.e2e.ts`.
 

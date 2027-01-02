@@ -91,7 +91,7 @@ test("scores and benchmarks load only on their own pages", async ({ page, isMobi
   await page.goto("/");
   await expect(launchControl(page)).toBeVisible();
   if (isMobile) await openHomeDrawer(page);
-  await page.getByRole("link", { name: "Settings" }).click();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Account" })).toBeVisible();
   expect(requests).toContain("/api/v1/runs");
   expect(requests).not.toContain("/api/scores");

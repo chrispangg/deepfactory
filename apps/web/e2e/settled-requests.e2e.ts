@@ -185,6 +185,8 @@ test("a settled request resurfaces in Needs you when its timestamp changes", asy
 
 async function openManagerPanel(page: Page, name: "Runs", isMobile: boolean) {
   if (isMobile) {
+    await page.getByRole("button", { name: /^Workspace view/ }).click();
+    await page.getByRole("menuitemradio", { name: "Advanced", exact: true }).click();
     const addPanel = page.getByRole("button", { name: "Add panel" });
     if (!(await addPanel.isVisible())) {
       await page.getByRole("button", { name: "Open panels" }).click();

@@ -34,7 +34,7 @@ import { useWorkspaceView } from "@/components/workspace-view";
 import { Button } from "@/components/ui/button";
 import type { AuthCapabilities } from "@/lib/auth-roles";
 import { browserStorage } from "@/lib/browser-storage";
-import type { ManagerPanelLink } from "@/lib/control-plane-routes";
+import { isManagerPanelLink, type ManagerPanelLink } from "@/lib/control-plane-routes";
 import type { RequestItem } from "@/lib/requests";
 import { stageLabel } from "@/lib/stages";
 import { useFollowOutput } from "@/lib/use-follow-output";
@@ -450,8 +450,8 @@ export function FactoryManagerView({
   const { simple, docked } = useWorkspaceView();
   const shortLandscape = useMediaQuery("(min-width: 30rem) and (max-height: 30rem)");
   const compactReview = simple && shortLandscape;
-  // Direct links share the mounted panels and editors. Open panels still offers the tab controls.
-  const asPage = simple && (panel === "tasks" || panel === "library");
+  // Direct links share the mounted panels and editors as full pages in Simple.
+  const asPage = simple && isManagerPanelLink(panel);
   const { factory: workspace, messages, runs, blueprintRuns: tasks, gates } = detail;
   const {
     canMessage,
@@ -470,7 +470,7 @@ export function FactoryManagerView({
   const isMultiplexerOpen = panel !== null;
   // The links in Simple open the existing panel. Retain its pane, editor and saved splits.
   useEffect(() => {
-    if (panel !== "tasks" && panel !== "library") return;
+    if (!isManagerPanelLink(panel)) return;
     setLayout((prev) => addTileToPane(prev, { id: panel, kind: panel }));
   }, [panel]);
   const [addMenuPaneId, setAddMenuPaneId] = useState<string | null>(null);
@@ -1605,7 +1605,9 @@ export function FactoryManagerView({
           accessHref={accessHref}
           streamConnected={isSampleMode ? undefined : streamConnected}
           onNewFactory={canCreateFactory ? onNewFactory : undefined}
-          onOpenPanels={docked ? undefined : () => showPanel(activeTile?.kind ?? "active")}
+          onOpenPanels={
+            !simple && !docked ? () => showPanel(activeTile?.kind ?? "active") : undefined
+          }
         />
 
         <div className="flex min-h-0 flex-1 flex-col [container-type:size]">

@@ -193,14 +193,18 @@ test("configures org default Factory definition, toggles team override, edits te
   if (isMobile) await page.keyboard.press("Escape");
 
   if (isMobile) {
-    await page.getByRole("button", { name: "Open panels" }).click();
-  }
-  const settingsTab = page.getByRole("tab", { name: /^Settings/ });
-  if ((await settingsTab.count()) > 0 && (await settingsTab.first().isVisible())) {
-    await settingsTab.first().click();
+    await page
+      .getByRole("navigation", { name: "Factory", exact: true })
+      .getByRole("link", { name: "Factory Settings", exact: true })
+      .click();
   } else {
-    await page.getByRole("button", { name: "Add panel" }).click();
-    await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+    const settingsTab = page.getByRole("tab", { name: /^Settings/ });
+    if ((await settingsTab.count()) > 0 && (await settingsTab.first().isVisible())) {
+      await settingsTab.first().click();
+    } else {
+      await page.getByRole("button", { name: "Add panel" }).click();
+      await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+    }
   }
   const note = page.getByTestId("factory-effective-factory-note");
   await expect(note).toBeVisible({ timeout: 10_000 });

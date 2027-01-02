@@ -39,7 +39,7 @@ export function FactoryManagerHeader({
   /** Sample data has no stream. */
   streamConnected?: boolean;
   onNewFactory?: () => void;
-  /** Omitted when the panels are already beside the conversation. */
+  /** Omitted when the panels are already beside the conversation, or in Simple view. */
   onOpenPanels?: () => void;
 }) {
   const { factory: workspace } = detail;
@@ -234,7 +234,7 @@ export function FactoryManagerHeader({
           </DialogContent>
         </Dialog>
       )}
-      {onOpenPanels && (
+      {!simple && onOpenPanels && (
         <Button
           type="button"
           size="icon"
