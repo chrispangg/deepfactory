@@ -72,7 +72,7 @@ The root foreman run owns pull request delivery for a dynamic workflow. A child 
 
 ## Building a `GateNotifier`
 
-`GateNotifier` alerts humans whenever a Blueprint pauses on a gate (`packages/adapter-azure/src/teams-notifier.ts` is the reference implementation).
+`GateNotifier` alerts humans whenever a Blueprint pauses on a gate (`packages/adapter-azure/src/teams-notifier.ts` is the reference implementation). A [Blueprint start interrupted during Task creation](/docs/concepts/blueprints-and-gates#server-restarts) can end before any gate opens. Send an approval alert only for an open gate.
 
 ```ts title="packages/adapter-notifier-slack/src/index.ts"
 import type { GateNotifier, GateRecord, TaskSummary } from "@deepagentsdk/factory-protocol";

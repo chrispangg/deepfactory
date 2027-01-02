@@ -156,6 +156,8 @@ curl -X POST http://localhost:4310/api/v1/runs \
 
 To create both in one request, send a title and a `start` object to `POST /api/v1/factories/:id/tasks`. For example, use `{ "title": "Review the setup guide", "start": { "kind": "agent", "worker": "implementer" } }`. The default `201` response includes the linked Task and Run. Add `?sync=true` to wait and read the current Task status. See the [Task Board API](/docs/reference/rest-api#creating-and-starting-a-task) for the launch options.
 
+For a Blueprint, use `"kind": "blueprint"` in `start`. Wait for the `201` response before sending a [follow-up](/docs/cloud-runs/followups-and-cancellation#follow-up-turns). The Factory Foreman may already have a Run ID while the server is still saving the Task link.
+
 ### Where the Work Starts
 
 | In `repo` | The work starts from |

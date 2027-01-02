@@ -145,7 +145,7 @@ auth:
 
 A Factory-scoped key or a user's Factory membership grants access only to that Factory. Direct access to another Factory's Factory, Task, Run, Library, gate, question, or SSE stream returns `403` with `code: "FORBIDDEN_SCOPE"` (or `FORBIDDEN_ROLE` when the role lacks the capability); list endpoints and `/api/events/stream` filter to accessible Factories, and `/api/events/stream` drops events without an accessible `factoryId`. Starting a run when sign-in is on requires a `factoryId`, linked Task, or parent Run inside an accessible Factory; child runs inherit the parent's Factory. Instance admins get no content bypass; they may manage membership metadata, but reading content requires an explicit Factory membership (adding themselves as a member is explicit).
 
-When a client creates a Task with `start`, a subscriber in that Factory sees the linked Task’s `created` event before updates from the Run. The engine reserves the Agent Run while the server saves the link. Other workers, including those on another server, must wait until the server publishes the event. A stop during linking prevents the Run from entering the queue.
+When a client [creates a Task with a Run](/docs/reference/rest-api#creating-and-starting-a-task), the server saves the link and publishes the Task’s `created` event before workers or Blueprint recovery can start the work. A stop during linking prevents execution. Replicas coordinate through the shared state store. After reconnecting to the Factory event stream, read the Task again to see any approval that opened while you were disconnected.
 
 ### Security Audit Log
 

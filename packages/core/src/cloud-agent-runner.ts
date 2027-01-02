@@ -700,6 +700,9 @@ class RunReleasedError extends Error {}
 
 export class UnknownWorkerError extends Error {}
 
+/** The Run cannot accept a reply in its current state. */
+export class RunFollowUpConflictError extends Error {}
+
 /** Finds the named worker, or the foreman without a name. A run must never start as no worker at all. */
 function findWorker(factory: CompiledFactory | undefined, name?: string): ResolvedWorker | undefined {
   if (!factory) return undefined;
@@ -1296,9 +1299,17 @@ export class CloudAgentRunEngine {
       throw new Error(`Run '${runId}' not found.`);
     }
     if (existing.status === "paused_on_gate") {
-      throw new Error(
+      throw new RunFollowUpConflictError(
         `Run '${runId}' is waiting on a human gate; respond to the open gate instead of sending a follow-up.`,
       );
+    }
+    if (existing.blueprintRunId) {
+      const blueprintRun = await this.stateStore.getBlueprintRun(existing.blueprintRunId);
+      if (blueprintRun?.awaitingTaskCreation) {
+        throw new RunFollowUpConflictError(
+          `Run '${runId}' cannot accept a follow-up before its Task is announced.`,
+        );
+      }
     }
 
     const now = new Date().toISOString();

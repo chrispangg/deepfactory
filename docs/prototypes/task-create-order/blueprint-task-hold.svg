@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="504" viewBox="0 0 1120 504" role="img" aria-labelledby="title desc">
+  <title id="title">Holding a Blueprint Run until the Task link is published</title>
+  <desc id="desc">A new Blueprint Run waits for the server to publish the Task link. A crash during startup cancels the Run after lease expiry. A stop prevents execution. After release, an approval updates the linked Task from version one to version two.</desc>
+  <defs>
+    <style>
+      text { font-family: 'DejaVu Sans', Arial, sans-serif; fill: #152f46; }
+      .title { font-size: 28px; font-weight: 700; }
+      .sub { font-size: 15px; fill: #466278; }
+      .step { font-size: 18px; font-weight: 700; }
+      .body { font-size: 15px; fill: #39546b; }
+      .tag { font-size: 13px; font-weight: 700; letter-spacing: 1px; fill: #166458; }
+      .warn { font-size: 13px; font-weight: 700; letter-spacing: 1px; fill: #8b440f; }
+      .code { font-family: 'DejaVu Sans Mono', monospace; font-size: 14px; fill: #304e67; }
+      .line { fill: none; stroke: #526e86; stroke-width: 2.2; stroke-linejoin: round; marker-end: url(#arrow); }
+      .dash { fill: none; stroke: #9a6a2f; stroke-width: 2; stroke-dasharray: 6 5; marker-end: url(#arrow-warn); }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#526e86"/>
+    </marker>
+    <marker id="arrow-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#9a6a2f"/>
+    </marker>
+  </defs>
+  <rect width="1120" height="504" rx="18" fill="#f5f8fb"/>
+  <text x="34" y="46" class="title">Starting a Blueprint with a new Task</text>
+  <text x="35" y="76" class="sub">A shared lease protects the Task link while the server announces creation. Other servers can still recover unrelated work.</text>
+  <g fill="#fff" stroke="#b7c9d8" stroke-width="1.5">
+    <rect x="34" y="106" width="330" height="148" rx="12"/>
+    <rect x="395" y="106" width="330" height="148" rx="12"/>
+    <rect x="756" y="106" width="330" height="148" rx="12"/>
+  </g>
+  <path class="line" d="M364 180 H390"/>
+  <path class="line" d="M725 180 H751"/>
+  <g text-anchor="middle">
+    <text x="199" y="138" class="tag">01 · ORCHESTRATOR</text>
+    <text x="199" y="169" class="step">Reserve the Blueprint Run</text>
+    <text x="199" y="202" class="body">Keep the lease current.</text>
+    <text x="199" y="225" class="body">Recovery skips this Run.</text>
+
+    <text x="560" y="138" class="tag">02 · TASK BOARD</text>
+    <text x="560" y="169" class="step">Link and announce the Task</text>
+    <text x="560" y="202" class="body">Save the Run ID, then publish</text>
+    <text x="560" y="225" class="code">created · in_progress · v1</text>
+
+    <text x="921" y="138" class="tag">03 · ORCHESTRATOR</text>
+    <text x="921" y="169" class="step">Release the Run</text>
+    <text x="921" y="202" class="body">Only the owner can release it.</text>
+    <text x="921" y="225" class="body">Stages can now start or resume.</text>
+  </g>
+
+  <path class="dash" d="M199 255 V301"/>
+  <path class="dash" d="M560 255 V301"/>
+  <path class="line" d="M921 255 V301"/>
+  <g fill="#fff4e5" stroke="#dfb678" stroke-width="1.5">
+    <rect x="34" y="307" width="330" height="165" rx="12"/>
+    <rect x="395" y="307" width="330" height="165" rx="12"/>
+  </g>
+  <rect x="756" y="307" width="330" height="165" rx="12" fill="#e5f6ef" stroke="#7cbca8" stroke-width="1.5"/>
+  <g text-anchor="middle">
+    <text x="199" y="340" class="warn">IF THE SERVER CRASHES</text>
+    <text x="199" y="370" class="step">Cancel the unfinished start</text>
+    <text x="199" y="403" class="body">After expiry, recovery cancels</text>
+    <text x="199" y="425" class="body">the Run and queued foreman work.</text>
+    <text x="199" y="447" class="body">No approval opens.</text>
+
+    <text x="560" y="340" class="warn">IF THE USER STOPS THE RUN</text>
+    <text x="560" y="370" class="step">Leave the Run cancelled</text>
+    <text x="560" y="403" class="body">Saving the link cannot restart it.</text>
+    <text x="560" y="425" class="body">Retry returns 409 until the Task</text>
+    <text x="560" y="447" class="body">has been announced.</text>
+
+    <text x="921" y="340" class="tag">AT THE FIRST APPROVAL</text>
+    <text x="921" y="370" class="step">Show the gate on the board</text>
+    <text x="921" y="403" class="code">updated · needs_you · v2</text>
+    <text x="921" y="425" class="body">Async returns v1 at launch.</text>
+    <text x="921" y="447" class="body">Sync returns v2 at the gate.</text>
+  </g>
+</svg>

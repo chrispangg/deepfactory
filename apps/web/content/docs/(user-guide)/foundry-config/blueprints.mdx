@@ -156,7 +156,7 @@ Pass `--no-resume` to record the gate answer without immediately executing the n
 
 A task that opens a pull request does so [once, after the last stage](/docs/concepts/blueprints-and-gates#the-pull-request), wherever its groups and gates are.
 
-If the server restarts while a Blueprint is running, the task [carries on or fails with a reason](/docs/concepts/blueprints-and-gates#server-restarts).
+When you create a Task and start a Blueprint together, the server links the Run and announces the Task before the first stage can start. This applies to both `agent` and `rules` foremen. See [server restarts](/docs/concepts/blueprints-and-gates#server-restarts) for how recovery handles an interrupted start.
 
 You can [stop a task](/docs/concepts/blueprints-and-gates#stopping-a-task), [retry one that failed](/docs/concepts/blueprints-and-gates#retrying-a-task) without repeating the stages that finished, and [limit what it may use](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task).
 

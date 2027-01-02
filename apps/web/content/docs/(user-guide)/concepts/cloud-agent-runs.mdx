@@ -70,7 +70,7 @@ Each retry emits a non-fatal `PRE_AGENT_RETRY` error event (and `MODEL_CONNECTIO
 
 In multi-replica PostgreSQL deployments, `PgStateStore` uses `FOR UPDATE SKIP LOCKED` and `LISTEN/NOTIFY` so replicas never double-execute a run.
 
-Blueprint Runs have a lease of their own.
+Blueprint Runs have a lease of their own. When a Blueprint starts with a [new Task](/docs/cloud-runs/launching-runs#creating-a-task-with-a-run), the server renews this lease until it publishes the Task. During that time, even a direct reply to the Factory Foreman must wait.
 
 Dynamic workflow jobs also have leases. When another server takes over a job, only the current owner can finish it successfully or mark it failed. Each workflow step and its completion event are saved together.
 

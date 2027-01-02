@@ -12,7 +12,7 @@ import {
   LocalFsArtifactStore,
   SqliteStateStore,
 } from "@deepagentsdk/factory-adapter-store-drizzle";
-import type { FactoryRecord, RunRecord, StateStore, TaskRecord } from "@deepagentsdk/factory-protocol";
+import type { BlueprintRunRecord, FactoryRecord, RunRecord, StateStore, TaskRecord } from "@deepagentsdk/factory-protocol";
 import { compileFactory } from "@deepagentsdk/factory-spec";
 import {
   BlueprintOrchestrator,
@@ -64,7 +64,11 @@ async function openStore(database: (typeof DATABASES)[number], dir: string): Pro
 
 async function startEnv(
   database: (typeof DATABASES)[number],
-  options: { worker?: boolean; onRunUpdated?: (run: RunRecord) => void } = {},
+  options: {
+    worker?: boolean;
+    onRunUpdated?: (run: RunRecord) => void;
+    orchestrator?: { leaseTtlMs?: number; blueprintForeman?: "agent" | "rules" };
+  } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "deepfactory-task-create-order-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -95,6 +99,7 @@ async function startEnv(
     harnesses,
     runEngine,
     forceHarnessType: "mock",
+    ...options.orchestrator,
   });
   const workerPool = options.worker
     ? new RunWorkerPool({ engine: runEngine, stateStore, pollIntervalMs: 20 })
@@ -115,7 +120,7 @@ async function startEnv(
   });
   cleanups.push(() => server.stop(true));
 
-  return { base: `http://127.0.0.1:${server.port}`, stateStore, runEngine };
+  return { base: `http://127.0.0.1:${server.port}`, stateStore, runEngine, orchestrator };
 }
 
 async function request<T>(
@@ -223,17 +228,24 @@ async function subscribeSse(url: string) {
   };
 }
 
-async function subscribeFactoryEvents(base: string, factoryId: string) {
-  const sse = await subscribeSse(`${base}/api/events/stream?schema=2&factoryId=${factoryId}`);
+async function subscribeFactoryEvents(base: string, factoryId: string, schema: 1 | 2 = 2) {
+  const sse = await subscribeSse(
+    `${base}/api/events/stream?schema=${schema}&factoryId=${factoryId}`,
+  );
   cleanups.push(() => sse.close());
   return sse;
 }
 
 type SseSession = Awaited<ReturnType<typeof subscribeFactoryEvents>>;
 
-function taskEvents(frames: SseFrame[], taskId: string) {
+function taskEventName(schema: 1 | 2): string {
+  return schema === 2 ? "task_updated" : "project_task_updated";
+}
+
+function taskEvents(frames: SseFrame[], taskId: string, schema: 1 | 2 = 2) {
+  const eventName = taskEventName(schema);
   return frames
-    .filter((frame) => frame.event === "task_updated" && frame.data.payload?.id === taskId)
+    .filter((frame) => frame.event === eventName && frame.data.payload?.id === taskId)
     .map((frame) => ({
       action: frame.data.payload?.action,
       version: frame.data.payload?.version,
@@ -257,16 +269,18 @@ async function markAndWait(
   base: string,
   factoryId: string,
   label: string,
+  schema: 1 | 2 = 2,
 ): Promise<string> {
   const marker = await postTask<{ task: TaskRecord }>(base, factoryId, {
     title: `Marker ${label}`,
   });
   expect(marker.status).toBe(201);
   const markerId = marker.body.task.id;
+  const eventName = taskEventName(schema);
   await sse.waitFor((frames) =>
     frames.some(
       (frame) =>
-        frame.event === "task_updated" &&
+        frame.event === eventName &&
         frame.data.payload?.id === markerId &&
         frame.data.payload?.action === "created",
     ),
@@ -663,8 +677,19 @@ for (const database of DATABASES) {
       );
       expect(existing.status).toBe(202);
 
+      const blueprint = await apiPost<{ run: BlueprintRunRecord }>(
+        base,
+        `/api/v1/factories/${factory.id}/tasks/${plain.body.task.id}/runs?sync=true`,
+        blueprintStart("Add a database schema migration for user preferences"),
+      );
+      expect(blueprint.status).toBe(202);
+      expect(blueprint.body.run.status).toBe("waiting_on_gate");
       const markerId = await markAndWait(sse, base, factory.id, "validation");
-      expect(eventPairs(taskEvents(sse.frames, plain.body.task.id))).toEqual([["created", 0]]);
+      expect(eventPairs(taskEvents(sse.frames, plain.body.task.id))).toEqual([
+        ["created", 0],
+        ["updated", 1],
+        ["updated", 2],
+      ]);
       expect(eventPairs(taskEvents(sse.frames, started.body.task.id))).toEqual([
         ["created", 1],
         ["updated", 2],
@@ -779,5 +804,263 @@ for (const database of DATABASES) {
       const listed = await stateStore.listTasks(factory.id, { limit: 200 });
       expect(listed.map((task) => task.id)).toContain(startedTaskId!);
     }, 60_000);
+  });
+
+  describe(`Blueprint starts with a new Task (${database})`, () => {
+    const start = blueprintStart("Add a database schema migration for user preferences");
+    const idle = "2020-01-01T00:00:00.000Z";
+
+    async function setup(options?: Parameters<typeof startEnv>[1]) {
+      const env = await startEnv(database, options);
+      const factory = await createFactory(env.base, `Blueprint start ${database}`);
+      const sse = await subscribeFactoryEvents(env.base, factory.id);
+      const launch = (title: string, sync = false) =>
+        postTask<{ task: TaskRecord; run: BlueprintRunRecord }>(
+          env.base, factory.id, { title, start }, sync,
+        );
+      return { ...env, factoryId: factory.id, sse, launch };
+    }
+
+    // Pause only the first link. Updates from a competing stop or recovery use the real store.
+    function duringLink(store: StateStore, when: "before" | "after", action: (id: string) => Promise<void>) {
+      const update = store.updateTask.bind(store);
+      store.updateTask = async (factoryId, key, patch, version) => {
+        const id = patch.linkedRunIds?.[0];
+        if (!id) return update(factoryId, key, patch, version);
+        store.updateTask = update;
+        if (when === "before") await action(id);
+        const saved = await update(factoryId, key, patch, version);
+        if (when === "after") await action(id);
+        return saved;
+      };
+    }
+
+    for (const sync of [false, true]) {
+      const mode = sync ? "sync" : "async";
+      test(`${mode} recovery skips an idle Blueprint on both sides of the link write`, async () => {
+        const { base, stateStore, orchestrator, factoryId, sse, launch } = await setup();
+        const legacy = await subscribeFactoryEvents(base, factoryId, 1);
+        for (const when of ["before", "after"] as const) {
+          let claimed: string | null | undefined;
+          duringLink(stateStore, when, async (id) => {
+            await stateStore.updateBlueprintRun(id, { updatedAt: idle });
+            const recovery = await orchestrator.recoverNextTask();
+            if (recovery) await recovery.outcome;
+            claimed = recovery?.blueprintRunId ?? null;
+          });
+          const res = await launch(`${mode} ${when}`, sync);
+          expect(claimed).toBeNull();
+          expect(res.status).toBe(201);
+          const { task, run } = res.body;
+          expect(task).toMatchObject({
+            status: sync ? "needs_you" : "in_progress",
+            version: sync ? 2 : 1,
+            linkedRunIds: [run.id],
+          });
+          await sse.waitFor((frames) => taskEvents(frames, task.id).length >= 2, 30_000);
+          const fresh = await getTask(base, factoryId, task.id);
+          expect(fresh.body.task).toMatchObject({ status: "needs_you", version: 2, linkedRunIds: [run.id] });
+          if (sync) expect(fresh.body.task).toEqual(task);
+          expect((await stateStore.getBlueprintRun(run.id))?.status).toBe("waiting_on_gate");
+          for (const [stream, schema] of [[sse, 2], [legacy, 1]] as const) {
+            await markAndWait(stream, base, factoryId, when, schema);
+            expect(taskEvents(stream.frames, task.id, schema)).toEqual([
+              { action: "created", version: 1, status: "in_progress" },
+              { action: "updated", version: 2, status: "needs_you" },
+            ]);
+          }
+        }
+      }, 90_000);
+    }
+
+    test("the reservation includes the Task attachments before the link is published", async () => {
+      const { base, stateStore, runEngine, factoryId } = await setup();
+      const { document } = await runEngine.getFactoryLibrary().writeDocument({
+        factoryId,
+        path: "media/attachments/diagram.png",
+        content: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+        contentType: "image/png",
+        authorKind: "human",
+      });
+      const attachments = [{ path: document.path, contentType: "image/png", sizeBytes: document.sizeBytes }];
+      let reserved: BlueprintRunRecord | null = null;
+      duringLink(stateStore, "before", async (id) => {
+        reserved = await stateStore.getBlueprintRun(id);
+      });
+      const res = await postTask<{ task: TaskRecord; run: BlueprintRunRecord }>(
+        base, factoryId, { title: "Check the diagram", attachments, start }, true,
+      );
+      expect(res.status).toBe(201);
+      expect(reserved).toMatchObject({ awaitingTaskCreation: true, attachments });
+      expect(res.body.task).toMatchObject({ attachments, linkedRunIds: [res.body.run.id], status: "needs_you" });
+      expect(res.body.run.attachments).toEqual(attachments);
+      expect(res.body.run.awaitingTaskCreation).toBeUndefined();
+    }, 60_000);
+
+    test("a live server renews its start while linking and releases it for normal recovery", async () => {
+      const { base, stateStore, orchestrator, factoryId, sse, launch } = await setup({
+        orchestrator: { leaseTtlMs: 1_000 },
+      });
+      const renew = stateStore.renewBlueprintRunLease.bind(stateStore);
+      let renewed: string | undefined;
+      duringLink(stateStore, "before", async (id) => {
+        stateStore.renewBlueprintRunLease = async (...args) => {
+          const ok = await renew(...args);
+          if (ok && args[0] === id) renewed = id;
+          return ok;
+        };
+        await waitUntil(() => renewed === id, 5_000);
+      });
+      // Simulate a server that cannot begin execution after it publishes the Task.
+      const lease = stateStore.leaseBlueprintRun.bind(stateStore);
+      stateStore.leaseBlueprintRun = async () => false;
+      const res = await launch("Resume a released start", true);
+      stateStore.leaseBlueprintRun = lease;
+      expect(res.status).toBe(201);
+      const { task, run } = res.body;
+      expect(renewed).toBe(run.id);
+      expect(run.status).toBe("queued");
+      await stateStore.updateBlueprintRun(run.id, { updatedAt: idle });
+      const recovery = await orchestrator.recoverNextTask();
+      expect(recovery?.blueprintRunId).toBe(run.id);
+      expect((await recovery!.outcome).task.status).toBe("waiting_on_gate");
+      await markAndWait(sse, base, factoryId, "resumed");
+      expect(eventPairs(taskEvents(sse.frames, task.id))).toEqual([["created", 1], ["updated", 2]]);
+    }, 60_000);
+
+    test("a stop prevents execution and only a published start can be retried", async () => {
+      const { base, stateStore, factoryId, sse, launch } = await setup();
+      for (const when of ["before", "after"] as const) {
+        const retry = (id: string) =>
+          apiPost<{ run: BlueprintRunRecord }>(base, `/api/v1/runs/${id}/retry?sync=true`, {});
+        let early: number | undefined;
+        duringLink(stateStore, when, async (id) => {
+          const stop = await apiPost(base, `/api/v1/runs/${id}/cancel`, {});
+          // A stale publisher must not make a stopped, unannounced Run retryable.
+          await stateStore.releaseBlueprintRunStart(id, "another-server");
+          if (stop.status === 202) early = (await retry(id)).status;
+        });
+        const res = await launch(`Stopped ${when} link`);
+        expect(early).toBe(409);
+        expect(res.status).toBe(201);
+        const { task, run } = res.body;
+        expect(run.status).toBe("cancelled");
+        expect(await stateStore.listRunsForBlueprintRun(run.id)).toEqual([]);
+        expect(task).toMatchObject({ version: 1, linkedRunIds: [run.id] });
+        const retried = await retry(run.id);
+        expect(retried.status).toBe(200);
+        expect(retried.body.run.status).toBe("waiting_on_gate");
+        await markAndWait(sse, base, factoryId, when);
+        expect(eventPairs(taskEvents(sse.frames, task.id))).toEqual([["created", 1], ["updated", 2]]);
+      }
+    }, 90_000);
+
+    test("follow-ups cannot start or revive the foreman before Task creation", async () => {
+      const { base, stateStore, launch } = await setup({ orchestrator: { blueprintForeman: "agent" } });
+      const reply = (id: string, sync = true) =>
+        apiPost<{ run: RunRecord }>(base, `/api/v1/runs/${id}/followups${sync ? "?sync=true" : ""}`, {
+          content: "Describe the plan",
+        });
+      const early: number[] = [];
+      let foremanId = "";
+      duringLink(stateStore, "after", async (id) => {
+        const [foreman] = await stateStore.listRunsForBlueprintRun(id);
+        foremanId = foreman!.id;
+        early.push((await reply(id)).status, (await reply(foremanId, false)).status);
+        await apiPost(base, `/api/v1/runs/${id}/cancel`, {});
+        early.push((await reply(foremanId)).status);
+      });
+      const res = await launch("Reply while linking");
+      expect(early).toEqual([409, 409, 409]);
+      expect(res.status).toBe(201);
+      expect(res.body.run.status).toBe("cancelled");
+      const turns = await stateStore.listRunMessages(foremanId);
+      expect(turns.map((message) => message.status)).toEqual(["cancelled"]);
+      expect((await stateStore.getRun(foremanId))?.status).toBe("cancelled");
+
+      const published = await reply(foremanId);
+      expect(published.status).toBe(200);
+      expect(published.body.run.status).toBe("succeeded");
+    }, 60_000);
+
+    test("a stop before foreman intake leaves no work for an independent worker", async () => {
+      const { base, stateStore, runEngine, factoryId, sse, launch } = await setup({
+        orchestrator: { blueprintForeman: "agent" },
+      });
+      const enqueue = runEngine.enqueueRun.bind(runEngine);
+      let stopped: number | undefined;
+      let escaped: RunRecord | null = null;
+      runEngine.enqueueRun = async (request, opts) => {
+        runEngine.enqueueRun = enqueue;
+        stopped = (await apiPost(base, `/api/v1/runs/${request.blueprintRunId}/cancel`, {})).status;
+        try {
+          return await enqueue(request, opts);
+        } finally {
+          // Poll before the orchestrator can try to repair a late insert.
+          escaped = await stateStore.claimNextRunnableRun("standalone-worker", 60_000);
+        }
+      };
+      const res = await launch("Stop during foreman intake");
+      expect(stopped).toBe(202);
+      expect(escaped).toBeNull();
+      expect(res.status).toBe(201);
+      const { task, run } = res.body;
+      expect(run.status).toBe("cancelled");
+      expect(await stateStore.listRunsForBlueprintRun(run.id)).toEqual([]);
+      await markAndWait(sse, base, factoryId, "stopped");
+      expect(eventPairs(taskEvents(sse.frames, task.id))).toEqual([["created", 1]]);
+    }, 60_000);
+
+    for (const failure of ["failed intake", "failed link", "expired start"] as const) {
+      test(`${failure} cancels the foreman and its message without an early Task update`, async () => {
+        const { base, stateStore, orchestrator, factoryId, sse, launch } = await setup({
+          orchestrator: { blueprintForeman: "agent" },
+        });
+        const create = stateStore.createBlueprintRun.bind(stateStore);
+        let owner: string | undefined;
+        let runId: string | undefined;
+        stateStore.createBlueprintRun = async (task, hold) => {
+          owner = hold?.owner;
+          runId = task.id;
+          return create(task, hold);
+        };
+        if (failure === "failed intake") {
+          stateStore.updateSession = async () => {
+            throw new Error("Failed to associate the foreman with its session");
+          };
+        } else if (failure === "failed link") {
+          const update = stateStore.updateTask.bind(stateStore);
+          stateStore.updateTask = async (...args) => args[2].linkedRunIds ? null : update(...args);
+        } else {
+          duringLink(stateStore, "after", async (id) => {
+            await stateStore.renewBlueprintRunLease(id, owner!, 0);
+            const recovery = await orchestrator.recoverNextTask();
+            if (recovery) await recovery.outcome;
+          });
+        }
+        const res = await launch(failure);
+        expect(res.status).toBe(failure === "expired start" ? 201 : 400);
+        expect(owner).toBeDefined();
+        expect((await stateStore.getBlueprintRun(runId!))?.status).toBe("cancelled");
+        const runs = await stateStore.listRunsForBlueprintRun(runId!);
+        expect(runs).toHaveLength(1);
+        expect(runs[0]?.status).toBe("cancelled");
+        expect((await stateStore.listRunMessages(runs[0]!.id))[0]?.status).toBe("cancelled");
+        expect(await stateStore.claimNextRunnableRun("other-worker", 60_000)).toBeNull();
+        expect(await orchestrator.recoverNextTask()).toBeNull();
+        const [task] = await stateStore.listTasks(factoryId);
+        await markAndWait(sse, base, factoryId, failure);
+        if (failure === "failed intake") {
+          expect(task).toBeUndefined();
+        } else if (failure === "failed link") {
+          expect(task).toMatchObject({ version: 0, linkedRunIds: [] });
+          expect(taskEvents(sse.frames, task!.id)).toEqual([]);
+        } else {
+          expect(res.body.run.status).toBe("cancelled");
+          expect(task).toMatchObject({ version: 1, linkedRunIds: [runId] });
+          expect(eventPairs(taskEvents(sse.frames, task!.id))).toEqual([["created", 1]]);
+        }
+      }, 60_000);
+    }
   });
 }

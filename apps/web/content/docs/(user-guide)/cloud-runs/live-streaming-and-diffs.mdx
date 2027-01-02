@@ -79,6 +79,8 @@ The Control Plane exposes two Server-Sent Events endpoints:
 
 When you create a Task with an Agent Run, the Run transcript starts with the saved `user_message` and one `queued` status. On the Factory stream, the Task’s `created` event includes version 1. Updates from that Run follow it, even if another server is polling for work.
 
+When you create a Task with a Blueprint, a queued Factory Foreman can appear in the transcript before the Task appears on the board. Listen for the board Task’s `created` event. If the first stage opens an approval, the next Task event shows `needs_you` at version 2.
+
 The six workflow progress events (`workflow_job_started`, `workflow_phase`, `workflow_log`, `workflow_step_started`, `workflow_step_completed` and `workflow_job_completed`) are persisted on the root run. The chat reloads run detail to update sessions, the map and job diagnostics. The selected child transcript refreshes on workflow updates and a short poll while active. Unknown event kinds are ignored.
 
 Each workflow step or job commits its final state and completion event together. Live delivery uses the saved sequence number. If the connection drops, resume from the last sequence you processed. Replaying an event does not run the step again.

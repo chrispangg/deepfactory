@@ -220,6 +220,7 @@ export const pgBlueprintRuns = pgTable(
     definitionSource: jsonb("definition_source"),
     factoryResolution: jsonb("factory_resolution"),
     retriedAt: timestamp("retried_at", { withTimezone: true }),
+    taskCreationOwner: text("task_creation_owner"),
     leaseOwner: text("lease_owner"),
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

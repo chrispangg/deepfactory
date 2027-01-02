@@ -59,6 +59,8 @@ A Blueprint Run opens [one pull request for the whole Blueprint Run](/docs/conce
 - The description names the task and has the last stage's summary, or each stage's if the task ends with [stages that ran at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time). It also lists files that were too large to save, because the pull request doesn't have them.
 - `gitOutcome` is on the Blueprint Run's last run, and the Blueprint Run detail/summary exposes the final `prUrl`/`prRefs`; linked board Tasks aggregate it into `prRefs` even when the PR is opened after the last stage run.
 
+If the server [stops during Task creation](/docs/concepts/blueprints-and-gates#server-restarts), recovery cancels the reserved Blueprint Run before it can open a pull request. A queued Factory Foreman alone does not mean that work has started.
+
 ### When a Blueprint's Pull Request Can't Be Opened
 
 The Blueprint Run fails with the reason, such as a token that may not open pull requests or a branch that someone else pushed to. The work of every stage is saved with the task's last run.

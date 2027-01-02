@@ -530,6 +530,8 @@ export interface BlueprintRunRecord {
   budget?: TaskBudget;
   /** When someone last retried it. Stages from before that don't count towards the stage limit. */
   retriedAt?: string;
+  /** An unpublished start cannot execute or retry, even after a stop or lease transfer. */
+  awaitingTaskCreation?: boolean;
   /** Goes up by one with every step that `StateStore.commitBlueprintRunStep` saves, and with a stop or retry. */
   version: number;
   createdAt: string;
@@ -1960,13 +1962,28 @@ export interface AuthStore {
   revokePersonalApiKey(id: string, userId: string, revokedAt: string): Promise<boolean>;
 }
 
+/** The publisher keeps its identity even if recovery takes over the execution lease. */
+export interface BlueprintRunStartHold {
+  owner: string;
+  expiresAt: string;
+}
+
 export interface StateStore {
   readonly id: string;
   /** Changes nothing if there is a snapshot with this id. */
   saveSnapshot(snapshot: FactorySnapshotRecord): Promise<void>;
   getSnapshot(id: string): Promise<FactorySnapshotRecord | null>;
 
-  createBlueprintRun(task: Omit<BlueprintRunRecord, "version">): Promise<void>;
+  /** With a hold, atomically reserve the new queued Run and its first lease for Task creation. */
+  createBlueprintRun(
+    task: Omit<BlueprintRunRecord, "version" | "awaitingTaskCreation">,
+    hold?: BlueprintRunStartHold,
+  ): Promise<void>;
+  /**
+   * Only the original publisher can clear the reservation. Return true if the Run is now queued
+   * for execution. Preserve a concurrent stop or recovery lease and return false in those cases.
+   */
+  releaseBlueprintRunStart(id: string, owner: string): Promise<boolean>;
   getBlueprintRun(id: string): Promise<BlueprintRunRecord | null>;
   listBlueprintRuns(limit?: number, cursor?: PageCursor): Promise<BlueprintRunRecord[]>;
   updateBlueprintRun(id: string, patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "attachments" | "updatedAt">>): Promise<void>;
@@ -1974,16 +1991,17 @@ export interface StateStore {
    * Leases one unfinished task that nobody is working on: its lease has run out, or it has none, no
    * run of it has a live lease, and it hasn't changed for `leaseTtlMs`. Includes a task still
    * marked as waiting although its approval has been answered. Two callers never get the same task.
+   * If `awaitingTaskCreation` is set, the new owner must cancel the start without running stages.
    */
   claimNextRunnableBlueprintRun(leaseOwner: string, leaseTtlMs: number): Promise<BlueprintRunRecord | null>;
   /**
    * Takes the lease on an unfinished task, which makes it "running". Returns false, and changes
-   * nothing, if someone holds it.
+   * nothing, if someone holds it or Task creation has yet to be published.
    */
   leaseBlueprintRun(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
   /**
-   * Returns false, and changes nothing, once the task has ended, waits, or isn't `leaseOwner`'s any
-   * more. A `leaseTtlMs` of 0 lets anyone claim the task at once.
+   * Renews a queued start reservation or a running task's lease. Returns false without changes
+   * if the task ended, waits, or has a different owner. A TTL of 0 allows immediate recovery.
    */
   renewBlueprintRunLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean>;
   /**
@@ -1996,13 +2014,14 @@ export interface StateStore {
    * Stops an unfinished task in one transaction: the task ends as "cancelled", its open approvals
    * expire, and all its runs and their child runs are asked to stop, or end if they were queued.
    * Returns the runs this changed, or null if it changed nothing, because the task had ended or
-   * its latest run has `gitOutcome.pushStarted` without `pushed`.
+   * its latest run has `gitOutcome.pushStarted` without `pushed`. When `expectedLeaseOwner` is set,
+   * stop only if it still owns the lease. A stop cannot publish a pending Task.
    */
-  stopBlueprintRun(id: string, stoppedAt: string): Promise<RunRecord[] | null>;
+  stopBlueprintRun(id: string, stoppedAt: string, expectedLeaseOwner?: string): Promise<RunRecord[] | null>;
   /**
    * Saves a retry in one transaction, after which anyone can lease the task at once. Returns false,
-   * and changes nothing, if the task isn't at `version`, has an unfinished run, or neither has ended
-   * nor waits for an approval.
+   * and changes nothing, if Task creation is pending, the version changed, a run is unfinished, or
+   * the task neither ended nor waits for an approval.
    */
   retryBlueprintRun(retry: BlueprintRunRetry): Promise<boolean>;
 

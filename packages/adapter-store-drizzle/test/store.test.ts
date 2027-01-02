@@ -544,6 +544,7 @@ describe("packages/adapter-store-drizzle", () => {
     new SqliteStateStore(dbPath).close();
     const old = new Database(dbPath);
     old.exec("ALTER TABLE blueprint_runs DROP COLUMN error_message");
+    old.exec("ALTER TABLE blueprint_runs DROP COLUMN task_creation_owner");
     old.exec(
       `INSERT INTO factory_snapshots (id, factory_name, compiled_ir_json, created_at) VALUES ('s', 'f', '{}', '2026-12-01');
        INSERT INTO blueprint_runs (id, snapshot_id, trigger_source, prompt, status, scope_stack_json, created_at, updated_at)
@@ -553,6 +554,7 @@ describe("packages/adapter-store-drizzle", () => {
 
     const store = new SqliteStateStore(dbPath);
     expect(await store.getBlueprintRun("old")).not.toHaveProperty("errorMessage");
+    expect((await store.getBlueprintRun("old"))?.awaitingTaskCreation).toBeUndefined();
     await store.updateBlueprintRun("old", { status: "failed", errorMessage: "Reached the limit." });
     expect(await store.getBlueprintRun("old")).toMatchObject({
       status: "failed",
@@ -778,6 +780,11 @@ describe("packages/adapter-store-drizzle", () => {
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS project_documents"))).toBe(true);
     expect(executed.some((s) => s.includes("CREATE TABLE IF NOT EXISTS project_document_revisions"))).toBe(true);
     expect(executed.some((s) => s.includes("RENAME TO") && s.includes("blueprint_runs"))).toBe(true);
+    expect(
+      executed.some(
+        (s) => s.includes("blueprint_runs") && s.includes("task_creation_owner"),
+      ),
+    ).toBe(true);
 
     const store = new PgStateStore(fakePg);
     await store.close();

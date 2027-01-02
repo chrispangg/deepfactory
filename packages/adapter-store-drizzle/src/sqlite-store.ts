@@ -54,6 +54,7 @@ import type {
   BlueprintRunRecord,
   BlueprintRunRetry,
   BlueprintRunSessionRecord,
+  BlueprintRunStartHold,
   BlueprintRunStatus,
   BlueprintRunStep,
   UsageMetrics,
@@ -269,6 +270,7 @@ CREATE TABLE IF NOT EXISTS blueprint_runs (
   definition_source_json TEXT,
   factory_resolution_json TEXT,
   retried_at TEXT,
+  task_creation_owner TEXT,
   lease_owner TEXT,
   lease_expires_at TEXT,
   created_at TEXT NOT NULL,
@@ -833,6 +835,7 @@ const EXTRA_BLUEPRINT_RUN_COLUMNS: Array<[string, string]> = [
   ["factory_resolution_json", "TEXT"],
   ["retried_at", "TEXT"],
   ["attachments_json", "TEXT NOT NULL DEFAULT '[]'"],
+  ["task_creation_owner", "TEXT"],
 ];
 
 const EXTRA_BENCHMARK_TRIAL_COLUMNS: Array<[string, string]> = [["is_scored", "INTEGER NOT NULL DEFAULT 1"]];
@@ -928,6 +931,7 @@ function mapBlueprintRunRow(row: typeof schema.blueprintRuns.$inferSelect): Blue
       ? { factoryResolution: JSON.parse(row.factoryResolutionJson) as FactoryResolution }
       : {}),
     ...(row.retriedAt ? { retriedAt: row.retriedAt } : {}),
+    ...(row.taskCreationOwner != null ? { awaitingTaskCreation: true } : {}),
     version: row.version,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -2710,7 +2714,10 @@ export class SqliteStateStore implements StateStore {
     };
   }
 
-  async createBlueprintRun(task: Omit<BlueprintRunRecord, "version">): Promise<void> {
+  async createBlueprintRun(
+    task: Omit<BlueprintRunRecord, "version" | "awaitingTaskCreation">,
+    hold?: BlueprintRunStartHold,
+  ): Promise<void> {
     this.db
       .insert(schema.blueprintRuns)
       .values({
@@ -2727,10 +2734,29 @@ export class SqliteStateStore implements StateStore {
         budgetJson: task.budget ? JSON.stringify(task.budget) : null,
         definitionSourceJson: task.definitionSource ? JSON.stringify(task.definitionSource) : null,
         factoryResolutionJson: task.factoryResolution ? JSON.stringify(task.factoryResolution) : null,
+        taskCreationOwner: hold?.owner ?? null,
+        leaseOwner: hold?.owner ?? null,
+        leaseExpiresAt: hold?.expiresAt ?? null,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
       })
       .run();
+  }
+
+  async releaseBlueprintRunStart(id: string, owner: string): Promise<boolean> {
+    // A late publication must preserve a concurrent stop or recovery lease.
+    const row = this.sqlite
+      .query<{ status: string }, string[]>(
+        `UPDATE blueprint_runs
+         SET task_creation_owner = NULL, updated_at = ?,
+             lease_owner = CASE WHEN status <> 'queued' THEN lease_owner END,
+             lease_expires_at = CASE WHEN status <> 'queued' THEN lease_expires_at END
+         WHERE id = ? AND task_creation_owner = ?
+           AND (status <> 'queued' OR lease_owner = ?)
+         RETURNING status`,
+      )
+      .get(new Date().toISOString(), id, owner, owner);
+    return row?.status === "queued";
   }
 
   async getBlueprintRun(id: string): Promise<BlueprintRunRecord | null> {
@@ -2818,7 +2844,7 @@ export class SqliteStateStore implements StateStore {
       .query(
         `UPDATE blueprint_runs
          SET lease_owner = ?, lease_expires_at = ?, status = 'running', updated_at = ?
-         WHERE id = ? AND status IN ('queued', 'running')
+         WHERE id = ? AND status IN ('queued', 'running') AND task_creation_owner IS NULL
            AND (lease_expires_at IS NULL OR lease_expires_at <= ?)`,
       )
       .run(
@@ -2833,7 +2859,12 @@ export class SqliteStateStore implements StateStore {
 
   async renewBlueprintRunLease(id: string, leaseOwner: string, leaseTtlMs: number): Promise<boolean> {
     const res = this.sqlite
-      .query("UPDATE blueprint_runs SET lease_expires_at = ? WHERE id = ? AND lease_owner = ? AND status = 'running'")
+      .query(
+        `UPDATE blueprint_runs
+         SET lease_expires_at = ?
+         WHERE id = ? AND lease_owner = ?
+           AND (status = 'running' OR (status = 'queued' AND task_creation_owner = lease_owner))`,
+      )
       .run(new Date(Date.now() + leaseTtlMs).toISOString(), id, leaseOwner);
     return res.changes > 0;
   }
@@ -2871,11 +2902,15 @@ export class SqliteStateStore implements StateStore {
     }).immediate();
   }
 
-  async stopBlueprintRun(id: string, stoppedAt: string): Promise<RunRecord[] | null> {
+  async stopBlueprintRun(id: string, stoppedAt: string, expectedLeaseOwner?: string): Promise<RunRecord[] | null> {
     const ids = this.sqlite.transaction((): string[] | null => {
       const task = this.sqlite
-        .query("SELECT id FROM blueprint_runs WHERE id = ? AND status IN ('queued', 'running', 'waiting_on_gate')")
-        .get(id);
+        .query(
+          `SELECT id FROM blueprint_runs
+           WHERE id = ? AND status IN ('queued', 'running', 'waiting_on_gate')
+             AND (? IS NULL OR lease_owner = ?)`,
+        )
+        .get(id, expectedLeaseOwner ?? null, expectedLeaseOwner ?? null);
       if (!task) return null;
       const latestRun = this.db
         .select()
@@ -2935,7 +2970,8 @@ export class SqliteStateStore implements StateStore {
           `UPDATE blueprint_runs
            SET status = ?, scope_stack_json = ?, budget_json = ?, retried_at = ?, error_message = NULL,
                version = version + 1, lease_owner = NULL, lease_expires_at = ?, updated_at = ?
-           WHERE id = ? AND version = ? AND status IN ('failed', 'cancelled', 'waiting_on_gate') AND NOT EXISTS (
+           WHERE id = ? AND version = ? AND task_creation_owner IS NULL
+             AND status IN ('failed', 'cancelled', 'waiting_on_gate') AND NOT EXISTS (
              SELECT 1 FROM runs
              WHERE runs.blueprint_run_id = blueprint_runs.id AND runs.status IN ('queued', 'running', 'cancelling')
            )`,
