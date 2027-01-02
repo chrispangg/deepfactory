@@ -70,6 +70,8 @@ In multi-replica PostgreSQL deployments, `PgStateStore` uses `FOR UPDATE SKIP LO
 
 Blueprint Runs have a lease of their own.
 
+Dynamic workflow jobs also have leases. When another server takes over a job, only the current owner can finish it successfully or mark it failed. Each workflow step and its completion event are saved together.
+
 ### Server Restarts
 
 If a server stops, another one, or the same one after a restart, carries on with its runs. After a normal stop that takes seconds. After a crash, it waits until the lease runs out (60 seconds by default).

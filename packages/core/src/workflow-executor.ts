@@ -24,10 +24,11 @@ import {
   type WorkflowScriptRuntimeLimits,
 } from "./workflow-runtime.ts";
 import {
-  cancelWorkflowSteps,
+  cancelChildRunIfActive,
+  finishWorkflowJob,
   finalizeCancelledWorkflowJob,
   settleWorkflowStep,
-  type WorkflowLifecycleRuntime,
+  type SettleWorkflowStepOptions,
 } from "./workflow-lifecycle.ts";
 
 /** A step's `changes: "apply"` merge failed (conflicts, missing workspace, etc.). */
@@ -139,12 +140,10 @@ export async function cancelWorkflowJob(options: {
   const { stateStore, runEngine, jobId } = options;
   const job = await stateStore.getWorkflowJob(jobId);
   if (!job) return null;
-  if (job.status !== "queued" && job.status !== "running") return job;
+  if (job.status === "completed" || job.status === "failed") return job;
   const reason = options.reason ?? "Workflow job was cancelled.";
   return finalizeCancelledWorkflowJob({
-    stateStore,
-    emit: (event) => runEngine.emitRunEvent(job.parentRunId, event),
-    cancelRun: (runId) => runEngine.cancelRun(runId),
+    ...runEngine.workflowLifecycleFor(job.parentRunId),
     job,
     reason,
     finishedAt: new Date().toISOString(),
@@ -506,51 +505,14 @@ export class WorkflowExecutor {
     status: "completed" | "failed" | "cancelled",
     options: { result?: unknown; error?: string },
   ): Promise<WorkflowJobRecord | null> {
-    const current = await this.stateStore.getWorkflowJob(ctx.job.id);
-    if (!current) return null;
-    if (current.status === "completed" || current.status === "failed" || current.status === "cancelled") {
-      return current;
-    }
-    if (status !== "cancelled" && current.leaseOwner !== this.workerId) {
-      return current;
-    }
-    const finishedAt = new Date().toISOString();
-    const safeError = options.error ? clampText(this.redactText(ctx.rootRunId, options.error), 4000) : undefined;
-    const updated = await this.stateStore.updateWorkflowJob(ctx.job.id, {
-      status,
-      ...(status === "completed" ? { result: options.result === undefined ? null : options.result } : {}),
-      ...(safeError !== undefined ? { error: safeError } : {}),
-      finishedAt,
-      leaseOwner: null,
-      leaseExpiresAt: null,
-      updatedAt: finishedAt,
-    });
-    if (!updated) return null;
-    await ctx.emit({
-      kind: "workflow_job_completed",
+    const error = options.error ? this.safeError(ctx.rootRunId, options.error) : undefined;
+    return finishWorkflowJob(this.runEngine.workflowLifecycleFor(ctx.rootRunId), {
       jobId: ctx.job.id,
-      status,
-      ...(safeError ? { error: safeError } : {}),
+      ...(status === "cancelled" ? { status } : { status, leaseOwner: this.workerId }),
+      result: options.result,
+      error,
+      finishedAt: new Date().toISOString(),
     });
-    if (status !== "completed") {
-      const reason =
-        safeError ?? (status === "cancelled" ? "Workflow was cancelled." : "Workflow failed.");
-      const steps = await cancelWorkflowSteps({
-        ...this.lifecycleFor(ctx),
-        jobId: ctx.job.id,
-        reason,
-      });
-      for (const step of steps) ctx.steps.set(step.ordinal, step);
-    }
-    return updated;
-  }
-
-  private lifecycleFor(ctx: JobContext): WorkflowLifecycleRuntime {
-    return {
-      stateStore: this.stateStore,
-      emit: ctx.emit,
-      cancelRun: (runId) => this.runEngine.cancelRun(runId),
-    };
   }
 
   private async acquireTurn(ctx: JobContext): Promise<() => void> {
@@ -636,7 +598,6 @@ export class WorkflowExecutor {
     ctx.stepDone.set(ordinal, done);
     let step: WorkflowStepRecord | undefined;
     let releaseTurn: (() => void) | undefined;
-    let stepAlreadyFinished = false;
     try {
       if (controller.signal.aborted) throw controller.signal.reason ?? new WorkflowCancelledError();
       const graphNodeIds = job.graph
@@ -663,17 +624,12 @@ export class WorkflowExecutor {
         if (existing.childRunId) {
           // Adopt the existing child run on replay/lease recovery.
           releaseTurn = await this.acquireTurn(ctx);
-          const result = await this.awaitChildAndFinish(ctx, step, call, callHash, existing.childRunId);
+          const result = await this.awaitChildAndFinish(ctx, step, call, existing.childRunId);
           return result;
         }
         const adopted = await this.findChildByExternalRef(rootRunId, ref);
         if (adopted) {
-          step = (await this.stateStore.updateWorkflowStep(existing.id, {
-            childRunId: adopted.id,
-            status: "running",
-            startedAt: existing.startedAt ?? new Date().toISOString(),
-          }))!;
-          ctx.steps.set(ordinal, step);
+          step = await this.attachChild(ctx, existing, adopted.id);
           releaseTurn = await this.acquireTurn(ctx);
           await ctx.emit({
             kind: "workflow_step_started",
@@ -684,7 +640,7 @@ export class WorkflowExecutor {
             ...(step.title ? { title: step.title } : {}),
             childRunId: adopted.id,
           });
-          const result = await this.awaitChildAndFinish(ctx, step, call, callHash, adopted.id);
+          const result = await this.awaitChildAndFinish(ctx, step, call, adopted.id);
           return result;
         }
         // The step existed but its child never started: spawn fresh below.
@@ -743,16 +699,15 @@ export class WorkflowExecutor {
             createdAt: nowIso,
             startedAt: nowIso,
           };
-      step = await this.stateStore.upsertWorkflowStep(freshStep);
+      const started = await this.stateStore.upsertWorkflowStep(freshStep, this.workerId);
+      if (!started) throw new WorkflowLeaseLostError("Workflow job or call is no longer active.");
+      step = started;
       ctx.steps.set(ordinal, step);
 
-      const releaseReservation = await this.reserveRootAgent(rootRunId).catch(async (err) => {
-        await this.failStep(ctx, step!, errorMessage(err), "failed");
-        stepAlreadyFinished = true;
-        throw err;
-      });
+      const releaseReservation = await this.reserveRootAgent(rootRunId);
       try {
         releaseTurn = await this.acquireTurn(ctx);
+        if (controller.signal.aborted) throw controller.signal.reason;
         const spawned = await this.runEngine.spawnChildRun(
           rootRunId,
           {
@@ -766,12 +721,7 @@ export class WorkflowExecutor {
           },
           {},
         );
-        step = (await this.stateStore.updateWorkflowStep(step.id, {
-          childRunId: spawned.run.id,
-          status: "running",
-          startedAt: step.startedAt ?? nowIso,
-        }))!;
-        ctx.steps.set(ordinal, step);
+        step = await this.attachChild(ctx, step, spawned.run.id);
         releaseReservation();
         await ctx.emit({
           kind: "workflow_step_started",
@@ -782,34 +732,22 @@ export class WorkflowExecutor {
           ...(step.title ? { title: step.title } : {}),
           childRunId: spawned.run.id,
         });
-        const result = await this.awaitChildAndFinish(ctx, step, call, callHash, spawned.run.id);
+        const result = await this.awaitChildAndFinish(ctx, step, call, spawned.run.id);
         return result;
       } catch (err) {
         releaseReservation();
         throw err;
       }
     } catch (err) {
-      if (
-        step &&
-        !stepAlreadyFinished &&
-        !(err instanceof WorkflowLeaseLostError) &&
-        !(err instanceof WorkflowExecutorStoppedError)
-      ) {
-        const currentJob = await this.stateStore.getWorkflowJob(job.id);
-        const currentStep = await this.stateStore.getWorkflowStepByOrdinal(job.id, ordinal);
-        const aborted = controller.signal.aborted;
-        if (aborted) {
-          if (
-            currentStep &&
-            (currentStep.status === "running" || currentStep.status === "pending") &&
-            currentJob?.status === "cancelled"
-          ) {
-            await this.failStep(ctx, currentStep, errorMessage(controller.signal.reason ?? err), "cancelled");
-            stepAlreadyFinished = true;
-          }
-        } else if (currentStep && (currentStep.status === "running" || currentStep.status === "pending")) {
-          await this.failStep(ctx, currentStep, errorMessage(err), "failed");
-          stepAlreadyFinished = true;
+      if (err instanceof WorkflowLeaseLostError && !controller.signal.aborted) controller.abort(err);
+      if (step && !controller.signal.aborted && !(err instanceof WorkflowExecutorStoppedError)) {
+        const current = ctx.steps.get(ordinal);
+        if (current?.status === "running" || current?.status === "pending") {
+          // Keep the original call identity. A replay may have replaced this ordinal.
+          await this.settleStep(ctx, step, {
+            status: err instanceof WorkflowCancelledError ? "cancelled" : "failed",
+            error: this.safeError(rootRunId, err),
+          });
         }
       }
       if (err instanceof WorkflowRootWorkspaceInactiveError) {
@@ -820,7 +758,6 @@ export class WorkflowExecutor {
     } finally {
       releaseTurn?.();
       resolveDone();
-      if (stepAlreadyFinished) step = undefined;
     }
   }
 
@@ -831,30 +768,64 @@ export class WorkflowExecutor {
     }
   }
 
-  private async failStep(
+  private async attachChild(ctx: JobContext, step: WorkflowStepRecord, childRunId: string) {
+    const attached = await this.stateStore.updateWorkflowStep(step.id, {
+      childRunId,
+      status: "running",
+      startedAt: step.startedAt ?? new Date().toISOString(),
+    }, { callHash: step.callHash, leaseOwner: this.workerId });
+    if (!attached) {
+      // A new lease owner can still adopt an unlinked child for the same call.
+      const current = await this.stateStore.getWorkflowStepByOrdinal(step.jobId, step.ordinal);
+      const adoptable = current?.callHash === step.callHash && !current.childRunId &&
+        (current.status === "pending" || current.status === "running");
+      if (!adoptable && (current?.childRunId !== childRunId || current.status === "cancelled")) {
+        await cancelChildRunIfActive({
+          stateStore: this.stateStore,
+          cancelRun: (id) => this.runEngine.cancelRun(id),
+          childRunId,
+        });
+      }
+      throw new WorkflowLeaseLostError("Workflow step is no longer active.");
+    }
+    ctx.steps.set(step.ordinal, attached);
+    return attached;
+  }
+
+  private async settleStep(
     ctx: JobContext,
     step: WorkflowStepRecord,
-    message: string,
-    status: "failed" | "cancelled",
+    outcome: Pick<SettleWorkflowStepOptions, "status" | "result" | "error" | "usage">,
   ): Promise<WorkflowStepRecord> {
-    const safe = this.safeError(ctx.rootRunId, message);
-    const updated =
-      (await settleWorkflowStep({
-        stateStore: this.stateStore,
-        emit: ctx.emit,
-        step,
-        status,
-        error: safe,
-      })) ?? step;
-    ctx.steps.set(step.ordinal, updated);
-    return updated;
+    const winner = await settleWorkflowStep({
+      ...this.runEngine.workflowLifecycleFor(ctx.rootRunId),
+      step,
+      leaseOwner: this.workerId,
+      ...outcome,
+    });
+    if (!winner) {
+      const lost = new WorkflowLeaseLostError("Workflow step was replaced or its lease was lost.");
+      ctx.controller.abort(lost);
+      throw lost;
+    }
+    ctx.steps.set(step.ordinal, winner);
+    return winner;
+  }
+
+  private async stepResult(
+    ctx: JobContext,
+    step: WorkflowStepRecord,
+    outcome: Pick<SettleWorkflowStepOptions, "status" | "result" | "error" | "usage">,
+  ): Promise<unknown> {
+    const winner = await this.settleStep(ctx, step, outcome);
+    if (winner.status === "succeeded") return winner.result;
+    throw new Error(winner.error ?? `Workflow step ${step.ordinal} ${winner.status}.`);
   }
 
   private async awaitChildAndFinish(
     ctx: JobContext,
     step: WorkflowStepRecord,
     call: WorkflowAgentCall,
-    callHash: string,
     childRunId: string,
   ): Promise<unknown> {
     const { rootRunId, controller } = ctx;
@@ -864,39 +835,22 @@ export class WorkflowExecutor {
         child.status === "failed"
           ? `Child run ${child.id} failed${child.errorCode ? ` (${child.errorCode})` : ""}${child.errorMessage ? `: ${child.errorMessage}` : "."}`
           : `Child run ${child.id} was cancelled.`;
-      const safe = this.safeError(rootRunId, error);
-      const updated =
-        (await settleWorkflowStep({
-          stateStore: this.stateStore,
-          emit: ctx.emit,
-          step,
-          status: child.status === "cancelled" ? "cancelled" : "failed",
-          error: safe,
-          ...(child.usage ? { usage: child.usage } : {}),
-        })) ?? step;
-      ctx.steps.set(step.ordinal, updated);
-      throw new Error(safe);
+      return this.stepResult(ctx, step, {
+        status: child.status === "cancelled" ? "cancelled" : "failed",
+        error: this.safeError(rootRunId, error),
+        usage: child.usage,
+      });
     }
 
     let result: unknown;
     if (call.schema) {
       const structured = child.outputs?.structuredOutput;
       if (structured === undefined) {
-        const safe = this.safeError(
-          rootRunId,
-          `Child run ${child.id} succeeded without structured output.`,
-        );
-        const updated =
-          (await settleWorkflowStep({
-            stateStore: this.stateStore,
-            emit: ctx.emit,
-            step,
-            status: "failed",
-            error: safe,
-            ...(child.usage ? { usage: child.usage } : {}),
-          })) ?? step;
-        ctx.steps.set(step.ordinal, updated);
-        throw new Error(safe);
+        return this.stepResult(ctx, step, {
+          status: "failed",
+          error: this.safeError(rootRunId, `Child run ${child.id} succeeded without structured output.`),
+          usage: child.usage,
+        });
       }
       result = structured;
     } else {
@@ -942,20 +896,11 @@ export class WorkflowExecutor {
       }
     }
 
-    const safeResult = this.runEngine.redactForRun(rootRunId, result);
-    const updated =
-      (await settleWorkflowStep({
-        stateStore: this.stateStore,
-        emit: ctx.emit,
-        step,
-        status: "succeeded",
-        result: safeResult,
-        error: null,
-        ...(child.usage ? { usage: child.usage } : {}),
-      })) ?? step;
-    ctx.steps.set(step.ordinal, updated);
-    void callHash;
-    return result;
+    return this.stepResult(ctx, step, {
+      status: "succeeded",
+      result: this.runEngine.redactForRun(rootRunId, result),
+      usage: child.usage,
+    });
   }
 
   private async waitForChild(

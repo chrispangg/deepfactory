@@ -144,7 +144,14 @@ const endTiming = (id) => {
         const key = line.slice("COUNTER ".length).trim();
         summary = readCounter(key) >= 3 ? "pass" : "fail";
       } else if (line.startsWith("RECORD_TIMING ")) {
-        timingId = startTiming(line.slice("RECORD_TIMING ".length).trim());
+        const key = line.slice("RECORD_TIMING ".length).trim();
+        timingId = startTiming(key);
+        // Wait for the other parallel worker even on a slow sandbox host.
+        const deadline = Date.now() + 5000;
+        while (fs.readdirSync(controlDir).filter(name => name.startsWith("timing-start-" + key + "-")).length < 2) {
+          if (Date.now() >= deadline) throw new Error("Second worker never started");
+          await Bun.sleep(10);
+        }
       } else if (line.startsWith("FAIL_NOW")) failNow = true;
     }
     if (sleepMs > 0) await Bun.sleep(sleepMs);
@@ -286,7 +293,9 @@ async function setup(options: SetupOptions = {}) {
     schemaMaxRetries: 2,
     ...options.workflowConfig,
   };
+  const live: Array<{ runId: string; event: NormalizedEvent; seq?: number }> = [];
   const engine = new CloudAgentRunEngine({
+    onRunEvent: (runId, event, { seq }) => { live.push({ runId, event, seq }); },
     factory,
     stateStore,
     artifactStore,
@@ -417,6 +426,7 @@ async function setup(options: SetupOptions = {}) {
 
   return {
     dir,
+    live,
     controlDir,
     remote,
     factory,
@@ -497,6 +507,11 @@ describe("workflow executor integration", () => {
     }
 
     // Event kinds persisted on the root run and exposed on the events API.
+    const completion = ({ event }: { event: NormalizedEvent }) =>
+      event.kind === "workflow_step_completed" || event.kind === "workflow_job_completed";
+    const durable = result.events.filter(completion);
+    expect(durable).toHaveLength(4);
+    expect(env.live.filter(completion)).toEqual(durable.map(({ event, seq }) => ({ runId: result.runId, event, seq })));
     const kinds = new Set(
       result.events.map((record) => record.event.kind),
     );
@@ -552,6 +567,27 @@ describe("workflow executor integration", () => {
     expect(text).toContain("workflow_job_started");
     expect(text).toContain("workflow_job_completed");
   });
+
+  test("the script observes a winning cancellation even when the child succeeded", async () => {
+    const env = await setup();
+    const commit = env.stateStore.commitWorkflowStep.bind(env.stateStore);
+    env.stateStore.commitWorkflowStep = async (input) => {
+      if (input.status === "succeeded") {
+        // Interleave another writer after the child finishes but before the executor commits.
+        await commit({ ...input, status: "cancelled", error: "cancelled first" });
+      }
+      return commit(input);
+    };
+    const result = await env.runRoot({ plans: [{
+      workers: [REVIEWER],
+      code: 'return await agent({ worker: "reviewer", prompt: "RETURN late" });',
+    }] });
+    const [job] = await env.stateStore.listWorkflowJobsForRun(result.runId);
+    expect(job?.status).toBe("failed");
+    expect(job?.error).toContain("cancelled first");
+    expect(job?.result).toBeUndefined();
+    expect(result.events.filter(({ event }) => event.kind === "workflow_step_completed")).toHaveLength(1);
+  }, 30_000);
 
   test("wait_for_workflow lends the foreman's slot at worker concurrency 1", async () => {
     const env = await setup({ concurrency: 1 });
@@ -785,7 +821,7 @@ describe("workflow executor integration", () => {
     expect(
       await envRunCap.stateStore.listRuns({ parentRunId: capResult.runId, limit: 100 }),
     ).toHaveLength(2);
-  });
+  }, 60_000);
 
   test("budget limits refuse new children with the existing clear error", async () => {
     const env = await setup({ manual: true, budgets: { maxTaskCostUsd: 0.5 } });

@@ -79,6 +79,8 @@ The Control Plane exposes two Server-Sent Events endpoints:
 
 The six workflow progress events (`workflow_job_started`, `workflow_phase`, `workflow_log`, `workflow_step_started`, `workflow_step_completed` and `workflow_job_completed`) are persisted on the root run. The chat reloads run detail to update sessions, the map and job diagnostics. The selected child transcript refreshes on workflow updates and a short poll while active. Unknown event kinds are ignored.
 
+Each workflow step or job commits its final state and completion event together. Live delivery uses the saved sequence number. If the connection drops, resume from the last sequence you processed. Replaying an event does not run the step again.
+
 When Control Plane authentication is enabled, browser `EventSource` clients authenticate via the Better Auth session cookie (or `?token=<personal-api-key>` on SSE stream routes).
 
 ### In the Terminal

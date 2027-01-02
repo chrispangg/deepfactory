@@ -150,7 +150,7 @@ interface StateStore {
 
 ## `NormalizedEvent` Union
 
-All coding harnesses and orchestrator transitions normalize onto a single discriminated union (`packages/protocol/src/events.ts`), stored in `StateStore.appendEvent` and streamed over SSE:
+Coding harnesses and orchestrators produce `NormalizedEvent` records (`packages/protocol/src/events.ts`). `StateStore.appendEvent` stores ordinary events. `commitWorkflowStep` and `commitWorkflowJob` save workflow completion events in the same transaction as the terminal state. The engine broadcasts the committed records over SSE.
 
 | `kind` | Key Fields | Producer |
 | --- | --- | --- |
@@ -173,8 +173,8 @@ All coding harnesses and orchestrator transitions normalize onto a single discri
 | `workflow_phase` | `jobId`, `title`, `atOrdinal?` | `WorkflowExecutor` (`phase()`) |
 | `workflow_log` | `jobId`, `message` | `WorkflowExecutor` (`log()`) |
 | `workflow_step_started` | `jobId`, `stepId`, `ordinal`, `worker`, `title?`, `childRunId?` | `WorkflowExecutor` |
-| `workflow_step_completed` | `jobId`, `stepId`, `ordinal`, `worker`, `status`, `childRunId?`, `error?`, `usage?` | `workflow-lifecycle.ts` (`settleWorkflowStep`, from `WorkflowExecutor` / cancellation) |
-| `workflow_job_completed` | `jobId`, `status`, `error?` | `WorkflowExecutor` / `workflow-lifecycle.ts` (`finalizeCancelledWorkflowJob`) |
+| `workflow_step_completed` | `jobId`, `stepId`, `ordinal`, `worker`, `status`, `childRunId?`, `error?`, `usage?` | `StateStore.commitWorkflowStep` or the cancellation cascade in `commitWorkflowJob` |
+| `workflow_job_completed` | `jobId`, `status`, `error?` | `StateStore.commitWorkflowJob` |
 
 Workflow events are persisted on the root run and pass through `SecretRedactor` like other run events; old clients ignore unknown kinds. Inline subagent lifecycle/transcript events are persisted on the parent run and redacted recursively. Each completed/active subagent also has an `InlineSubagentRecord` in `run.outputs.inlineSubagents` (separate from `RunRecord`s of child runs).
 

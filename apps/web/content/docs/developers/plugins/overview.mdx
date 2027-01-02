@@ -65,6 +65,8 @@ if (profile.artifacts.provider === "s3") {
 ### Run protocol conformance tests
 
 Execute the matching conformance suite from `packages/protocol/src/conformance.ts` in your adapter's `test/` directory and verify with `bun run verify`. For `StateStore` adapters, also mirror the session/run/gate persistence cases in `packages/adapter-store-drizzle/test/task-step.test.ts` (SQLite and PostgreSQL).
+
+For a workflow completion, the store returns the records to publish. An adapter must [commit the state and events together](/docs/developers/plugins/state-artifact-secrets#statestore).
 </Step>
 </Steps>
 

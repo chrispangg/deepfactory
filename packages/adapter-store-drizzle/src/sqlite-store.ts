@@ -77,6 +77,8 @@ import type {
   WorkflowStepRecord,
   WorkflowStepPatch,
   WorkflowJobLimits,
+  WorkflowJobCompletion,
+  WorkflowStepCompletion,
   AuditEventRecord,
   AuditEventInput,
   AuditEventListFilter,
@@ -106,6 +108,7 @@ import type {
   TeamRole,
   TenancyStore,
 } from "@deepagentsdk/factory-protocol";
+import { jobCompletionAction, jobCompletionEvents, stepCompletionEvent, stepWinner } from "./workflow-completion.ts";
 import { getRepoKey, VersionConflictError } from "@deepagentsdk/factory-protocol";
 import type { CompiledFactory } from "@deepagentsdk/factory-spec";
 import * as schema from "./schema-sqlite.ts";
@@ -3537,6 +3540,10 @@ export class SqliteStateStore implements StateStore {
   }
 
   async appendEvent(input: Omit<EventRecord, "id" | "seq">): Promise<EventRecord> {
+    return this.sqlite.transaction(() => this.insertEvent(input)).immediate();
+  }
+
+  private insertEvent(input: Omit<EventRecord, "id" | "seq">): EventRecord {
     const scopeCond = input.blueprintRunId
       ? eq(schema.events.blueprintRunId, input.blueprintRunId)
       : input.runId
@@ -5615,6 +5622,38 @@ export class SqliteStateStore implements StateStore {
     return this.getWorkflowJob(id);
   }
 
+  async commitWorkflowJob(input: WorkflowJobCompletion) {
+    return this.sqlite.transaction(() => {
+      const row = this.sqlite.query("SELECT * FROM workflow_jobs WHERE id = ?").get(input.jobId);
+      if (!row) return null;
+      let job = mapWorkflowJobRow(row as Record<string, unknown>);
+      const action = jobCompletionAction(job, input);
+      if (action === "ignore") return { job, events: [] };
+      const at = normalizeIso(input.finishedAt);
+      if (action === "resume") {
+        const recorded = this.sqlite.query(
+          `SELECT 1 FROM events WHERE run_id = ? AND kind = 'workflow_job_completed'
+           AND json_extract(payload_json, '$.jobId') = ? LIMIT 1`,
+        ).get(job.parentRunId, job.id);
+        if (recorded) return { job, events: [] };
+      } else {
+        const updated = this.sqlite.query(
+          `UPDATE workflow_jobs SET status = ?, result_json = ?, error = ?, finished_at = ?,
+           updated_at = ?, lease_owner = NULL, lease_expires_at = NULL WHERE id = ? RETURNING *`,
+        ).get(input.status, input.status === "completed" ? JSON.stringify(input.result ?? null) : null,
+          input.status === "completed" ? null : input.error ?? null, at, at, job.id);
+        job = mapWorkflowJobRow(updated as Record<string, unknown>);
+      }
+      const cancelled = input.status === "completed" ? [] : this.sqlite.query(
+        `UPDATE workflow_steps SET status = 'cancelled', result_json = NULL, error = ?, finished_at = ?
+         WHERE job_id = ? AND status IN ('pending', 'running') RETURNING *`,
+      ).all(input.error ?? null, at, job.id) as Record<string, unknown>[];
+      const events = jobCompletionEvents(job, cancelled.map(mapWorkflowStepRow), input)
+        .map((event) => this.insertEvent(event));
+      return { job, events };
+    }).immediate();
+  }
+
   async cancelWorkflowJobsForRun(
     parentRunId: string,
     finishedAt: string,
@@ -5675,7 +5714,7 @@ export class SqliteStateStore implements StateStore {
     return rows.map(mapWorkflowWorkerRow);
   }
 
-  private async getWorkflowStepById(id: string): Promise<WorkflowStepRecord | null> {
+  private getWorkflowStepById(id: string): WorkflowStepRecord | null {
     const row = this.sqlite
       .query<Record<string, unknown>, [string]>(
         `SELECT * FROM workflow_steps WHERE id = ? LIMIT 1`,
@@ -5684,13 +5723,17 @@ export class SqliteStateStore implements StateStore {
     return row ? mapWorkflowStepRow(row) : null;
   }
 
-  async upsertWorkflowStep(step: WorkflowStepRecord): Promise<WorkflowStepRecord> {
-    this.sqlite
+  async upsertWorkflowStep(step: WorkflowStepRecord): Promise<WorkflowStepRecord>;
+  async upsertWorkflowStep(step: WorkflowStepRecord, leaseOwner: string): Promise<WorkflowStepRecord | null>;
+  async upsertWorkflowStep(step: WorkflowStepRecord, leaseOwner?: string): Promise<WorkflowStepRecord | null> {
+    const row = this.sqlite
       .query(
         `INSERT INTO workflow_steps
          (id, job_id, parent_run_id, ordinal, call_hash, worker_name, title, node_id, prompt, schema_json,
           changes, child_run_id, status, result_json, error, usage_json, created_at, started_at, finished_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         WHERE ? IS NULL OR EXISTS (SELECT 1 FROM workflow_jobs
+           WHERE id = ? AND status = 'running' AND lease_owner = ?)
          ON CONFLICT(job_id, ordinal) DO UPDATE SET
            call_hash = excluded.call_hash,
            worker_name = excluded.worker_name,
@@ -5705,9 +5748,12 @@ export class SqliteStateStore implements StateStore {
            error = excluded.error,
            usage_json = excluded.usage_json,
            started_at = excluded.started_at,
-           finished_at = excluded.finished_at`,
+           finished_at = excluded.finished_at
+         WHERE ? IS NULL OR workflow_steps.call_hash <> excluded.call_hash
+           OR (workflow_steps.status IN ('pending', 'running') AND workflow_steps.child_run_id IS NULL)
+         RETURNING *`,
       )
-      .run(
+      .get(
         step.id,
         step.jobId,
         step.parentRunId,
@@ -5727,8 +5773,12 @@ export class SqliteStateStore implements StateStore {
         normalizeIso(step.createdAt),
         step.startedAt ? normalizeIso(step.startedAt) : null,
         step.finishedAt ? normalizeIso(step.finishedAt) : null,
+        leaseOwner ?? null,
+        step.jobId,
+        leaseOwner ?? null,
+        leaseOwner ?? null,
       );
-    return (await this.getWorkflowStepByOrdinal(step.jobId, step.ordinal))!;
+    return row ? mapWorkflowStepRow(row as Record<string, unknown>) : null;
   }
 
   async getWorkflowStepByOrdinal(
@@ -5755,6 +5805,7 @@ export class SqliteStateStore implements StateStore {
   async updateWorkflowStep(
     id: string,
     patch: WorkflowStepPatch,
+    guard?: { callHash: string; leaseOwner: string },
   ): Promise<WorkflowStepRecord | null> {
     const sets: string[] = [];
     const params: unknown[] = [];
@@ -5786,11 +5837,41 @@ export class SqliteStateStore implements StateStore {
     }
     if (sets.length === 0) return this.getWorkflowStepById(id);
     params.push(id);
-    const res = this.sqlite
-      .query(`UPDATE workflow_steps SET ${sets.join(", ")} WHERE id = ?`)
-      .run(...(params as never[]));
-    if (res.changes === 0) return null;
-    return this.getWorkflowStepById(id);
+    let where = "id = ?";
+    if (guard) {
+      params.push(guard.callHash, guard.leaseOwner);
+      where += ` AND call_hash = ? AND status IN ('pending', 'running')
+        AND EXISTS (SELECT 1 FROM workflow_jobs WHERE id = workflow_steps.job_id
+          AND status = 'running' AND lease_owner = ?)`;
+      if (patch.childRunId !== undefined) {
+        params.push(patch.childRunId);
+        where += " AND (child_run_id IS NULL OR child_run_id = ?)";
+      }
+    }
+    const row = this.sqlite
+      .query(`UPDATE workflow_steps SET ${sets.join(", ")} WHERE ${where} RETURNING *`)
+      .get(...(params as never[]));
+    return row ? mapWorkflowStepRow(row as Record<string, unknown>) : null;
+  }
+
+  async commitWorkflowStep(input: WorkflowStepCompletion) {
+    const { step, status, usage } = input;
+    return this.sqlite.transaction(() => {
+      const row = this.sqlite.query(
+        `UPDATE workflow_steps SET status = ?, result_json = ?, error = ?,
+         usage_json = COALESCE(?, usage_json), finished_at = ?
+         WHERE id = ? AND job_id = ? AND ordinal = ? AND call_hash = ? AND status IN ('pending', 'running')
+         AND (? IS NULL OR EXISTS (SELECT 1 FROM workflow_jobs
+           WHERE id = workflow_steps.job_id AND status = 'running' AND lease_owner = ?))
+         RETURNING *`,
+      ).get(status, status === "succeeded" && input.result !== undefined ? JSON.stringify(input.result) : null,
+        status === "succeeded" ? null : input.error ?? null, usage ? JSON.stringify(usage) : null,
+        normalizeIso(input.finishedAt), step.id, step.jobId, step.ordinal, step.callHash,
+        input.leaseOwner ?? null, input.leaseOwner ?? null);
+      if (!row) return stepWinner(this.getWorkflowStepById(step.id), input);
+      const updated = mapWorkflowStepRow(row as Record<string, unknown>);
+      return { step: updated, event: this.insertEvent(stepCompletionEvent(updated, input)) };
+    }).immediate();
   }
 
   async deleteWorkflowStepsAfterOrdinal(jobId: string, ordinal: number): Promise<number> {

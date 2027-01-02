@@ -106,7 +106,7 @@ curl -X POST http://localhost:4310/api/v1/runs \
   -d '{ "kind": "blueprint", "prompt": "Add multi-currency checkout", "factoryId": "ws-...", "taskId": "DF-1" }'
 ```
 
-The internal `dynamicWorker` and `responseSchema` fields are not accepted on public start endpoints (`400`); dynamic workflow child runs are created only by the server's workflow executor from a root foreman's [`run_workflow`](/docs/cloud-runs/multi-agent-orchestration#dynamic-workflows) plan.
+The internal `dynamicWorker` and `responseSchema` fields are not accepted on public start endpoints (`400`); dynamic workflow child runs are created only by the server's workflow executor from a root foreman's [`run_workflow`](/docs/cloud-runs/multi-agent-orchestration#dynamic-workflows) plan. Follow the root run’s [event stream](/docs/cloud-runs/live-streaming-and-diffs#live-sse-transcripts) for each step’s saved outcome, including steps cancelled before a child started.
 
 Agent Run example:
 

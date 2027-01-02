@@ -1,114 +1,62 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="780" viewBox="0 0 1200 780">
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="574" viewBox="0 0 1120 574" role="img" aria-labelledby="title description">
+  <title id="title">One workflow outcome, one replay event</title>
+  <desc id="description">Completion and cancellation compete for the same call. The state store commits the winning state and redacted root event together, then the engine broadcasts its sequence number. A stale call writes nothing. A failed insert rolls back both writes.</desc>
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+    <marker id="end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#526d81"/>
     </marker>
-    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#15803d"/>
-    </marker>
+    <style>
+      text { font-family: 'Liberation Sans', Arial, sans-serif; fill: #193449; font-size: 17px }
+      .title { font-size: 34px; font-weight: 700; letter-spacing: -.7px }
+      .label { font-size: 13px; font-weight: 700; letter-spacing: 1.7px; fill: #516e81 }
+      .bold { font-size: 19px; font-weight: 700 }
+      .code { font-family: 'Liberation Mono', monospace; font-size: 15px }
+      .teal { fill: #05664f }
+      .muted { fill: #516e81; font-size: 16px }
+      .line { fill: none; stroke: #526d81; stroke-width: 2.3; marker-end: url(#end) }
+      .card { fill: #fff; stroke: #c4d2db; stroke-width: 1.5 }
+    </style>
   </defs>
-  <rect width="1200" height="780" fill="#f8fafc"/>
-  <style>
-    .title { font: 700 26px 'DejaVu Sans', Arial, sans-serif; fill: #0f172a; }
-    .sub { font: 400 14px 'DejaVu Sans', Arial, sans-serif; fill: #475569; }
-    .h { font: 700 17px 'DejaVu Sans', Arial, sans-serif; fill: #0f172a; }
-    .b { font: 400 13px 'DejaVu Sans', Arial, sans-serif; fill: #1e293b; }
-    .mono { font: 400 12px 'DejaVu Sans Mono', monospace; fill: #0f172a; }
-    .small { font: 400 11px 'DejaVu Sans', Arial, sans-serif; fill: #475569; }
-    .bad { font: 700 13px 'DejaVu Sans', Arial, sans-serif; fill: #b91c1c; }
-    .good { font: 700 13px 'DejaVu Sans', Arial, sans-serif; fill: #15803d; }
-    .box { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.8; rx: 10; }
-    .box-bad { fill: #fef2f2; stroke: #fca5a5; stroke-width: 2; rx: 12; }
-    .box-good { fill: #f0fdf4; stroke: #86efac; stroke-width: 2; rx: 12; }
-    .box-core { fill: #eff6ff; stroke: #93c5fd; stroke-width: 2; rx: 12; }
-    .box-dark { fill: #0f172a; stroke: #334155; stroke-width: 2; rx: 10; }
-    .pill { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.4; rx: 8; }
-  </style>
-
-  <text x="40" y="46" class="title">Architecture pass: one workflow lifecycle policy</text>
-  <text x="40" y="70" class="sub">workflow-lifecycle.ts owns how steps settle, cancel, cascade to child runs and finalize cancelled jobs; callers only say why.</text>
-
-  <!-- BEFORE -->
-  <rect x="28" y="92" width="1144" height="230" class="box-bad"/>
-  <text x="50" y="122" class="h">Before — three callers own three copies of the policy</text>
-  <text x="50" y="142" class="bad">7 literal workflow_step_completed sites; 3 active-child cancel loops; pending/running steps without a child run are skipped by the executor.</text>
-
-  <rect x="50" y="164" width="332" height="66" class="box"/>
-  <text x="66" y="188" class="mono">WorkflowExecutor.finishJob</text>
-  <text x="66" y="210" class="small">cancelRunningChildren: skips !childRunId; loop over ctx.steps</text>
-
-  <rect x="414" y="164" width="332" height="66" class="box"/>
-  <text x="430" y="188" class="mono">cancelWorkflowJob</text>
-  <text x="430" y="210" class="small">update job → steps loop → child loop → emit job</text>
-
-  <rect x="778" y="164" width="372" height="66" class="box"/>
-  <text x="794" y="188" class="mono">cancelWorkflowJobsForRoot</text>
-  <text x="794" y="210" class="small">copy of the same steps loop + child loop + emit job</text>
-
-  <rect x="50" y="248" width="1100" height="56" class="box"/>
-  <text x="66" y="272" class="small">Duplicated step settlement: status guard → updateWorkflowStep → build workflow_step_completed → emit; result/error/usage shapes drift between callers.</text>
-  <text x="66" y="292" class="small">Duplicated cascade: getRun → check queued/running/paused_on_gate → try cancelRun → swallow race. Pending steps with no child run never settle.</text>
-
-  <!-- AFTER -->
-  <rect x="28" y="340" width="1144" height="392" class="box-good"/>
-  <text x="50" y="370" class="h">After — thin callers over one deep lifecycle module</text>
-  <text x="50" y="390" class="good">Policy lives once: terminal guard + single emit in settleWorkflowStep; cancellation lists all steps and cascades active children; job finalize is idempotent.</text>
-
-  <!-- callers -->
-  <rect x="50" y="408" width="274" height="58" class="box"/>
-  <text x="66" y="432" class="mono">WorkflowExecutor</text>
-  <text x="66" y="452" class="small">decides succeeded / failed / cancelled / cancel</text>
-
-  <rect x="50" y="478" width="274" height="58" class="box"/>
-  <text x="66" y="502" class="mono">cancel_workflow tool</text>
-  <text x="66" y="522" class="small">decides why one job ends</text>
-
-  <rect x="50" y="548" width="274" height="58" class="box"/>
-  <text x="66" y="572" class="mono">cancelRun(root)</text>
-  <text x="66" y="592" class="small">decides the root run was cancelled</text>
-
-  <!-- module -->
-  <rect x="372" y="408" width="470" height="270" class="box-core"/>
-  <text x="392" y="436" class="h">workflow-lifecycle.ts internals</text>
-
-  <rect x="392" y="450" width="430" height="52" class="pill"/>
-  <text x="406" y="472" class="mono">settleWorkflowStep()</text>
-  <text x="406" y="490" class="small">terminal guard → update step → emit one workflow_step_completed</text>
-
-  <rect x="392" y="510" width="430" height="52" class="pill"/>
-  <text x="406" y="532" class="mono">cancelWorkflowSteps()</text>
-  <text x="406" y="550" class="small">list all steps → cancel pending/running (even without child) → cascade</text>
-
-  <rect x="392" y="570" width="430" height="46" class="pill"/>
-  <text x="406" y="590" class="mono">cancelChildRunIfActive()</text>
-  <text x="406" y="607" class="small">queued/running/paused_on_gate → cancelRun, swallow finish race</text>
-
-  <rect x="392" y="624" width="430" height="42" class="pill"/>
-  <text x="406" y="650" class="mono">finalizeCancelledWorkflowJob()</text>
-  <text x="846" y="650" class="small" text-anchor="end">job + steps + children → one job event</text>
-
-  <line x1="324" y1="437" x2="372" y2="490" stroke="#15803d" stroke-width="2.2" marker-end="url(#arrow-green)"/>
-  <line x1="324" y1="507" x2="372" y2="536" stroke="#15803d" stroke-width="2.2" marker-end="url(#arrow-green)"/>
-  <line x1="324" y1="577" x2="372" y2="590" stroke="#15803d" stroke-width="2.2" marker-end="url(#arrow-green)"/>
-
-  <!-- side effects -->
-  <rect x="884" y="408" width="266" height="116" class="box"/>
-  <text x="900" y="432" class="h">One persisted flow</text>
-  <text x="900" y="454" class="small">updateWorkflowStep / updateWorkflowJob</text>
-  <text x="900" y="472" class="small">emit workflow_step_completed</text>
-  <text x="900" y="490" class="small">cancelRun(child) only while active</text>
-  <text x="900" y="508" class="small">emit workflow_job_completed once</text>
-
-  <rect x="884" y="538" width="266" height="94" class="box"/>
-  <text x="900" y="562" class="h">Bug fixed</text>
-  <text x="900" y="584" class="small">Pending/running steps with no</text>
-  <text x="900" y="602" class="small">child run are cancelled and</text>
-  <text x="900" y="620" class="small">emit their completion event.</text>
-
-  <line x1="842" y1="474" x2="884" y2="466" stroke="#15803d" stroke-width="2.2" marker-end="url(#arrow-green)"/>
-  <line x1="842" y1="600" x2="884" y2="585" stroke="#15803d" stroke-width="2.2" marker-end="url(#arrow-green)"/>
-
-  <!-- footer -->
-  <rect x="372" y="690" width="778" height="34" class="box-dark"/>
-  <text x="388" y="712" class="small" fill="#e2e8f0">No schema/API/UI change · behavior locked by workflow-lifecycle.test.ts + workflow-executor.test.ts (pending-step cancellation regression).</text>
+  <path fill="#f7fafc" d="M0 0h1120v574H0z"/>
+  <text x="36" y="42" class="label">DEEPFACTORY  /  DYNAMIC WORKFLOWS</text>
+  <text x="36" y="88" class="title">One workflow outcome, one replay event</text>
+  <text x="36" y="122">The executor and cancellation path can finish the same call at the same time. The first commit wins.</text>
+  <text x="36" y="176" class="label">COMPETING WRITES</text>
+  <text x="326" y="176" class="label teal">ONE STATE STORE TRANSACTION</text>
+  <text x="818" y="176" class="label">AFTER COMMIT</text>
+  <rect x="36" y="200" width="238" height="87" rx="10" class="card"/>
+  <text x="54" y="234" class="bold">Executor</text>
+  <text x="54" y="261" class="muted">Result or error</text>
+  <rect x="36" y="315" width="238" height="87" rx="10" class="card"/>
+  <text x="54" y="349" class="bold">Cancellation</text>
+  <text x="54" y="376" class="muted">One job or the root run</text>
+  <path class="line" d="M274 243H322"/>
+  <path class="line" d="M274 358H322"/>
+  <rect x="326" y="194" width="438" height="215" rx="12" fill="#e9f8f1" stroke="#60b399" stroke-width="1.8"/>
+  <text x="348" y="231" class="bold teal">Check the active call and lease</text>
+  <text x="348" y="259" class="code">job · ordinal · step ID · call hash</text>
+  <path d="M348 278H742" stroke="#9dcdbf"/>
+  <text x="348" y="309" class="bold teal">Save state and redacted events</text>
+  <text x="348" y="340" class="code">commitWorkflowStep</text>
+  <text x="534" y="340">Step outcome</text>
+  <text x="348" y="373" class="code">commitWorkflowJob</text>
+  <text x="534" y="373">Cancelled steps, then job</text>
+  <path class="line" d="M764 301H814"/>
+  <rect x="818" y="194" width="266" height="215" rx="12" class="card"/>
+  <text x="838" y="229" class="bold">Broadcast once</text>
+  <text x="838" y="256">Use the saved sequence</text>
+  <text x="838" y="280">number for live delivery</text>
+  <text x="838" y="304">and replay.</text>
+  <path d="M838 323H1064" stroke="#c4d2db"/>
+  <text x="838" y="353" class="bold">Stop active children</text>
+  <text x="838" y="379" class="muted">Safe to retry after a restart.</text>
+  <rect x="36" y="443" width="1048" height="98" rx="10" fill="#18354a"/>
+  <g style="fill:#ffffff">
+    <text x="58" y="479" class="bold" style="fill:#fff">Same call</text>
+    <text x="58" y="509" style="fill:#dbeaf3">Return its saved outcome.</text>
+    <text x="382" y="479" class="bold" style="fill:#fff">Replaced call</text>
+    <text x="382" y="509" style="fill:#dbeaf3">Leave the new step untouched.</text>
+    <text x="742" y="479" class="bold" style="fill:#fff">Event insert fails</text>
+    <text x="742" y="509" style="fill:#dbeaf3">Roll back the entire transaction.</text>
+  </g>
 </svg>
