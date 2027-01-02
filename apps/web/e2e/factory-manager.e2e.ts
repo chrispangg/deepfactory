@@ -14,21 +14,20 @@ async function openPanel(
   name: "Tasks" | "Library" | "Runs" | "Settings",
   isMobile: boolean,
 ) {
-  const openPanels = page.getByRole("button", { name: "Open panels" });
-  if (isMobile && !(await openPanels.isVisible())) {
-    const label = name === "Settings" ? "Factory Settings" : name;
-    const link = page
-      .getByRole("navigation", { name: "Factory", exact: true })
-      .getByRole("link", { name: label, exact: true });
-    await expect(link).toBeVisible();
-    await link.click();
-    return;
-  }
-  const addPanel = page.getByRole("button", { name: "Add panel" });
-  if (!(await addPanel.isVisible())) {
-    await expect(openPanels).toBeVisible();
-    await openPanels.click();
-    await expect(addPanel).toBeVisible();
+  if (isMobile) {
+    const addPanel = page.getByRole("button", { name: "Add panel" });
+    if (!(await addPanel.isVisible())) {
+      const factoryNav = page.getByRole("navigation", { name: "Factory", exact: true });
+      if (await factoryNav.isVisible()) {
+        const label = name === "Settings" ? "Factory Settings" : name;
+        const link = factoryNav.getByRole("link", { name: label, exact: true });
+        await expect(link).toBeVisible();
+        await link.click();
+        return;
+      }
+      await page.getByRole("button", { name: "Open panels" }).click();
+      await expect(addPanel).toBeVisible();
+    }
   }
   const tab = page.getByRole("tab", { name: new RegExp(`^${name}`) });
   if ((await tab.count()) > 0 && (await tab.first().isVisible())) {
