@@ -346,13 +346,16 @@ test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and 
   const { factory } = (await wsRes.json()) as { factory: { id: string } };
 
   // Seed initial tasks across states.
+  const taskDescription = "Retry ledger migration description — only readable after opening the task.";
+  const taskNotes = "Running migration dry-run";
   await request.post(`/api/v1/factories/${factory.id}/tasks`, {
     data: {
       title: "Migrate ledger columns",
+      description: taskDescription,
       status: "in_progress",
       priority: "high",
       tags: ["db", "payments"],
-      notes: "Running migration dry-run",
+      notes: taskNotes,
     },
   });
   await request.post(`/api/v1/factories/${factory.id}/tasks`, {
@@ -380,6 +383,9 @@ test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and 
   await expect(tasksPanel).toContainText("Migrate ledger columns");
   await expect(tasksPanel).toContainText("DF-2");
   await expect(tasksPanel).not.toContainText("Old cancelled spike");
+  // List cards keep taskKey/title/tags/chips but never render description or notes before a click.
+  await expect(tasksPanel).not.toContainText(taskDescription);
+  await expect(tasksPanel).not.toContainText(taskNotes);
 
   // Toggle Cancelled filter to reveal DF-3.
   await tasksPanel.getByLabel(/Cancelled/).check();
@@ -417,13 +423,26 @@ test("supports Variant A Task Board CRUD, List/Kanban toggle, live updates, and 
   await expect(tasksPanel.getByRole("region", { name: "In Progress" })).toContainText(
     "Migrate ledger columns",
   );
+  await expect(tasksPanel.getByRole("region", { name: "In Progress" })).not.toContainText(
+    taskDescription,
+  );
+  await expect(tasksPanel.getByRole("region", { name: "In Progress" })).not.toContainText(
+    taskNotes,
+  );
   await expect(tasksPanel.getByRole("region", { name: "Done" })).toContainText(
     "Add webhook replay tests",
   );
   await expectNoSidewaysScroll(page);
 
-  // Switch back to List view, then open Factory Settings -> Promote to factory/ PR.
+  // Switch back to List view; opening the task reveals description and notes in its detail dialog.
   await tasksPanel.getByRole("button", { name: "List" }).click();
+  await tasksPanel.getByRole("button", { name: "Migrate ledger columns", exact: true }).click();
+  const taskDetailDialog = page.locator('[data-slot="task-detail-dialog"]');
+  await expect(taskDetailDialog).toBeVisible();
+  await expect(taskDetailDialog).toContainText(taskDescription);
+  await expect(taskDetailDialog).toContainText(taskNotes);
+  await page.keyboard.press("Escape");
+  await expect(taskDetailDialog).toBeHidden();
   await openPanel(page, "Settings", isMobile);
   const settingsPanel = page.getByRole("tabpanel", { name: "Factory settings panel" });
   await expect(settingsPanel).toBeVisible();
@@ -610,9 +629,16 @@ test("loads sample factory in static preview mode with Tasks, Library, and zero 
   await openPanel(page, "Tasks", isMobile);
   const sampleTasksPanel = page.getByRole("tabpanel", { name: "Factory tasks panel" });
   await expect(sampleTasksPanel).toContainText("DF-1");
+  const sampleDescription =
+    "Ensure retried checkouts never charge twice and duplicate webhooks return 200.";
+  const sampleNotes = "Waiting on schema_signoff gate for 0014_idempotency_ledger.sql.";
+  await expect(sampleTasksPanel).not.toContainText(sampleDescription);
+  await expect(sampleTasksPanel).not.toContainText(sampleNotes);
   await sampleTasksPanel.getByRole("button", { name: /^Add idempotency keys/ }).click();
   const taskDetail = page.locator('[data-slot="task-detail-dialog"]');
   await expect(taskDetail).toBeVisible();
+  await expect(taskDetail).toContainText(sampleDescription);
+  await expect(taskDetail).toContainText(sampleNotes);
   await expect(taskDetail.getByRole("heading", { name: "Agent Runs (1)" })).toBeVisible();
   await expect(taskDetail.getByRole("heading", { name: "Blueprint Runs (1)" })).toBeVisible();
   await expect(taskDetail.getByText("Failed", { exact: true })).toBeVisible();
