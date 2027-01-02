@@ -301,7 +301,7 @@ export interface BlueprintRunRecord {
   prompt: string;
   status: "queued" | "running" | "waiting_on_gate" | "completed" | "failed" | "cancelled";
   scopeStack: ScopeFrame[];
-  /** This task's own limit, which goes before the server's. */
+  /** This task's own limit, subject to deployment and repo ceilings. */
   budget?: TaskBudget;
   /** When someone last asked for it to be tried again. */
   retriedAt?: string;
@@ -802,6 +802,8 @@ export interface BlueprintRunDetailResponse {
   limit?: TaskBudget;
   /** Set when the limit keeps another stage from starting. */
   reachedLimit?: string;
+  /** A larger retry request cannot lift the active ceiling. */
+  hardLimitReached?: boolean;
   /** The Blueprint it follows. Missing when that's the server's. */
   blueprintGraph?: BlueprintGraphPayload;
   prUrl?: string;
@@ -1062,6 +1064,42 @@ export type ProviderDefaultsRequest =
   | { harness: "mock" }
   | { harness: null }
   | { harness: string; provider: ProviderId; model: string };
+
+// Budget settings (/api/v1/settings/budgets, admin-only)
+export type BudgetUnit = "tokens" | "usd";
+
+export type BudgetSource = "deployment" | "saved" | "default" | "unset";
+
+export interface BudgetField {
+  key: string;
+  label: string;
+  scope: string;
+  unit: BudgetUnit;
+  deployment: number | null;
+  saved: number | null;
+  defaultValue: number | null;
+  effective: number | null;
+  source: BudgetSource;
+  locked: boolean;
+}
+
+export interface BudgetSettingsResponse {
+  version: number;
+  updatedAt: string | null;
+  updatedBy: string | null;
+  sections: {
+    agentRun: BudgetField[];
+    blueprintRun: BudgetField[];
+    repos: BudgetField[];
+  };
+}
+
+export interface BudgetSettingsUpdateRequest {
+  expectedVersion: number;
+  agentRun?: Record<string, number | null>;
+  blueprintRun?: Record<string, number | null>;
+  repos?: Record<string, number | null>;
+}
 
 export type OnboardingState = "pending" | "in_progress" | "done" | "skipped";
 

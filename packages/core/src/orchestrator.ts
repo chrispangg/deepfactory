@@ -64,7 +64,7 @@ import {
 import type { RepoFactories } from "./repo-factories.ts";
 import { assertRepoStart } from "./repo-spec.ts";
 import { ScorerEngine } from "./scorer-engine.ts";
-import { describeReachedLimit, TASK_LIMIT_REACHED, type TaskUsage } from "./task-limit.ts";
+import { TASK_LIMIT_REACHED } from "./task-limit.ts";
 import {
   buildForemanDecisionPrompt,
   buildForemanIntakePrompt,
@@ -295,11 +295,6 @@ function createForemanFrame(factory: CompiledFactory): ScopeFrame {
     scopeWorker: factory.foreman,
     previousRunId: null,
   };
-}
-
-/** Only the server's owner can raise the limits of a repo's own factory. */
-function adviseOnLimit(task: BlueprintRunRecord, action: string): string {
-  return task.definitionSource ? "" : ` To go on, ${action} with a higher limit.`;
 }
 
 function toTaskStep(
@@ -866,9 +861,9 @@ export class BlueprintOrchestrator {
     // One of its parallel stages may have failed while another waits for an approval.
     if (task.status === "waiting_on_gate" && !startsStage) throw refusal();
     const budget = options.budget ? { ...task.budget, ...options.budget } : task.budget;
-    const reachedLimit = startsStage && (await this.findReachedLimit({ ...task, budget }));
+    const reachedLimit = startsStage && (await this.findReachedLimit({ ...task, budget }, "retry it"));
     if (reachedLimit) {
-      throw new TaskConflictError(`${reachedLimit}${adviseOnLimit(task, "retry it")}`, TASK_LIMIT_REACHED);
+      throw new TaskConflictError(reachedLimit, TASK_LIMIT_REACHED);
     }
     const retry = { blueprintRunId, version: task.version, budget, retriedAt: new Date().toISOString(), ...plan };
     if (!(await this.stateStore.retryBlueprintRun(retry))) {
@@ -885,17 +880,14 @@ export class BlueprintOrchestrator {
   }
 
   /** What a task has used so far, with all its child runs, and the limit that applies to it. */
-  async getTaskUsage(
-    task: BlueprintRunRecord,
-  ): Promise<{ usage: TaskUsage; limit: TaskBudget; reachedLimit?: string }> {
-    const { usage, limit } = await this.runEngine.usageLimits.getTaskUsage(task);
-    const reachedLimit =
-      describeReachedLimit(usage, limit) ?? (await this.runEngine.usageLimits.findReachedDayLimit(task.definitionSource));
-    return { usage, limit, ...(reachedLimit ? { reachedLimit } : {}) };
+  getTaskUsage(task: BlueprintRunRecord) {
+    return this.runEngine.usageLimits.getTaskUsage(task);
   }
 
-  private async findReachedLimit(task: BlueprintRunRecord): Promise<string | undefined> {
-    return (await this.getTaskUsage(task)).reachedLimit;
+  private async findReachedLimit(task: BlueprintRunRecord, action: string): Promise<string | undefined> {
+    const { reachedLimit, hardLimitReached } = await this.getTaskUsage(task);
+    if (!reachedLimit || hardLimitReached) return reachedLimit;
+    return `${reachedLimit} To go on, ${action} with a higher limit.`;
   }
 
   /** Works out where a task goes on after it failed or was stopped. */
@@ -2464,10 +2456,10 @@ export class BlueprintOrchestrator {
     params: StageParams,
   ): Promise<StageRunResult> {
     const { stageName } = params;
-    const reachedLimit = await this.findReachedLimit(leased.task);
+    const reachedLimit = await this.findReachedLimit(leased.task, "retry the task");
     if (reachedLimit) {
       throw new StageNotStartedError(
-        `${reachedLimit} ${stageName ? `'${stageName}' didn't start` : "The agent didn't start"}, and the work so far is saved.${adviseOnLimit(leased.task, "retry the task")}`,
+        `${reachedLimit} ${stageName ? `'${stageName}' didn't start` : "The agent didn't start"}, and the work so far is saved.`,
       );
     }
     return this.executeStage(leased, position, await this.enqueueStage(leased, position, params));

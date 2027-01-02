@@ -485,6 +485,7 @@ describe.each(DATABASES)("a task's limit (%s)", (database) => {
     expect(task.status).toBe("failed");
     expect(task.errorMessage).toContain("limit of 100 tokens");
     expect(task.errorMessage).toContain("has used 100");
+    expect(task.errorMessage).not.toContain("higher limit");
     expect(task.errorMessage).toContain("'ship' didn't start");
     expect(host.started()).not.toContain("ship");
     expect((await server.getRun(parentId)).run.status).toBe("succeeded");

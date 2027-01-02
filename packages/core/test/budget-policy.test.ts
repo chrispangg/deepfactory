@@ -213,27 +213,36 @@ function setUpEngine(budgets: ConstructorParameters<typeof CloudAgentRunEngine>[
     budgets,
   });
   const start = async (budget?: { maxRunTokens: number }) => {
-    const { run } = await engine.enqueueRun({ prompt: "do one turn", worker: "coder", budget }, { deferWake: true });
+    const { run } = await engine.enqueueRun(
+      { prompt: "do one turn", worker: "coder", budget },
+      { deferWake: true },
+    );
     return engine.executeRun(run.id);
   };
-  return { engine, stateStore, start };
+  return { engine, stateStore, start, dbPath: join(dir, "state.db") };
 }
 
 describe("saved budget settings apply to new runs without restarting", () => {
   test("an existing worker observes a new token default, a request override and a reset", async () => {
-    const { stateStore, start } = setUpEngine();
+    const { engine, stateStore, start, dbPath } = setUpEngine();
     const first = await start();
     expect(first.status).toBe("succeeded");
     expect((first.usage?.inputTokens ?? 0) + (first.usage?.outputTokens ?? 0)).toBe(140);
 
-    // Save a lower token default after the engine and run worker already exist.
-    await stateStore.saveBudgetSettings({
+    const queued = await engine.enqueueRun(
+      { prompt: "queued before a settings change", worker: "coder" },
+      { deferWake: true },
+    );
+    // A separate connection represents the admin server. Close it before the worker reads.
+    const server = new SqliteStateStore(dbPath);
+    await server.saveBudgetSettings({
       expectedVersion: null,
       overrides: { agentRun: { maxRunTokens: 50 } },
       updatedAt: new Date().toISOString(),
       updatedBy: "ada",
     });
-    const stopped = await start();
+    server.close();
+    const stopped = await engine.executeRun(queued.run.id);
     expect(stopped).toMatchObject({ status: "failed", errorCode: "BUDGET_EXCEEDED" });
     expect(stopped.errorMessage).toContain("Run token budget exceeded: 140 tokens > limit 50.");
 

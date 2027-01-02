@@ -12,11 +12,12 @@ export interface RaisedLimit {
  */
 export function getRaisedLimit({
   task,
+  hardLimitReached,
   usage,
   limit,
-}: Pick<BlueprintRunDetailResponse, "task" | "usage" | "limit">): RaisedLimit | undefined {
+}: Pick<BlueprintRunDetailResponse, "task" | "usage" | "limit" | "hardLimitReached">): RaisedLimit | undefined {
   // With all stages done, only the pull request is left, and that uses nothing.
-  if (!usage || !limit || task.scopeStack.length === 0) return undefined;
+  if (hardLimitReached || !usage || !limit || task.scopeStack.length === 0) return undefined;
   const { maxTaskTokens, maxTaskCostUsd } = limit;
   const budget: TaskBudget = {};
   const added: string[] = [];

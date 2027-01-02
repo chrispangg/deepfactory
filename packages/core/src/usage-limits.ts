@@ -82,9 +82,17 @@ export class UsageLimits {
   }
 
   /** What a task has used, and the limit that applies to it. */
-  async getTaskUsage(task: LimitedTask): Promise<{ usage: TaskUsage; limit: TaskBudget }> {
-    const policy = await this.budgetPolicy.getEffectivePolicy();
-    return { usage: await this.getUsage({ task }), limit: this.limitWithPolicy(policy, task) };
+  async getTaskUsage(task: LimitedTask) {
+    const policy = await this.getEffectivePolicy();
+    const usage = await this.getUsage({ task });
+    const limit = this.limitWithPolicy(policy, task);
+    const dayLimit = await this.findReachedDayLimitWith(policy, task.definitionSource);
+    const reachedLimit = describeReachedLimit(usage, limit) ?? dayLimit;
+    if (!reachedLimit) return { usage, limit };
+    // A retry can replace a request or saved default, but cannot lift these ceilings.
+    const deployment = resolveTaskLimit(this.getDeploymentBudgets());
+    const ceiling = task.definitionSource ? limitRepoTask(deployment, repoBudgetFromPolicy(policy)) : deployment;
+    return { usage, limit, reachedLimit, hardLimitReached: Boolean(dayLimit || describeReachedLimit(usage, ceiling)) };
   }
 
   private limitWithPolicy(

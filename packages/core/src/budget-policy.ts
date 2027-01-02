@@ -76,9 +76,19 @@ function resolveField(
   unit: BudgetUnit,
 ): BudgetFieldPolicy {
   return {
-    deployment, saved, defaultValue, unit,
+    deployment,
+    saved,
+    defaultValue,
+    unit,
     effective: deployment ?? saved ?? defaultValue,
-    source: deployment !== null ? "deployment" : saved !== null ? "saved" : defaultValue !== null ? "default" : "unset",
+    source:
+      deployment !== null
+        ? "deployment"
+        : saved !== null
+          ? "saved"
+          : defaultValue !== null
+            ? "default"
+            : "unset",
     locked: deployment !== null,
   };
 }
@@ -143,11 +153,9 @@ export function resolveEffectiveBudgetPolicy(
 }
 
 /** One limit with a per-request override. Explicit deployment ceilings stay authoritative. */
-function resolveWithOverride(
-  field: BudgetFieldPolicy,
-  override: number | undefined,
-): number | undefined {
-  if (override === undefined || !Number.isFinite(override) || override < 0) return field.effective ?? undefined;
+function resolveWithOverride(field: BudgetFieldPolicy, override: number | undefined): number | undefined {
+  if (override === undefined || !Number.isFinite(override) || override < 0)
+    return field.effective ?? undefined;
   // Zero opts out of a saved default. A deployment ceiling still applies.
   if (override === 0) return field.deployment ?? undefined;
   return Math.min(override, field.deployment ?? Infinity);
@@ -168,10 +176,7 @@ export function resolveRunBudgetWithPolicy(
 }
 
 /** Whole Blueprint Run limits across deployment ceilings, saved defaults and a task override. */
-export function resolveTaskLimitWithPolicy(
-  policy: EffectiveBudgetPolicy,
-  override?: TaskBudget,
-): TaskBudget {
+export function resolveTaskLimitWithPolicy(policy: EffectiveBudgetPolicy, override?: TaskBudget): TaskBudget {
   const maxTaskTokens = resolveWithOverride(policy.blueprintRun.maxTaskTokens, override?.maxTaskTokens);
   const maxTaskCostUsd = resolveWithOverride(policy.blueprintRun.maxTaskCostUsd, override?.maxTaskCostUsd);
   return {
@@ -310,7 +315,12 @@ export function parseBudgetSettingsInput(
   deployment: DeploymentBudgets = {},
 ): BudgetSettingsParseResult {
   if (!isPlainObject(raw)) {
-    return { ok: false, status: 400, code: "INVALID_BUDGET_SETTINGS", error: "Request body must be a JSON object." };
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_BUDGET_SETTINGS",
+      error: "Request body must be a JSON object.",
+    };
   }
   for (const key of Object.keys(raw)) {
     if (!["expectedVersion", "agentRun", "blueprintRun", "repos"].includes(key)) {
@@ -325,7 +335,9 @@ export function parseBudgetSettingsInput(
   const expectedVersion = raw.expectedVersion;
   if (typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
     return {
-      ok: false, status: 400, code: "INVALID_BUDGET_SETTINGS",
+      ok: false,
+      status: 400,
+      code: "INVALID_BUDGET_SETTINGS",
       error: "Field 'expectedVersion' must be a non-negative integer.",
     };
   }
@@ -346,7 +358,12 @@ export function parseBudgetSettingsInput(
     const fields: Record<string, BudgetFieldPolicy> = policy[section];
     const patch = Object.hasOwn(raw, section) ? raw[section] : {};
     if (!isPlainObject(patch)) {
-      return { ok: false, status: 400, code: "INVALID_BUDGET_SETTINGS", error: `'${section}' must be an object.` };
+      return {
+        ok: false,
+        status: 400,
+        code: "INVALID_BUDGET_SETTINGS",
+        error: `'${section}' must be an object.`,
+      };
     }
     const values: Record<string, number> = { ...current?.[section] };
     for (const [key, value] of Object.entries(patch)) {
@@ -356,20 +373,32 @@ export function parseBudgetSettingsInput(
       }
       const field = fields[key]!;
       if (field.locked && value !== null) {
-        return { ok: false, status: 400, code: "BUDGET_FIELD_LOCKED", error: `'${name}' is locked by deployment configuration.` };
+        return {
+          ok: false,
+          status: 400,
+          code: "BUDGET_FIELD_LOCKED",
+          error: `'${name}' is locked by deployment configuration.`,
+        };
       }
       changed = true;
       if (value === null) {
         delete values[key];
       } else {
         const validated = validateInputValue(name, field.unit, value);
-        if (!validated.ok) return { ok: false, status: 400, code: "INVALID_BUDGET_SETTINGS", error: validated.error };
+        if (!validated.ok)
+          return { ok: false, status: 400, code: "INVALID_BUDGET_SETTINGS", error: validated.error };
         values[key] = validated.value;
       }
     }
     if (Object.keys(values).length) overrides[section] = values;
   }
-  if (!changed) return { ok: false, status: 400, code: "INVALID_BUDGET_SETTINGS", error: "Supply at least one budget field." };
+  if (!changed)
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_BUDGET_SETTINGS",
+      error: "Supply at least one budget field.",
+    };
   return { ok: true, expectedVersion, overrides };
 }
 
@@ -383,16 +412,22 @@ export class BudgetPolicy {
     this.deployment = options.deploymentBudgets ?? {};
   }
 
-  getDeploymentBudgets() { return this.deployment; }
+  getDeploymentBudgets() {
+    return this.deployment;
+  }
 
-  getSaved() { return this.stateStore.getBudgetSettings(); }
+  getSaved() {
+    return this.stateStore.getBudgetSettings();
+  }
 
   async getEffective() {
     const saved = await this.getSaved();
     return { saved, policy: resolveEffectiveBudgetPolicy(this.deployment, saved ?? {}) };
   }
 
-  async getEffectivePolicy() { return (await this.getEffective()).policy; }
+  async getEffectivePolicy() {
+    return (await this.getEffective()).policy;
+  }
 
   save(input: BudgetSettingsSaveInput) {
     return this.stateStore.saveBudgetSettings({ ...input, expectedVersion: input.expectedVersion || null });
