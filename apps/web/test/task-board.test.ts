@@ -38,6 +38,7 @@ function task(patch: Partial<TaskRecord> = {}): TaskRecord {
 
 function panel(viewMode: "list" | "kanban") {
   return createElement(WorkspaceTasksPanel, {
+    asPage: false,
     tasks: [task()],
     workspaceRequests: [],
     runs: [],
