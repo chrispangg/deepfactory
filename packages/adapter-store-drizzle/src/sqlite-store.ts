@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, max, or } from "drizzle-orm";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import type {
+  AttachmentRef,
   BenchmarkRunRecord,
   BenchmarkRunStatus,
   AuthInvitationInput,
@@ -156,6 +157,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   priority TEXT NOT NULL DEFAULT 'medium',
   tags_json TEXT NOT NULL DEFAULT '[]',
   notes TEXT,
+  attachments_json TEXT NOT NULL DEFAULT '[]',
   linked_run_ids_json TEXT NOT NULL DEFAULT '[]',
   pr_refs_json TEXT NOT NULL DEFAULT '[]',
   factory_resolution_json TEXT,
@@ -204,6 +206,7 @@ CREATE TABLE IF NOT EXISTS factory_messages (
   seq INTEGER NOT NULL,
   role TEXT NOT NULL,
   content TEXT NOT NULL,
+  attachments_json TEXT NOT NULL DEFAULT '[]',
   user_id TEXT,
   tool_calls_json TEXT,
   trigger_event_ids_json TEXT,
@@ -257,6 +260,7 @@ CREATE TABLE IF NOT EXISTS blueprint_runs (
   trigger_source TEXT NOT NULL,
   trigger_payload_json TEXT,
   prompt TEXT NOT NULL,
+  attachments_json TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL,
   scope_stack_json TEXT NOT NULL,
   error_message TEXT,
@@ -344,6 +348,7 @@ CREATE TABLE IF NOT EXISTS run_messages (
   role TEXT NOT NULL,
   author TEXT,
   content TEXT NOT NULL,
+  attachments_json TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL,
   snapshot_key TEXT,
   created_at TEXT NOT NULL,
@@ -827,6 +832,7 @@ const EXTRA_BLUEPRINT_RUN_COLUMNS: Array<[string, string]> = [
   ["definition_source_json", "TEXT"],
   ["factory_resolution_json", "TEXT"],
   ["retried_at", "TEXT"],
+  ["attachments_json", "TEXT NOT NULL DEFAULT '[]'"],
 ];
 
 const EXTRA_BENCHMARK_TRIAL_COLUMNS: Array<[string, string]> = [["is_scored", "INTEGER NOT NULL DEFAULT 1"]];
@@ -886,13 +892,14 @@ const ANSWERED_RUNS = `SELECT id FROM runs
   )`;
 
 function toTaskValues(
-  patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
+  patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "attachments" | "updatedAt">>,
 ): Partial<typeof schema.blueprintRuns.$inferInsert> {
   return {
     updatedAt: patch.updatedAt ?? new Date().toISOString(),
     ...(patch.status !== undefined ? { status: patch.status } : {}),
     ...(patch.scopeStack !== undefined ? { scopeStackJson: JSON.stringify(patch.scopeStack) } : {}),
     ...(patch.errorMessage !== undefined ? { errorMessage: patch.errorMessage } : {}),
+    ...(patch.attachments !== undefined ? { attachmentsJson: JSON.stringify(patch.attachments) } : {}),
     ...(patch.status && patch.status !== "running" ? { leaseOwner: null, leaseExpiresAt: null } : {}),
   };
 }
@@ -907,6 +914,9 @@ function mapBlueprintRunRow(row: typeof schema.blueprintRuns.$inferSelect): Blue
       ? { triggerPayload: JSON.parse(row.triggerPayloadJson) as Record<string, unknown> }
       : {}),
     prompt: row.prompt,
+    ...(row.attachmentsJson && row.attachmentsJson !== "[]"
+      ? { attachments: JSON.parse(row.attachmentsJson) as AttachmentRef[] }
+      : {}),
     status: row.status as BlueprintRunStatus,
     scopeStack: JSON.parse(row.scopeStackJson) as ScopeFrame[],
     ...(row.errorMessage ? { errorMessage: row.errorMessage } : {}),
@@ -997,6 +1007,9 @@ function mapRunMessageRow(row: typeof schema.runMessages.$inferSelect): RunMessa
     role: row.role as RunMessageRecord["role"],
     ...(row.author ? { author: row.author } : {}),
     content: row.content,
+    ...(row.attachmentsJson && row.attachmentsJson !== "[]"
+      ? { attachments: JSON.parse(row.attachmentsJson) as AttachmentRef[] }
+      : {}),
     status: row.status as RunMessageRecord["status"],
     ...(row.snapshotKey ? { snapshotKey: row.snapshotKey } : {}),
     createdAt: row.createdAt,
@@ -1092,6 +1105,9 @@ function mapFactoryMessageRow(
     seq: row.seq,
     role: row.role as FactoryMessageRole,
     content: row.content,
+    ...(row.attachmentsJson && row.attachmentsJson !== "[]"
+      ? { attachments: JSON.parse(row.attachmentsJson) as AttachmentRef[] }
+      : {}),
     ...(row.userId != null ? { userId: row.userId } : {}),
     ...(row.toolCallsJson ? { toolCalls: JSON.parse(row.toolCallsJson) as unknown[] } : {}),
     ...(row.triggerEventIdsJson
@@ -1158,6 +1174,9 @@ function mapTaskRow(row: typeof schema.tasks.$inferSelect): TaskRecord {
     priority: row.priority as TaskPriority,
     tags: JSON.parse(row.tagsJson || "[]") as string[],
     ...(row.notes != null ? { notes: row.notes } : {}),
+    ...(row.attachmentsJson && row.attachmentsJson !== "[]"
+      ? { attachments: JSON.parse(row.attachmentsJson) as AttachmentRef[] }
+      : {}),
     linkedRunIds: JSON.parse(row.linkedRunIdsJson || "[]") as string[],
     prRefs: JSON.parse(row.prRefsJson || "[]") as TaskPrRef[],
     ...(row.factoryResolutionJson
@@ -1181,6 +1200,9 @@ function mapRawTaskRow(row: Record<string, unknown>): TaskRecord {
     priority: String(row.priority) as TaskPriority,
     tags: JSON.parse(String(row.tags_json || "[]")) as string[],
     ...(row.notes != null ? { notes: String(row.notes) } : {}),
+    ...(row.attachments_json != null && row.attachments_json !== "[]"
+      ? { attachments: JSON.parse(String(row.attachments_json)) as AttachmentRef[] }
+      : {}),
     linkedRunIds: JSON.parse(String(row.linked_run_ids_json || "[]")) as string[],
     prRefs: JSON.parse(String(row.pr_refs_json || "[]")) as TaskPrRef[],
     ...(row.factory_resolution_json != null
@@ -2579,10 +2601,11 @@ export class SqliteStateStore implements StateStore {
       ["factory_snapshots", [["files_json", "TEXT"]]],
       ["runs", EXTRA_RUN_COLUMNS],
       ["blueprint_runs", EXTRA_BLUEPRINT_RUN_COLUMNS],
-      ["tasks", [["factory_resolution_json", "TEXT"]]],
+      ["tasks", [["factory_resolution_json", "TEXT"], ["attachments_json", "TEXT NOT NULL DEFAULT '[]'"]]],
       ["gates", [["kind", "TEXT"]]],
       ["benchmark_trials", EXTRA_BENCHMARK_TRIAL_COLUMNS],
-      ["factory_messages", [["user_id", "TEXT"]]],
+      ["factory_messages", [["user_id", "TEXT"], ["attachments_json", "TEXT NOT NULL DEFAULT '[]'"]]],
+      ["run_messages", [["attachments_json", "TEXT NOT NULL DEFAULT '[]'"]]],
       ["coordinator_events", [["user_id", "TEXT"]]],
       ["user_questions", [["user_id", "TEXT"]]],
       ["workflow_jobs", [["graph_json", "TEXT"]]],
@@ -2697,6 +2720,7 @@ export class SqliteStateStore implements StateStore {
         triggerSource: task.triggerSource,
         triggerPayloadJson: task.triggerPayload ? JSON.stringify(task.triggerPayload) : null,
         prompt: task.prompt,
+        attachmentsJson: task.attachments ? JSON.stringify(task.attachments) : "[]",
         status: task.status,
         scopeStackJson: JSON.stringify(task.scopeStack),
         errorMessage: task.errorMessage ?? null,
@@ -2739,7 +2763,7 @@ export class SqliteStateStore implements StateStore {
 
   async updateBlueprintRun(
     id: string,
-    patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "updatedAt">>,
+    patch: Partial<Pick<BlueprintRunRecord, "status" | "scopeStack" | "errorMessage" | "attachments" | "updatedAt">>,
   ): Promise<void> {
     this.db.update(schema.blueprintRuns).set(toTaskValues(patch)).where(eq(schema.blueprintRuns.id, id)).run();
   }
@@ -3337,6 +3361,7 @@ export class SqliteStateStore implements StateStore {
         role: msg.role,
         author: msg.author ?? null,
         content: msg.content,
+        attachmentsJson: msg.attachments ? JSON.stringify(msg.attachments) : "[]",
         status: msg.status,
         snapshotKey: msg.snapshotKey ?? null,
         createdAt: msg.createdAt,
@@ -3362,6 +3387,7 @@ export class SqliteStateStore implements StateStore {
     if (patch.snapshotKey !== undefined) values.snapshotKey = patch.snapshotKey;
     if (patch.startedAt !== undefined) values.startedAt = patch.startedAt;
     if (patch.finishedAt !== undefined) values.finishedAt = patch.finishedAt;
+    if (patch.attachments !== undefined) values.attachmentsJson = JSON.stringify(patch.attachments);
     if (Object.keys(values).length === 0) return;
 
     this.db.update(schema.runMessages).set(values).where(eq(schema.runMessages.id, id)).run();
@@ -4196,6 +4222,7 @@ export class SqliteStateStore implements StateStore {
           seq,
           role: msg.role,
           content: msg.content,
+          attachmentsJson: msg.attachments ? JSON.stringify(msg.attachments) : "[]",
           userId: msg.userId ?? null,
           toolCallsJson: msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
           triggerEventIdsJson: msg.triggerEventIds ? JSON.stringify(msg.triggerEventIds) : null,
@@ -4210,6 +4237,7 @@ export class SqliteStateStore implements StateStore {
         seq,
         role: msg.role,
         content: msg.content,
+        ...(msg.attachments ? { attachments: msg.attachments } : {}),
         ...(msg.userId ? { userId: msg.userId } : {}),
         ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
         ...(msg.triggerEventIds ? { triggerEventIds: msg.triggerEventIds } : {}),
@@ -4625,6 +4653,7 @@ export class SqliteStateStore implements StateStore {
           priority,
           tagsJson: JSON.stringify(tags),
           notes: input.notes ?? null,
+          attachmentsJson: JSON.stringify(input.attachments ?? []),
           linkedRunIdsJson: JSON.stringify(linkedRunIds),
           prRefsJson: JSON.stringify(prRefs),
           factoryResolutionJson: input.factoryResolution ? JSON.stringify(input.factoryResolution) : null,
@@ -4797,6 +4826,10 @@ export class SqliteStateStore implements StateStore {
       if (patch.notes !== undefined) {
         sets.push("notes = ?");
         params.push(patch.notes);
+      }
+      if (patch.attachments !== undefined) {
+        sets.push("attachments_json = ?");
+        params.push(JSON.stringify(patch.attachments));
       }
       if (
         patch.linkedRunIds !== undefined ||

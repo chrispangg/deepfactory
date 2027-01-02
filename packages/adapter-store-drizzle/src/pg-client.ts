@@ -33,6 +33,7 @@ import migration0030 from "../drizzle/0030_remove_personal_factory_pg.sql" with 
 import migration0031 from "../drizzle/0031_factory_schedules_pg.sql" with { type: "text" };
 import migration0032 from "../drizzle/0032_dynamic_workflows_pg.sql" with { type: "text" };
 import migration0033 from "../drizzle/0033_workflow_plan_graph_pg.sql" with { type: "text" };
+import migration0034 from "../drizzle/0034_attachments_pg.sql" with { type: "text" };
 import { PgStateStore, type PgQueryExecutor, type PgQueryResult, type PgStateStoreOptions } from "./pg-store.ts";
 
 // Imported, not read from disk, so they are also there when the CLI is built as one file.
@@ -70,6 +71,7 @@ const MIGRATIONS = [
   migration0031,
   migration0032,
   migration0033,
+  migration0034,
 ];
 
 export function splitSqlStatements(sqlText: string): string[] {
