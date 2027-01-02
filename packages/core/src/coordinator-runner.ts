@@ -1689,7 +1689,7 @@ async function checkWorkspaceBudgets(options: {
 
   // 4. Aggregate workspace task budget (maxTaskTokens / maxTaskCostUsd)
   const taskLimit = usageLimits
-    ? usageLimits.resolveTaskLimit({ definitionSource: workspace.definitionSource })
+    ? await usageLimits.resolveStandaloneLimit(workspace.definitionSource)
     : resolveTaskLimit(budgets);
   if (taskLimit.maxTaskTokens !== undefined || taskLimit.maxTaskCostUsd !== undefined) {
     const [runs, messages] = await Promise.all([

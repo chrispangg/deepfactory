@@ -7,6 +7,8 @@ DeepFactory provides first-party Azure adapters (`@deepagentsdk/factory-adapter-
 
 > PostgreSQL deployments also run migration `0019_task_sessions_foreman_pg.sql` (worker sessions, run `session_id`, gate `kind`) on startup.
 
+For deployments with multiple workers, use the same PostgreSQL database and the same deployment ceilings on each replica. [Settings → Budgets & Limits](/docs/foundry-config/studio-and-analytics#budgets-and-limits) writes to shared state. Upgrade all replicas before relying on live settings.
+
 ## Mode 1: Hybrid Dokploy / VPS + Azure ACA Sandboxes
 
 Keep the Control Plane, Web UI, and PostgreSQL on your own VPS (zero Docker socket mount) while offloading every agent sandbox to **Azure Container Apps Dynamic Sessions**.

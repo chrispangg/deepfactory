@@ -78,6 +78,8 @@ export class ExampleSandboxProvider implements SandboxProvider {
 
 ## Implementation Checklist
 
+When the engine stops a run at a [budget limit](/docs/foundry-config/studio-and-analytics#run-budget-guardrails), honor cancellation and release the sandbox. The engine owns model usage limits. Keep sandbox resource quotas separate.
+
 1. **Preserve `runnerHash`** — `resolveRunner` must return the exact `runner.runnerHash` and `providerId: this.id`. Use `runnerHash` to cache prebuilt images or template snapshots.
 2. **Handle both relative and absolute paths in `putFiles` / `getFiles`** — `WorkspaceSnapshotBundle` writes and reads relative paths (like `.specfoundry-snapshot.patch` and untracked repo files) in `handle.workspaceDir`, while `HarnessAdapter` stages absolute paths (like `/run/factory/claude/mcp.json` and `/root/.claude/projects`).
 3. **Honor `AbortSignal` (`req.signal`)** — Cooperative run cancellation and budget guardrails abort `req.signal` mid-turn. Kill the remote process immediately on abort and emit an `exit` chunk without leaking the sandbox. A workflow cancellation can already be durable when a child receives its abort signal. Cleanup must also tolerate the child finishing first.

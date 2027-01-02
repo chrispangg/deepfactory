@@ -99,6 +99,8 @@ Omit `--detach` to run synchronously (`?sync=true`) and wait for completion.
 
 ## REST API (`POST /api/v1/runs`)
 
+Omit `budget` to use [Settings → Budgets & Limits](/docs/foundry-config/studio-and-analytics#budgets-and-limits). Agent requests use `maxRunTokens` and `maxRunCostUsd`. Blueprint requests use `maxTaskTokens` and `maxTaskCostUsd`. The server caps requests at positive deployment limits and applies repo ceilings separately.
+
 The canonical Run endpoint accepts `kind: "agent"` (default) or `kind: "blueprint"`, shared `prompt`, optional `factoryId`, `taskId` (legacy `projectTaskId`/`taskKey`), `repo`, `factory`, `budget`, `triggerSource`, and `externalRef`. Creating an Agent Run enqueues asynchronously (`202 { run, kind }`, executed by `RunWorkerPool`); creating a Blueprint Run creates it and schedules its background execution asynchronously (`202 { run, kind }`). Append `?sync=true` to wait (`201`, existing style). Linking a Task (`taskId`) appends the created top-level Run to the Task's single `linkedRunIds` list; an invalid worker/start stage/repo/factory fails before anything is created:
 
 ```bash

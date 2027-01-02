@@ -72,6 +72,8 @@ When upgrading a custom state store, implement [Task links and Blueprint start r
 </Step>
 </Steps>
 
+All workers and the control plane must use the same `StateStore` for [live budget settings](/docs/developers/protocol-ports#instance-budget-settings). Resolve defaults when execution begins so queued work receives current limits.
+
 ## Guides by Port
 
 <Cards>

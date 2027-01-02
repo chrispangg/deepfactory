@@ -496,6 +496,14 @@ export const pgSettings = pgTable("settings", {
   value: text("value").notNull(),
 });
 
+export const pgBudgetSettings = pgTable("budget_settings", {
+  id: text("id").primaryKey(),
+  payloadJson: jsonb("payload_json").notNull(),
+  version: integer("version").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: text("updated_by"),
+});
+
 export const pgWebhookDeliveries = pgTable(
   "webhook_deliveries",
   {

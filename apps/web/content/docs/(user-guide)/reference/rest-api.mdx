@@ -151,6 +151,25 @@ curl -s "http://localhost:4310/api/v1/runs?kind=blueprint&limit=20&cursor=$NEXT"
 
 When auth is on, `answeredBy` and `author` are always the user that the key or cookie belongs to, and the ones in the body are ignored. When auth is off, the server saves what the body says.
 
+## Budget settings
+
+Use `/api/v1/settings/budgets` with an instance admin session or global admin key when sign-in is enabled. Anonymous callers receive 401 and other roles or Factory keys receive 403.
+
+- **GET** returns `version` (initially 0), `updatedAt`, `updatedBy` and `sections`. Each section lists fields with key, label, scope, unit, effective value, source, saved value, deployment value, default value and lock status.
+- **PUT** accepts the displayed version and changed fields. Omitted fields stay unchanged. Send `null` to clear a saved value. Tokens must be positive safe integers and USD amounts must be positive finite numbers.
+- **DELETE** with `?expectedVersion=3` clears all saved overrides at version 3. The next write must use the returned version.
+
+```json title="Example PUT body"
+{
+  "expectedVersion": 0,
+  "agentRun": { "maxRunTokens": 250000, "maxRunCostUsd": 2.5 },
+  "blueprintRun": { "maxTaskTokens": 2000000, "maxTaskCostUsd": 12 },
+  "repos": { "maxTaskTokens": 8000000, "maxTaskCostUsd": 18, "maxDayCostUsd": 40 }
+}
+```
+
+Successful writes return the updated settings. Invalid or unknown fields and attempts to set locked values return 400. On `409 BUDGET_SETTINGS_CONFLICT`, read the latest version and review changes before resubmitting.
+
 ## Factory, Blueprints, Gates & Scores
 
 The `/api/tasks...` routes are legacy aliases for Blueprint Run behaviour: they keep their `{ task, ... }` response shape and include both legacy (`taskId`, `workspaceId`, `factorySource`, `factoryName`) and canonical (`blueprintRunId`, `factoryId`, `definitionSource`, `definitionName`) field names. Responses carry `Deprecation: true` and `Link: </api/v1/runs>; rel="successor-version"`. New code should use the unified Run API below (`kind: "blueprint"`). Legacy bodies also accept `projectTaskId`, `taskId`, and `taskKey` to link a board Task. Budget fields keep their existing names (`maxTaskTokens`, `maxTaskCostUsd`) and cap a Blueprint Run. These legacy routes resolve the Blueprint Run's owning factory and enforce the same factory-scope role matrix; out-of-scope direct access returns `403 FORBIDDEN_SCOPE`.
@@ -195,9 +214,9 @@ If the repo was renamed, its old name and address also find the work saved under
 | `code` | Meaning |
 | --- | --- |
 | `TASK_CONFLICT` | The task has already ended, is still working, or its pull request is being opened |
-| `TASK_LIMIT_REACHED` | The task has used up its limit. Retry it with a higher `budget`. For a repo's own factory, a higher one has no effect, and this can also mean its repo's limit for the day |
+| `TASK_LIMIT_REACHED` | The task has used up its limit. Check deployment and repo ceilings before requesting a higher total. A repo may also have reached its daily limit |
 
-`budget` is `{ maxTaskTokens?, maxTaskCostUsd? }`, the most the whole task may use in total. It goes before the limit in `runtime.yaml`, and `0` means no limit. It can't raise [the limits for repos](/docs/self-hosting/runtime-yaml#limits-for-repos).
+`budget` is `{ maxTaskTokens?, maxTaskCostUsd? }`, the most the whole task may use in total. It replaces a saved default. A request of `0` disables only that default. When Blueprint detail reports `hardLimitReached: true`, a larger retry request cannot resume model work. Neither a new request nor a retry can raise a deployment ceiling or [the limits for repos](/docs/self-hosting/runtime-yaml#limits-for-repos).
 
 In `GET /api/tasks/:id`, `usage` is `{ tokens, costUsd }` for all the task's runs and their child runs. For a repo's own factory, it includes [the server's own requests](/docs/self-hosting/security-and-networking#what-its-runs-may-use). `limit` is the limit that applies, and `reachedLimit` is a sentence that is only there once the task has reached it.
 

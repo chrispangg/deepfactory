@@ -133,6 +133,10 @@ Key record types: `NotificationSubscriptionRecord` (`kind`/`format` `t3code|team
 
 ## `StateStore` Contract
 
+### Instance budget settings
+
+`getBudgetSettings()` returns the saved overrides and revision, or `null` before the first write. `saveBudgetSettings(input)` atomically replaces them if the version matches. At the store boundary, `expectedVersion: null` means create only. The HTTP API uses version 0 for this case. Return `null` on conflict.
+
 ### Board Task links
 
 `StateStore.listTasks` returns one page for browsing. `StateStore.listTasksForRun` returns the full set of [linked Tasks](/docs/concepts/cloud-agent-runs#linked-task-status) in one Factory. Both Agent and Blueprint Runs use this lookup, including when a Blueprint gate opens or closes.

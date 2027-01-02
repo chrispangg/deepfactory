@@ -40,6 +40,7 @@ import type {
   NotificationDelivery,
   NotificationSubscription,
   WorkflowJobRecord,
+  BudgetSettingsResponse,
 } from "@/types/api";
 
 export const SAMPLE_MODE_WRITE_NOTICE =
@@ -4262,3 +4263,101 @@ export const SAMPLE_AUDIT_EVENTS: AuditEvent[] = [
 export function getSampleFactorySchedules(_factoryId: string): import("@/types/api").FactoryScheduleRecord[] {
   return [];
 }
+
+export const SAMPLE_BUDGETS: BudgetSettingsResponse = {
+  version: 3,
+  updatedAt: "2026-12-22T09:15:00.000Z",
+  updatedBy: "ada",
+  sections: {
+    agentRun: [
+      {
+        key: "maxRunTokens",
+        label: "Max tokens per run",
+        scope: "Each Agent Run",
+        unit: "tokens",
+        deployment: null,
+        saved: 2_000_000,
+        defaultValue: null,
+        effective: 2_000_000,
+        source: "saved",
+        locked: false,
+      },
+      {
+        key: "maxRunCostUsd",
+        label: "Max cost per run (USD)",
+        scope: "Each Agent Run",
+        unit: "usd",
+        deployment: null,
+        saved: null,
+        defaultValue: null,
+        effective: null,
+        source: "unset",
+        locked: false,
+      },
+    ],
+    blueprintRun: [
+      {
+        key: "maxTaskTokens",
+        label: "Max tokens per Blueprint Run",
+        scope: "Whole Blueprint Run, including stages, child runs and previous attempts",
+        unit: "tokens",
+        deployment: 10_000_000,
+        saved: null,
+        defaultValue: null,
+        effective: 10_000_000,
+        source: "deployment",
+        locked: true,
+      },
+      {
+        key: "maxTaskCostUsd",
+        label: "Max cost per Blueprint Run (USD)",
+        scope: "Whole Blueprint Run, including stages, child runs and previous attempts",
+        unit: "usd",
+        deployment: null,
+        saved: 20,
+        defaultValue: null,
+        effective: 20,
+        source: "saved",
+        locked: false,
+      },
+    ],
+    repos: [
+      {
+        key: "maxTaskTokens",
+        label: "Max tokens per repo factory task",
+        scope: "Each task of a repo's own factory",
+        unit: "tokens",
+        deployment: null,
+        saved: null,
+        defaultValue: 10_000_000,
+        effective: 10_000_000,
+        source: "default",
+        locked: false,
+      },
+      {
+        key: "maxTaskCostUsd",
+        label: "Max cost per repo factory task (USD)",
+        scope: "Each task of a repo's own factory",
+        unit: "usd",
+        deployment: null,
+        saved: null,
+        defaultValue: 20,
+        effective: 20,
+        source: "default",
+        locked: false,
+      },
+      {
+        key: "maxDayCostUsd",
+        label: "Max daily cost per repo factory (USD)",
+        scope: "Each repo's own factory, from midnight to midnight UTC",
+        unit: "usd",
+        deployment: null,
+        saved: null,
+        defaultValue: 50,
+        effective: 50,
+        source: "default",
+        locked: false,
+      },
+    ],
+  },
+};

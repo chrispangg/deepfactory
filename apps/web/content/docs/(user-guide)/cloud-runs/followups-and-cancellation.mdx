@@ -55,6 +55,8 @@ The square button stops the run. For a Blueprint, it stops [the whole task](/doc
 
 If a Blueprint failed or was stopped, **Try again** or **Continue** [goes on where it ended](/docs/concepts/blueprints-and-gates#retrying-a-task).
 
+Retries count the stages, children and previous attempts already billed. Check **Details → Whole task** before retrying. Even a higher requested total cannot raise a deployment or repository ceiling.
+
 A Blueprint that has ended can't take replies, so your message starts a new run and its chat opens:
 
 - **With a pull request** — The new run works on the same branch and updates that pull request.

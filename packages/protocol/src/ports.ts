@@ -375,6 +375,28 @@ export interface TaskBudget {
   maxTaskCostUsd?: number;
 }
 
+/** Saved admin budget overrides (Settings → Budgets & Limits). */
+export interface BudgetSettingsOverrides {
+  agentRun?: { maxRunTokens?: number; maxRunCostUsd?: number };
+  blueprintRun?: { maxTaskTokens?: number; maxTaskCostUsd?: number };
+  repos?: { maxTaskTokens?: number; maxTaskCostUsd?: number; maxDayCostUsd?: number };
+}
+
+/** Durable saved budget overrides with optimistic version metadata. */
+export interface SavedBudgetSettingsRecord extends BudgetSettingsOverrides {
+  version: number;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface BudgetSettingsSaveInput {
+  /** `null` asserts that no saved overrides exist yet. */
+  expectedVersion: number | null;
+  overrides: BudgetSettingsOverrides;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 export type FactoryFileCategory =
   | "manifest"
   | "worker"
@@ -2180,6 +2202,14 @@ export interface StateStore {
   getSetting(name: string): Promise<string | null>;
   /** Saves the value unless there is one already, and returns the one that's saved. */
   saveSettingOnce(name: string, value: string): Promise<string>;
+
+  /** Saved admin budget overrides, or null when nothing has been saved. */
+  getBudgetSettings(): Promise<SavedBudgetSettingsRecord | null>;
+  /**
+   * Replaces the saved budget overrides only when the current version matches
+   * `expectedVersion` (`null` means no row yet). Returns null on a version conflict.
+   */
+  saveBudgetSettings(input: BudgetSettingsSaveInput): Promise<SavedBudgetSettingsRecord | null>;
 
   /** Lists recent recorded webhook deliveries (most recent first). */
   listWebhookDeliveries?(limit?: number): Promise<WebhookDeliveryRecord[]>;

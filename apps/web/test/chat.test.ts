@@ -594,6 +594,17 @@ describe("raising a task's limit", () => {
     );
   });
 
+  test("never offers extra tokens at a deployment or repo ceiling", () => {
+    const source = blueprint("failed", []);
+    if (source.kind !== "task") throw new Error("Expected a task");
+    expect(getRaisedLimit({
+      task: { ...source.detail.task, scopeStack: [{ scopePath: [], currentStage: "code", scopeWorker: "builder" }] },
+      usage: { tokens: 100, costUsd: 0 },
+      limit: { maxTaskTokens: 100 },
+      hardLimitReached: true,
+    })).toBeUndefined();
+  });
+
   test("leaves the limit alone when it isn't in the way", () => {
     expect(raise({ tokens: 999, costUsd: 0 }, { maxTaskTokens: 1_000 })).toBeUndefined();
     expect(raise({ tokens: 999, costUsd: 9 }, {})).toBeUndefined();

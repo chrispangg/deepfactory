@@ -89,7 +89,8 @@ test.describe("sample data", () => {
     await page.getByRole("button", { name: "Details" }).click();
     const details = page.getByRole("complementary", { name: "Details panel" });
     await expect(details.getByLabel("Step")).toHaveValue("run_01j9cloud_001");
-    await expect(details.getByText("64,800 in, 11,200 out")).toBeVisible();
+    await expect(details.getByText("23,800 uncached in, 41,000 cached in, 11,200 out")).toBeVisible();
+    await expect(details.getByText("$0.342", { exact: true })).toBeVisible();
     await details.getByLabel("Step").selectOption("run_01j9oauth_spec");
     await expect(details.getByText("run_01j9oauth_spec", { exact: true })).toBeVisible();
     await expectNoSidewaysScroll(page);

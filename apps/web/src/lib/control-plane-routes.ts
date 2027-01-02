@@ -24,6 +24,7 @@ export const ADMIN_ROUTES = {
   factory: "/settings/admin/factory",
   users: "/settings/admin/users",
   providers: "/settings/admin/providers",
+  budgets: "/settings/admin/budgets",
   secrets: "/settings/admin/secrets",
   scores: "/settings/admin/scores",
   benchmarks: "/settings/admin/benchmarks",

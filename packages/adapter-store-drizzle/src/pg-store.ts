@@ -81,6 +81,9 @@ import type {
   AuditEventRecord,
   AuditEventInput,
   AuditEventListFilter,
+  BudgetSettingsOverrides,
+  BudgetSettingsSaveInput,
+  SavedBudgetSettingsRecord,
   PageCursor,
   FactoryDefinitionMode,
   FactoryKind,
@@ -140,6 +143,12 @@ function asIso(value: unknown): string {
 function parseJson<T>(value: unknown): T {
   if (typeof value === "string") return JSON.parse(value) as T;
   return value as T;
+}
+
+function parseBudgetSettingsPayload(raw: unknown): BudgetSettingsOverrides {
+  const parsed = parseJson<unknown>(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  return parsed as BudgetSettingsOverrides;
 }
 
 function mapBlueprintRunRow(row: Record<string, unknown>): BlueprintRunRecord {
@@ -2792,6 +2801,55 @@ export class PgStateStore implements StateStore {
       [name, value],
     );
     return (await this.getSetting(name))!;
+  }
+
+  async getBudgetSettings(): Promise<SavedBudgetSettingsRecord | null> {
+    const res = await this.pg.query<{
+      payload_json: unknown;
+      version: number;
+      updated_at: unknown;
+      updated_by: string | null;
+    }>(
+      `SELECT payload_json, version, updated_at, updated_by FROM budget_settings WHERE id = 'default'`,
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      ...parseBudgetSettingsPayload(row.payload_json),
+      version: Number(row.version),
+      updatedAt: asIso(row.updated_at),
+      ...(row.updated_by != null ? { updatedBy: String(row.updated_by) } : {}),
+    };
+  }
+
+  async saveBudgetSettings(
+    input: BudgetSettingsSaveInput,
+  ): Promise<SavedBudgetSettingsRecord | null> {
+    const payload = JSON.stringify(input.overrides);
+    const res =
+      input.expectedVersion === null
+        ? await this.pg.query<{ version: number }>(
+            `INSERT INTO budget_settings (id, payload_json, version, updated_at, updated_by)
+             VALUES ('default', $1::jsonb, 1, $2::timestamptz, $3)
+             ON CONFLICT (id) DO NOTHING
+             RETURNING version`,
+            [payload, input.updatedAt, input.updatedBy ?? null],
+          )
+        : await this.pg.query<{ version: number }>(
+            `UPDATE budget_settings
+             SET payload_json = $2::jsonb, version = version + 1, updated_at = $3::timestamptz, updated_by = $4
+             WHERE id = 'default' AND version = $1
+             RETURNING version`,
+            [input.expectedVersion, payload, input.updatedAt, input.updatedBy ?? null],
+          );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      ...parseBudgetSettingsPayload(payload),
+      version: Number(row.version),
+      updatedAt: input.updatedAt,
+      ...(input.updatedBy != null ? { updatedBy: input.updatedBy } : {}),
+    };
   }
 
   async addRepoSpending(repo: string, day: string, costUsd: number): Promise<number> {
