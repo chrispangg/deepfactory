@@ -39,7 +39,6 @@ test("zero-Factory user creates a private Factory by default, shares opt-in, and
   const orgName = `Org ${suffix}`;
   const teamName = `Team ${suffix}`;
   const sharedName = `Shared ${suffix}`;
-  void isMobile;
 
   const email = testInfo.project.name === "phone" ? "nina@example.com" : "nora@example.com";
   const displayName = email.split("@")[0]!;
@@ -75,6 +74,7 @@ test("zero-Factory user creates a private Factory by default, shares opt-in, and
   const privateFactoryId = new URL(page.url()).searchParams.get("id")!;
 
   // The new Factory is private, owned by the creator, and has no Personal Factory lock.
+  if (isMobile) await page.getByRole("button", { name: "Factory details" }).click();
   const breadcrumb = page.getByRole("navigation", { name: "Factory breadcrumb" });
   await expect(breadcrumb).toContainText(privateName);
   await expect(breadcrumb).toContainText("Private");

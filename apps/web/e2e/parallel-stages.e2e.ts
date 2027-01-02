@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { APIRequestContext, TestInfo } from "@playwright/test";
-import { expect, expectNoSidewaysScroll, homeRow, type Page, test } from "./fixtures";
+import { expect, expectNoSidewaysScroll, homeRow, reviewHomeApproval, type Page, test } from "./fixtures";
 import { PARALLEL_URL } from "./servers";
 
 test.use({ baseURL: PARALLEL_URL });
@@ -79,6 +79,7 @@ test("Home lists every open approval, and answers the one that was chosen", asyn
   const { id, prompt } = await startTask(request, info, "Add euro prices, but keep working at Mail");
   await page.goto(`/?${new URLSearchParams({ q: prompt })}`);
   const row = homeRow(page, prompt);
+  await reviewHomeApproval(page, prompt);
   const approvals = row.getByRole("list", { name: "Approvals" }).getByRole("listitem");
   await expect(approvals).toHaveText([
     /Backend › Database migrationIs the currency table safe to add\?/,
@@ -178,6 +179,7 @@ test("a failed merge can be tried again without repeating the stages before it",
   page,
   request,
 }, info) => {
+  test.setTimeout(60_000);
   const { id } = await startTask(request, info, "Add peso prices. Change the same file, but fail at Merge", {
     hasRepo: true,
   });
@@ -185,11 +187,13 @@ test("a failed merge can be tried again without repeating the stages before it",
   const { messages, approve, approveLast, heading } = chatOf(page);
   await approve(CHECK).click();
   await approveLast.click();
+  // The merge worker starts only after all three branches finish.
+  await expect(heading("Build › Merge")).toBeVisible({ timeout: 15_000 });
   await expect(messages.getByRole("status")).toHaveText("The run failed");
   await page.getByRole("button", { name: "Try again" }).click();
-  await expect(messages.getByRole("status")).toHaveText("Finished");
+  await expect(messages.getByText(/^Build › Merge/)).toHaveCount(2, { timeout: 15_000 });
+  await expect(messages.getByRole("status")).toHaveText("Finished", { timeout: 15_000 });
   await expect(heading("Build › Order emails")).toHaveCount(1);
-  await expect(messages.getByText(/^Build › Merge/)).toHaveCount(2);
 });
 
 test("changes are shown for one stage at a time until they are merged", async ({

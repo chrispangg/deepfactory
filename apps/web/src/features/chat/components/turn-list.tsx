@@ -1,5 +1,6 @@
-import { Bot, ChevronRight, Loader2, TriangleAlert, Workflow } from "lucide-react";
+import { Bot, ChevronRight, Loader2, TriangleAlert } from "lucide-react";
 import { memo, type ReactNode, useState } from "react";
+import { MessageSpeaker } from "@/components/message-speaker";
 import { getAgentName } from "@/lib/agents";
 import { formatDuration } from "@/lib/format-duration";
 import { describeVisit } from "@/lib/stages";
@@ -347,9 +348,14 @@ export function stageHeadingId(runId: string): string {
   return `stage-${runId}`;
 }
 
-export function StageHeading({ stage }: { stage: TurnStage }) {
+export function StageHeading({ stage, simple }: { stage: TurnStage; simple?: boolean }) {
   return (
-    <div className="flex items-center gap-3 pt-1 font-mono text-[11px] tracking-wider text-muted-foreground uppercase after:h-px after:min-w-4 after:flex-1 after:bg-border">
+    <div
+      className={cn(
+        "flex items-center gap-3 pt-1 text-muted-foreground after:h-px after:min-w-4 after:flex-1 after:bg-border",
+        simple ? "text-[13px]" : "font-mono text-[11px] tracking-wider uppercase",
+      )}
+    >
       <h3
         id={stage.isContinued ? undefined : stageHeadingId(stage.runId)}
         tabIndex={-1}
@@ -357,32 +363,10 @@ export function StageHeading({ stage }: { stage: TurnStage }) {
       >
         {[stage.label, describeVisit(stage.visit)].filter(Boolean).join(", ")}
       </h3>
-      {stage.agent && <p className="min-w-0 break-words text-muted-foreground">{stage.agent}</p>}
-    </div>
-  );
-}
-
-function Speaker({ name, at, parent }: { name: string; at: string; parent?: boolean }) {
-  const Icon = parent ? Workflow : Bot;
-  const date = new Date(at);
-  return (
-    <h3 className="flex items-center gap-2 text-[13px] font-semibold">
-      <span
-        className={cn("rounded-md p-1", parent ? "bg-signal-surface text-signal-text" : "bg-secondary")}
-      >
-        <Icon aria-hidden className="size-4" />
-      </span>
-      <span className="min-w-0 truncate">{name}</span>
-      {Number.isFinite(date.getTime()) && (
-        <time
-          dateTime={at}
-          title={date.toLocaleString()}
-          className="font-mono text-[11px] font-normal text-muted-foreground"
-        >
-          {date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
-        </time>
+      {!simple && stage.agent && (
+        <p className="min-w-0 break-words text-muted-foreground">{stage.agent}</p>
       )}
-    </h3>
+    </div>
   );
 }
 
@@ -391,6 +375,8 @@ export const TurnList = memo(function TurnList({
   isOpen,
   isTimed,
   assignment,
+  simple = false,
+  handoffs,
 }: {
   turns: Turn[];
   /** Whether the last turn still has its work in view. */
@@ -399,26 +385,43 @@ export const TurnList = memo(function TurnList({
   isTimed: boolean;
   /** For workflow children, distinguish messages sent by the parent from human follow-ups. */
   assignment?: { parentRunId?: string; worker: string };
+  simple?: boolean;
+  handoffs?: ReactNode;
 }) {
   return turns.map((turn, index) => {
     const isCurrent = turn.live !== undefined || (isOpen && index === turns.length - 1);
     const { work, closing } = isCurrent ? { work: [], closing: turn.activity } : splitTurn(turn);
     const duration = Date.parse(turn.endedAt) - Date.parse(turn.startedAt);
     return (
-      <div key={turn.id} className="space-y-4">
+      <div key={turn.id} className={cn("space-y-4", simple && "[&>h3]:mb-2")}>
         {turn.lead?.kind === "message" &&
         assignment?.parentRunId &&
         turn.lead.author === assignment.parentRunId ? (
           <div className="space-y-2">
-            <Speaker name="Main agent" at={turn.startedAt} parent />
+            <MessageSpeaker name="Main agent" at={turn.startedAt} kind="main" />
+            <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.lead.text}</p>
+          </div>
+        ) : simple && turn.lead?.kind === "message" ? (
+          <div className="space-y-2">
+            <MessageSpeaker
+              kind="user"
+              name="You"
+              at={turn.startedAt}
+              note={turn.lead.unsent ? "Not sent" : undefined}
+            />
             <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.lead.text}</p>
           </div>
         ) : (
           turn.lead && <Lead lead={turn.lead} />
         )}
-        {turn.stage && <StageHeading stage={turn.stage} />}
-        {assignment && (turn.activity.length > 0 || turn.live) && (
-          <Speaker name={assignment.worker} at={turn.activity[0]?.at ?? turn.startedAt} />
+        {index === 0 && handoffs}
+        {turn.stage && <StageHeading stage={turn.stage} simple={simple} />}
+        {(assignment || (simple && !turn.stage)) && (turn.activity.length > 0 || turn.live) && (
+          <MessageSpeaker
+            kind="agent"
+            name={assignment?.worker ?? "Agent"}
+            at={turn.activity[0]?.at ?? turn.startedAt}
+          />
         )}
         {work.length > 0 && (
           <Fold label={`Worked for ${formatDuration(duration)}`}>

@@ -183,12 +183,14 @@ test("configures org default Factory definition, toggles team override, edits te
     listBody.factories.find((item) => item.factory.name === factoryName)?.factory.id ?? "";
   expect(id).toBeTruthy();
   await page.goto(`/manager?id=${encodeURIComponent(id)}`);
+  if (isMobile) await page.getByRole("button", { name: "Factory details" }).click();
   const managerEffective = page.getByTestId("manager-effective-factory");
   await expect(managerEffective).toBeVisible({ timeout: 10_000 });
   await expect(managerEffective).toContainText("organization");
   await expect(managerEffective).toContainText(orgFactoryName);
   await expectNoSidewaysScroll(page);
   await screenshot(page, testInfo, "09-manager-effective-factory");
+  if (isMobile) await page.keyboard.press("Escape");
 
   if (isMobile) {
     await page.getByRole("button", { name: "Open panels" }).click();

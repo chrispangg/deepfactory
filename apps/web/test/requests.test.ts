@@ -505,6 +505,16 @@ describe("prompt box choices", () => {
   });
 });
 
+test("the inbox keeps the repository when the latest Blueprint stage has none", () => {
+  const request = only([
+    run("r1", { blueprintRunId: "t1", repoSpec: { owner: "acme", name: "payments" } }),
+    run("r2", { blueprintRunId: "t1", startedAt: at(10) }),
+  ]);
+  expect(request.repository).toBe("payments");
+  expect(matchesSearch(request, "acme/payments")).toBe(true);
+  expect(only([run("r3")]).repository).toBeUndefined();
+});
+
 test("search matches every word across title, branch and PR number", () => {
   const request = only([run("r1", { title: "Fix OAuth", gitOutcome: pr })]);
   expect(matchesSearch(request, "oauth #7")).toBe(true);

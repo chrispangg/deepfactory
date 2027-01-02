@@ -15,7 +15,7 @@ import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { BrandMark } from "@/components/brand-mark";
 import { ResizeHandle } from "@/components/resize-handle";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { WorkspaceViewMenu } from "@/components/workspace-view";
+import { useWorkspaceView, WorkspaceViewMenu } from "@/components/workspace-view";
 import { browserStorage } from "@/lib/browser-storage";
 import { Button } from "@/components/ui/button";
 import { chatRoute, managerRoute, HOME_ROUTE, SETTINGS_ROUTE } from "@/lib/control-plane-routes";
@@ -267,6 +267,7 @@ export function RequestSidebar({
   variant?: "sidebar" | "drawer";
   navigation?: ReactNode;
 }) {
+  const { simple } = useWorkspaceView();
   const [width, setWidth] = useState(() => {
     const stored = Number(browserStorage.get(SIDEBAR_WIDTH_KEY));
     return Number.isFinite(stored) && stored > 0
@@ -368,7 +369,7 @@ export function RequestSidebar({
       {navigation}
       <nav aria-label="Runs" className="flex min-h-0 flex-1 flex-col">
         <div className="px-2 pt-2 pb-3 font-mono">
-          <Link href={HOME_ROUTE} className={LINK_CLASS}>
+          <Link href={simple ? "/?new=1" : HOME_ROUTE} className={LINK_CLASS}>
             <Plus className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             New run
           </Link>

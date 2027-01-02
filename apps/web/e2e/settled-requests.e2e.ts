@@ -1,4 +1,4 @@
-import { expect, homeContent, homeRegion, homeRow, test, useSampleData, type Page } from "./fixtures";
+import { expect, homeContent, homeRegion, homeRow, reviewHomeApproval, test, useSampleData, type Page } from "./fixtures";
 
 const APPROVAL_TITLE = "Add idempotency keys and webhook retry ledger to checkout payments API";
 const FAILED_TITLE = "Harden Stripe invoice.payment_failed webhook deduplication";
@@ -59,6 +59,7 @@ test("settling via the row button hides it, Show settled keeps approvals reachab
   const settledSection = homeRegion(page, "Settled");
   await expect(settledSection).toContainText(APPROVAL_TITLE);
   // A settled approval stays visible and answerable while Show settled is on.
+  await reviewHomeApproval(page, APPROVAL_TITLE);
   await expect(settledSection.getByRole("button", { name: `Approve: ${APPROVAL_TITLE}` })).toBeVisible();
 
   await settledSection.getByRole("button", { name: `Un-settle: ${APPROVAL_TITLE}` }).click();
@@ -269,6 +270,7 @@ test("Show settled counts settled Done and Needs you rows, keeps approvals, and 
   await expect(homeRegion(page, "Needs you").getByRole("listitem")).toHaveCount(2);
   const settledDoneRow = homeRow(page, DONE_TITLE);
   await expect(settledDoneRow.getByText("Settled", { exact: true })).toHaveCount(1);
+  await reviewHomeApproval(page, APPROVAL_TITLE);
   await expect(
     settledSection.getByRole("button", { name: `Approve: ${APPROVAL_TITLE}` }),
   ).toBeVisible();

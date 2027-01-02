@@ -178,6 +178,7 @@ function ChatLoader({
         canManageFactory={capabilities.canManageFactory}
         answering={answering}
         changes={totals}
+        showingChildChanges={showChildChanges}
         changesBranch={changesBranch?.name}
         onChangesBranch={setChosenBranch}
         renderChanges={(picker) => (

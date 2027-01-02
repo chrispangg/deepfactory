@@ -1,5 +1,6 @@
 import {
   expect,
+  launchControl,
   expectNoSidewaysScroll,
   openHomeDrawer,
   type Page,
@@ -10,7 +11,7 @@ import {
 import { ADMIN_KEY, AUTH_URL, OPERATOR_KEY, VIEWER_KEY } from "./servers";
 
 const PAGES = [
-  { path: "/", ready: (page: Page) => page.getByRole("button", { name: "Start run" }) },
+  { path: "/", ready: (page: Page) => launchControl(page) },
   { path: "/settings", ready: (page: Page) => page.getByRole("heading", { name: "Account" }) },
   {
     path: "/settings/admin/users",
@@ -88,7 +89,7 @@ test("scores and benchmarks load only on their own pages", async ({ page, isMobi
   page.on("request", (request) => requests.push(new URL(request.url()).pathname));
 
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(launchControl(page)).toBeVisible();
   if (isMobile) await openHomeDrawer(page);
   await page.getByRole("link", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: "Account" })).toBeVisible();
@@ -167,7 +168,7 @@ test("old Blueprint task links redirect to that task's chat", async ({ page, req
 
 test("warns when anyone who can reach the server can use it", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(launchControl(page)).toBeVisible();
   await expect(page.getByText("Sign-in is off.")).toBeHidden();
 
   await page.route("**/api/auth/me", (route) =>
@@ -187,7 +188,7 @@ test("defaults to dark theme and syncs the light mode toggle across Control Plan
   isMobile,
 }) => {
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(launchControl(page)).toBeVisible();
   const html = page.locator("html");
   await expect(html).toHaveClass(/\bdark\b/);
 
@@ -212,7 +213,7 @@ test("defaults to dark theme and syncs the light mode toggle across Control Plan
   await expect(html).not.toHaveClass(/\bdark\b/);
 
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(launchControl(page)).toBeVisible();
   if (isMobile) await openHomeDrawer(page);
   await expect(page.getByRole("button", { name: "Switch to dark mode" })).toBeVisible();
   await page.getByRole("button", { name: "Switch to dark mode" }).click();

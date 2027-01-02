@@ -1,4 +1,4 @@
-import { expect, expectNoSidewaysScroll, homeRow, type Page, test, useSampleData } from "./fixtures";
+import { expect, expectNoSidewaysScroll, expectRunAgent, homeRow, type Page, test, useSampleData } from "./fixtures";
 import { SCRIPTED_URL } from "./servers";
 
 const MIXED_TASK = "/chat?id=task_01j9done_oauth";
@@ -29,7 +29,7 @@ test.describe("sample data", () => {
   });
 
   test("the prompt box says what a run will use, and follows the options", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?new=1");
     await expect(promptBox(page)).toContainText("Uses Claude Code with claude-sonnet-4-6.");
 
     await page.getByRole("button", { name: "Options" }).click();
@@ -61,9 +61,12 @@ test.describe("sample data", () => {
 
   test("stages with different agents each name theirs", async ({ page, isMobile }) => {
     await page.goto(MIXED_TASK);
-    await expect(chat(page)).toContainText("Agent: Claude Code and Codex");
-    await expect(chat(page).getByText("Codex, gpt-5-codex")).toBeVisible();
-    await expect(chat(page).getByText("Claude Code, claude-sonnet-4-6").last()).toBeVisible();
+    await expectRunAgent(page, "Claude Code and Codex");
+    for (const label of ["Codex, gpt-5-codex", "Claude Code, claude-sonnet-4-6"]) {
+      const agent = chat(page).getByText(label).last();
+      if (isMobile) await expect(agent).toBeHidden();
+      else await expect(agent).toBeVisible();
+    }
     await expectNoSidewaysScroll(page);
 
     await openStages(page);
@@ -80,7 +83,8 @@ test.describe("sample data", () => {
   test("stages that share an agent say it once", async ({ page, isMobile }) => {
     await page.goto(RUN_WITH_SUB_AGENT);
     const shared = page.getByText("Claude Code, claude-sonnet-4-6").filter({ visible: true });
-    await expect(shared).toHaveCount(1);
+    await expectRunAgent(page, "Claude Code, claude-sonnet-4-6");
+    await expect(shared).toHaveCount(isMobile ? 0 : 1);
     await openStages(page);
     await expect(page.getByRole("list", { name: "All stages" })).not.toContainText("Claude Code");
     // The panel covers the chat on a phone, so it says it there instead.
@@ -103,7 +107,7 @@ test.describe("live", () => {
     const response = await request.post("/api/v1/runs", { data: { prompt: "Practise" } });
     const { run } = (await response.json()) as { run: { id: string } };
     await page.goto(`/chat?id=${run.id}`);
-    await expect(chat(page)).toContainText("Agent: Practice agent");
+    await expectRunAgent(page, "Practice agent");
     await page.getByRole("button", { name: "Details" }).click();
     await expect(details(page, "Agent")).toHaveText(
       "Practice agent, which uses no model and changes nothing",
@@ -112,7 +116,7 @@ test.describe("live", () => {
   });
 
   test("the server's override wins over the factory in the prompt box", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/?new=1");
     await expect(promptBox(page)).toContainText("Uses the practice agent, a dry run");
     await page.getByRole("button", { name: "Options" }).click();
     await expect(page.getByLabel("Agent", { exact: true }).getByRole("option").first()).toHaveText(
@@ -125,7 +129,7 @@ test.describe("live", () => {
       const { runtime: _runtime, ...health } = await (await route.fetch()).json();
       await route.fulfill({ json: health });
     });
-    await page.goto("/");
+    await page.goto("/?new=1");
     await expect(promptBox(page)).toContainText("The server doesn't say which agent it will use.");
   });
 });
@@ -138,7 +142,7 @@ test.describe("an agent that says its model", () => {
       ((await (await request.post(path, { data })).json()) as { run: { id: string } }).run.id;
     const parentId = await start("/api/v1/runs", { prompt: "keep working", model: "scripted" });
     await page.goto(`/chat?id=${parentId}`);
-    await expect(chat(page)).toContainText("Agent: scripted, scripted-1");
+    await expectRunAgent(page, "scripted, scripted-1");
 
     for (const harness of ["mock", "claude-code"]) {
       await start(`/api/v1/runs/${parentId}/children`, { prompt: `Help with ${harness}`, harness });

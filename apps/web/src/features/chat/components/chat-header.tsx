@@ -1,4 +1,4 @@
-import { ArrowLeft, FileCode2, FileDiff, FolderInput, Info, Workflow } from "lucide-react";
+import { ArrowLeft, ChevronDown, FileCode2, FileDiff, FolderInput, Info, Workflow } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -63,18 +63,16 @@ export function ChatHeader({
   const tools = (
     <div className="ml-auto flex shrink-0 items-center gap-0.5 @lg:gap-1">
       {map}
-      {onFactory && (
+      {!simple && onFactory && (
         <Button
           variant="ghost"
-          className={cn("px-2 text-xs text-muted-foreground", simple && "font-sans")}
+          className="px-2 text-xs text-muted-foreground"
           aria-expanded={panel === "factory"}
           title={stages ? "Blueprint and factory files" : "Factory files and Blueprint"}
           onClick={onFactory}
         >
           {stages ? <Workflow /> : <FileCode2 />}
-          <span className={cn("@max-lg:sr-only", simple && map && "sr-only")}>
-            {stages ? "Blueprint" : "Factory"}
-          </span>
+          <span className="@max-lg:sr-only">{stages ? "Blueprint" : "Factory"}</span>
         </Button>
       )}
       <Button
@@ -111,7 +109,7 @@ export function ChatHeader({
           </>
         )}
       </Button>
-      {onMove && (
+      {!simple && onMove && (
         <Button
           size="icon"
           variant="ghost"
@@ -137,47 +135,63 @@ export function ChatHeader({
     </div>
   );
   if (simple) {
+    const statusLabel = request.isOpeningPr ? "Opening PR" : STATUS[state];
+    const status = (
+      <span
+        className={cn(
+          "inline-flex shrink-0 items-center gap-1.5 text-xs font-medium",
+          state === "approval" || state === "stalled"
+            ? "text-status-warn"
+            : state === "failed"
+              ? "text-status-fail"
+              : state === "done" || state === "pr"
+                ? "text-status-ok"
+                : "text-muted-foreground",
+        )}
+      >
+        <span aria-hidden className="size-1.5 rounded-full bg-current" />
+        {statusLabel}
+      </span>
+    );
     return (
       <header className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1 border-b border-border px-2 pt-1 pb-2.5 @2xl:gap-x-3 @2xl:px-5 @2xl:py-4 [@media(max-height:40rem)]:py-1 [@media(max-height:30rem)]:flex">
         <div className="@2xl:row-span-2">{back}</div>
-        <p
-          className="flex min-w-0 items-center gap-2 truncate font-sans text-xs text-muted-foreground [@media(max-height:30rem)]:hidden"
-          title={agents}
-        >
-          {repo && <span className="hidden truncate @lg:inline">{repo} /</span>}
-          <span className={cn("shrink-0", agents && "@max-lg:hidden")}>{kind}</span>
-          {agents && (
-            <span className="truncate">
-              <span className="sr-only">Agent: </span>
-              {agents}
+        <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground [@media(max-height:30rem)]:hidden">
+          <span className="shrink-0">{kind}</span>
+          {repo && (
+            <span className="truncate" title={repo}>
+              / {repo}
             </span>
           )}
         </p>
         <div className="flex justify-end @2xl:row-span-2 [@media(max-height:30rem)]:order-last [@media(max-height:30rem)]:ml-auto">
           {tools}
         </div>
-        <div className="col-span-full flex min-w-0 items-center gap-3 px-1.5 @2xl:col-span-1 @2xl:px-0">
+        <div className="col-span-full flex min-w-0 items-center gap-3 px-2 @2xl:col-span-1 @2xl:px-0">
           <h1
             className="min-w-0 line-clamp-2 text-base font-semibold tracking-tight break-words @2xl:text-xl [@media(max-height:40rem)]:line-clamp-1"
             title={title}
           >
             {title}
           </h1>
-          <span
-            className={cn(
-              "ml-auto inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium @2xl:ml-0 [@media(max-height:30rem)]:sr-only",
-              state === "approval" || state === "stalled"
-                ? "text-status-warn"
-                : state === "failed"
-                  ? "text-status-fail"
-                  : state === "done" || state === "pr"
-                    ? "text-status-ok"
-                    : "text-muted-foreground",
-            )}
-          >
-            <span aria-hidden className="size-1.5 rounded-full bg-current" />
-            {request.isOpeningPr ? "Opening PR" : STATUS[state]}
-          </span>
+          {stages ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-auto px-1 font-sans @2xl:ml-0"
+              aria-label={`${statusLabel}, All stages`}
+              title="All stages"
+              aria-expanded={panel === "stages"}
+              onClick={() => onToggle("stages")}
+            >
+              {status}
+              <ChevronDown className="text-muted-foreground" />
+            </Button>
+          ) : (
+            <span className="ml-auto shrink-0 @2xl:ml-0 [@media(max-height:30rem)]:sr-only">
+              {status}
+            </span>
+          )}
         </div>
       </header>
     );

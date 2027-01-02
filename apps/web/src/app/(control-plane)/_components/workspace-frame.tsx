@@ -47,6 +47,7 @@ import {
   SETTINGS_ROUTE,
 } from "@/lib/control-plane-routes";
 import { buildRequests, type RequestItem } from "@/lib/requests";
+import { useMediaQuery } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 
 const SIDEBAR_KEY = "deepfactory:chat-sidebar";
@@ -66,7 +67,13 @@ export function useWorkspace() {
   return workspace;
 }
 
-function FactoryNavigation({ factoryId, drawer }: { factoryId?: string; drawer?: boolean }) {
+function FactoryNavigation({
+  factoryId,
+  location,
+}: {
+  factoryId: string;
+  location: "drawer" | "header" | "footer";
+}) {
   const manager = usePathname().startsWith(MANAGER_PATH);
   const { managerPanel: panel, showManagerPanel } = useWorkspace();
   const active = !manager
@@ -86,9 +93,10 @@ function FactoryNavigation({ factoryId, drawer }: { factoryId?: string; drawer?:
     <nav
       aria-label="Factory"
       className={cn(
-        drawer
-          ? "grid grid-cols-2 gap-1 border-b border-border p-2"
-          : "hidden h-full items-center gap-1 sm:flex",
+        location === "drawer" && "grid grid-cols-2 gap-1 border-b border-border p-2",
+        location === "header" && "hidden h-full shrink-0 items-stretch gap-3 sm:flex lg:gap-6",
+        location === "footer" &&
+          "grid shrink-0 grid-cols-4 border-t border-border bg-card px-2 pb-[env(safe-area-inset-bottom)]",
       )}
     >
       {links.map(({ label, icon: Icon, href }) => (
@@ -98,11 +106,23 @@ function FactoryNavigation({ factoryId, drawer }: { factoryId?: string; drawer?:
           onNavigate={panel === "active" ? () => showManagerPanel() : undefined}
           aria-current={label === active ? "page" : undefined}
           className={cn(
-            "flex h-9 items-center gap-1.5 rounded-md px-2 text-[13px] font-medium outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal",
-            active === label ? "bg-secondary text-foreground" : "text-muted-foreground",
+            "flex items-center gap-1.5 text-[13px] font-medium outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset",
+            location === "drawer" && "h-10 rounded-md px-2 hover:bg-muted",
+            location === "header" && "-mb-px border-b-2 border-transparent",
+            location === "footer" && "h-14 flex-col justify-center gap-1 text-xs",
+            active === label ? "text-foreground" : "text-muted-foreground",
+            active === label && location === "header" && "border-signal",
+            active === label && location === "drawer" && "bg-secondary",
           )}
         >
-          <Icon className={cn("size-4", label === active && "text-signal-text")} aria-hidden />
+          <Icon
+            className={cn(
+              "size-4",
+              location === "footer" && "size-[18px]",
+              label === active && location !== "header" && "text-signal-text",
+            )}
+            aria-hidden
+          />
           {label}
         </Link>
       ))}
@@ -149,6 +169,9 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
   );
 
   const { simple, docked } = useWorkspaceView();
+  // Use viewport height so blurring the composer never moves an action under a tap.
+  const phone = useMediaQuery("(max-width: 39.999rem) and (min-height: 40rem)");
+  const bottomNavigation = simple && phone && !path.startsWith(CHAT_PATH);
   // Tasks and Library have shareable links. Opening a local tab or inspector keeps the Manager URL.
   const panel = query.get("panel");
   const linkedPanel = panel === "tasks" || panel === "library" ? panel : null;
@@ -161,13 +184,14 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
     (kind?: string) => {
       const url = new URL(window.location.href);
       if (docked && !url.searchParams.has("panel")) return;
-      const linked = kind === "tasks" || kind === "library";
+      // In Simple the main navigation owns deep links. Explicit "Open panels" stays in tab mode.
+      const linked = !simple && (kind === "tasks" || kind === "library");
       setLocalPanelOpen(!!kind && !linked);
       if (linked) url.searchParams.set("panel", kind);
       else url.searchParams.delete("panel");
       if (url.href !== window.location.href) window.history.replaceState(null, "", url);
     },
-    [docked],
+    [docked, simple],
   );
   const [sidebarOpen, setSidebarOpen] = useState(() => browserStorage.get(SIDEBAR_KEY) !== "closed");
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -209,7 +233,7 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
       user={user}
       variant={docked ? "sidebar" : "drawer"}
       onCollapse={() => (docked ? toggleSidebar(false) : setDrawerOpen(false))}
-      navigation={!docked && factory && <FactoryNavigation factoryId={factory.id} drawer />}
+      navigation={!docked && factory && <FactoryNavigation factoryId={factory.id} location="drawer" />}
     />
   );
   const headerStart = docked && !sidebarOpen && (
@@ -238,11 +262,17 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
         showManagerPanel,
       }}
     >
-      <div className="flex h-full flex-col" data-workspace-view={simple ? "simple" : "advanced"}>
+      <div
+        className="flex h-full flex-col"
+        data-workspace-view={simple ? "simple" : "advanced"}
+      >
         {!docked && (
           <header
             data-testid="control-plane-top-bar"
-            className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2 md:gap-3 md:px-4 [@media(max-height:30rem)]:h-9"
+            className={cn(
+              "flex h-12 shrink-0 items-center gap-1.5 border-b border-border px-2 md:gap-3 md:px-4 [@media(max-height:30rem)]:h-9",
+              simple ? "bg-card sm:h-14 sm:gap-4 lg:gap-8 lg:px-8" : "bg-background",
+            )}
           >
             <Dialog open={drawerOpen} onOpenChange={setDrawerOpen}>
               <DialogTrigger asChild>
@@ -281,11 +311,22 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
                 {sidebar}
               </DialogContent>
             </Dialog>
-            {simple && factory && <FactoryNavigation factoryId={factory.id} />}
+            {simple && factory && !bottomNavigation && (
+              <FactoryNavigation factoryId={factory.id} location="header" />
+            )}
             <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
-              <Button variant="ghost" size="icon" asChild className="text-muted-foreground">
+              <Button
+                variant="ghost"
+                size="icon"
+                asChild
+                className={cn(
+                  "text-muted-foreground",
+                  simple && "lg:w-auto lg:gap-2 lg:px-2 lg:font-sans lg:text-xs",
+                )}
+              >
                 <Link href="/?q=" aria-label="Search runs" title="Search runs">
                   <Search />
+                  {simple && <span className="hidden lg:inline">Search</span>}
                 </Link>
               </Button>
               <WorkspaceViewMenu />
@@ -305,6 +346,7 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
           {docked && sidebarOpen && sidebar}
           {children}
         </div>
+        {bottomNavigation && factory && <FactoryNavigation factoryId={factory.id} location="footer" />}
         <NewFactoryDialog
           open={newFactoryOpen}
           onOpenChange={setNewFactoryOpen}

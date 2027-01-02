@@ -57,6 +57,13 @@ export function HomePageClient() {
     window.history.replaceState(null, "", url);
   };
 
+  const toggleLaunch = (open: boolean) => {
+    const url = new URL(window.location.href);
+    if (open) url.searchParams.set("new", "1");
+    else url.searchParams.delete("new");
+    window.history.replaceState(null, "", url);
+  };
+
   if (legacyTarget || !factoryData) return null;
 
   const capabilities = authCapabilities(authState);
@@ -97,6 +104,8 @@ export function HomePageClient() {
           approvingGateIds={answering}
           search={searchParams.get("q")}
           onSearchChange={handleSearchChange}
+          launchOpen={searchParams.has("new")}
+          onLaunchChange={toggleLaunch}
           onStart={handleCreateCloudRun}
           onStartBlueprint={handleStartBlueprint}
           onApprove={handleApprove}

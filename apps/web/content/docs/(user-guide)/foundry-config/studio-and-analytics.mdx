@@ -23,8 +23,10 @@ The first-run setup wizard is at `/onboarding`. It opens instead of the dashboar
 Choose **Simple**, **Advanced** or **Auto** from the view menu in the top bar or near the bottom of the Runs sidebar. When the sidebar is collapsed, the menu sits next to **Show sidebar**. The browser saves the choice for Runs, chat and Factory Manager.
 
 - **Auto** uses Advanced when the window is at least `64rem` wide and the primary pointer is precise, such as a mouse or trackpad. Smaller windows and touch tablets use Simple. Resizing the window updates the layout.
-- **Simple** shows one conversation or review panel at a time. Use the top bar to open Runs, Tasks, Manager or Library. On a phone, open the menu at the top left. Tasks and Library appear when a Factory is available.
-- **Advanced** keeps the Runs sidebar, chat and review pane side by side when space permits. Drag a divider to resize a pane. On a narrow screen, panels still open over the conversation.
+- **Simple** opens on a list of runs with the ones that need you first. Select **New run** to write a prompt. Expand the line beneath a run for agent and stage details. Select **Review approval** to read the full question before approving. Opening a review panel gives it the whole workspace.
+- **Advanced** shows the launch form, progress and agent labels on Runs. It keeps the Runs sidebar, chat and review pane side by side when space permits. Drag a divider to resize a pane. On a narrow screen, panels still open over the conversation.
+
+In Simple, use **Runs**, **Tasks**, **Manager** and **Library** to move around the current Factory. The links sit in the top bar on wide screens and at the bottom of tall phones. The top-left menu gives you the same links in chat or when space is tight. Tasks, Manager and Library need an active Factory.
 
 Switching views keeps your session link, unsent chat text and current review tab. Both views use the same live updates and permissions. Settings and onboarding keep their own navigation.
 
@@ -32,7 +34,7 @@ Switching views keeps your session link, unsent chat text and current review tab
 
 Open `/chat?id=<rootRunId>` to follow a [Dynamic Workflow](/docs/cloud-runs/multi-agent-orchestration#dynamic-workflows). **Main chat** is the conversation with the default agent. Use **Sessions** to find a worker, **Timeline** to trace outcomes and **Workflow map** to inspect the plan. Selecting a step opens its read-only transcript in place. **Details** → **Workflow details** contains plan revisions, usage, worker prompts, phases, logs and step results.
 
-Blueprint Runs use the same navigation. **Overview** combines the whole task, and **Factory Foreman** opens the coordinator’s conversation. The session map shows which worker started each conversation. The **Blueprint** button opens the pinned stage graph and factory files.
+Blueprint Runs use the same navigation. **Overview** combines the whole task, and **Factory Foreman** opens the coordinator’s conversation. The session map shows which worker started each conversation. In Simple, select the run status to see all stages, or choose **Details** → **Blueprint** for the pinned graph and factory files. In Advanced, **Blueprint** is in the chat header.
 
 The [chat review pane](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page) follows the selected session. Switch between **Changes**, **Details** and, for Blueprint Runs, the **Blueprint** stage list. In Advanced, resize the pane with the divider or expand it to review a long diff. In Simple or on a phone, use **Back to chat** to return to the conversation.
 

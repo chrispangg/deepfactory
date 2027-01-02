@@ -27,6 +27,7 @@ export function Composer({
   inputRef,
   targets = NO_TARGETS,
   targetKey,
+  inlineTarget = false,
   onTargetChange,
   placeholder,
   disabled = false,
@@ -40,6 +41,8 @@ export function Composer({
   /** Everyone it could go to, when that can be more than one. The first is the default. */
   targets?: ComposerTarget[];
   targetKey?: string;
+  /** Keep the recipient beside the draft when the available height is limited. */
+  inlineTarget?: boolean;
   onTargetChange?: (key: string | undefined) => void;
   placeholder: string;
   disabled?: boolean;
@@ -57,6 +60,8 @@ export function Composer({
     targets.find(({ key }) => key === targetKey) ??
     (targetKey === undefined || !text ? targets[0] : undefined);
   const mustChoose = targets.length > 0 && !target;
+  const showTarget = targets.length > 1 || mustChoose;
+  const inline = inlineTarget && showTarget && !mustChoose;
   const update = (next: string) => {
     if (next && target && target.key !== targetKey)
       onTargetChange?.(targets.length > 1 ? target.key : undefined);
@@ -87,88 +92,95 @@ export function Composer({
       )}
     >
       {approval}
-      {(targets.length > 1 || mustChoose) && (
+      <div className={inline ? "grid shrink-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)]" : "contents"}>
+        {showTarget && (
+          <div
+            className={cn(
+              "flex items-center gap-2 px-3.5 pt-2 font-mono text-xs",
+              inline && "min-w-0 pt-0 pr-0",
+              approval && "border-t border-border",
+            )}
+          >
+            <label htmlFor={selectId} className="shrink-0 text-muted-foreground">
+              To
+            </label>
+            <select
+              id={selectId}
+              value={target?.key ?? ""}
+              onChange={(e) => onTargetChange?.(e.target.value)}
+              className="h-7 min-w-0 rounded-md border border-border bg-card px-1.5 text-foreground focus-visible:border-signal focus-visible:outline-none"
+            >
+              {mustChoose && (
+                <option value="" disabled>
+                  Choose a target
+                </option>
+              )}
+              {targets.map(({ key, label }) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            {mustChoose && (
+              <span role="status" className="text-status-warn">
+                That target has moved on.
+              </span>
+            )}
+          </div>
+        )}
         <div
           className={cn(
-            "flex items-center gap-2 px-3.5 pt-2 font-mono text-xs",
-            approval && "border-t border-border",
+            "flex items-end gap-2 p-2 pl-3.5",
+            inline && "min-w-0",
+            approval && (inline || !showTarget) && "border-t border-border",
           )}
         >
-          <label htmlFor={selectId} className="shrink-0 text-muted-foreground">
-            To
-          </label>
-          <select
-            id={selectId}
-            value={target?.key ?? ""}
-            onChange={(e) => onTargetChange?.(e.target.value)}
-            className="h-7 min-w-0 rounded-md border border-border bg-card px-1.5 text-foreground focus-visible:border-signal focus-visible:outline-none"
-          >
-            {mustChoose && (
-              <option value="" disabled>
-                Choose a target
-              </option>
+          <textarea
+            ref={inputRef}
+            rows={1}
+            aria-label={target?.placeholder ?? placeholder}
+            placeholder={target?.placeholder ?? placeholder}
+            title="Ctrl or ⌘ + Enter to send"
+            value={text}
+            disabled={disabled}
+            onChange={(e) => update(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }
+            }}
+            className={cn(
+              "field-sizing-content max-h-48 min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1.5 font-sans text-[15px] leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60 sm:text-sm",
+              inline && approval && "[@media(max-height:22rem)]:h-8",
             )}
-            {targets.map(({ key, label }) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
-            ))}
-          </select>
-          {mustChoose && (
-            <span role="status" className="text-status-warn">
-              That target has moved on.
-            </span>
+          />
+          {onStop && (
+            <Button
+              type="button"
+              size="icon"
+              // While something waits for approval, Approve is the button to notice.
+              variant={approval ? "secondary" : "default"}
+              aria-label="Stop"
+              title="Stop"
+              onClick={onStop}
+            >
+              <Square className="size-3 fill-current" />
+            </Button>
+          )}
+          {(!onStop || text.trim()) && (
+            <Button
+              type="submit"
+              size="icon"
+              variant={text.trim() ? "default" : "secondary"}
+              disabled={!text.trim() || disabled || mustChoose}
+              aria-label="Send"
+              title="Send (Ctrl or ⌘ + Enter)"
+            >
+              <ArrowUp className="size-4" />
+            </Button>
           )}
         </div>
-      )}
-      <div
-        className={cn(
-          "flex items-end gap-2 p-2 pl-3.5",
-          approval && targets.length < 2 && !mustChoose && "border-t border-border",
-        )}
-      >
-        <textarea
-          ref={inputRef}
-          rows={1}
-          aria-label={target?.placeholder ?? placeholder}
-          placeholder={target?.placeholder ?? placeholder}
-          title="Ctrl or ⌘ + Enter to send"
-          value={text}
-          disabled={disabled}
-          onChange={(e) => update(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault();
-              e.currentTarget.form?.requestSubmit();
-            }
-          }}
-          className="field-sizing-content max-h-48 min-h-8 flex-1 resize-none bg-transparent py-1.5 font-sans text-[15px] leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60 sm:text-sm"
-        />
-        {onStop && (
-          <Button
-            type="button"
-            size="icon"
-            // While something waits for approval, Approve is the button to notice.
-            variant={approval ? "secondary" : "default"}
-            aria-label="Stop"
-            title="Stop"
-            onClick={onStop}
-          >
-            <Square className="size-3 fill-current" />
-          </Button>
-        )}
-        {(!onStop || text.trim()) && (
-          <Button
-            type="submit"
-            size="icon"
-            variant={text.trim() ? "default" : "secondary"}
-            disabled={!text.trim() || disabled || mustChoose}
-            aria-label="Send"
-            title="Send (Ctrl or ⌘ + Enter)"
-          >
-            <ArrowUp className="size-4" />
-          </Button>
-        )}
       </div>
       {hint && (
         <p className="border-t border-border px-3.5 py-2 font-mono text-[11px] text-muted-foreground">

@@ -4,6 +4,8 @@ import {
   ArrowDown,
   BookOpen,
   CalendarClock,
+  ChevronDown,
+  CircleAlert,
   Check,
   Kanban,
   Layers,
@@ -36,6 +38,7 @@ import type { ManagerPanelLink } from "@/lib/control-plane-routes";
 import type { RequestItem } from "@/lib/requests";
 import { stageLabel } from "@/lib/stages";
 import { useFollowOutput } from "@/lib/use-follow-output";
+import { useMediaQuery } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 import type {
   CreateTaskRequest,
@@ -444,7 +447,11 @@ export function FactoryManagerView({
     onClose: () => void;
   }) => ReactNode;
 }) {
-  const { docked } = useWorkspaceView();
+  const { simple, docked } = useWorkspaceView();
+  const shortLandscape = useMediaQuery("(min-width: 30rem) and (max-height: 30rem)");
+  const compactReview = simple && shortLandscape;
+  // Direct links share the mounted panels and editors. Open panels still offers the tab controls.
+  const asPage = simple && (panel === "tasks" || panel === "library");
   const { factory: workspace, messages, runs, blueprintRuns: tasks, gates } = detail;
   const {
     canMessage,
@@ -470,6 +477,7 @@ export function FactoryManagerView({
   const [tabDrag, setTabDrag] = useState<TabDragState | null>(null);
   const [taskViewMode, setTaskViewMode] = useState<TaskBoardViewMode>("list");
   const [isExpanded, setIsExpanded] = useState(false);
+  const [reviewApprovals, setReviewApprovals] = useState(false);
   const [targetKey, setTargetKey] = useState<string | undefined>(MANAGER_TARGET_KEY);
   const [containerWidth, setContainerWidth] = useState(0);
 
@@ -515,6 +523,11 @@ export function FactoryManagerView({
     () => (detail.questions ?? []).filter((question) => question.status === "open"),
     [detail.questions],
   );
+  const canFoldApprovals = simple && canMessage && waitingGates.length > 0;
+  const showApprovals = !canFoldApprovals || reviewApprovals;
+  useEffect(() => {
+    if (!gates.length) setReviewApprovals(false);
+  }, [gates.length]);
   const pendingAnswersCount = gates.length - waitingGates.length;
 
   const { isBehind, jumpToLatest, onScroll } = useFollowOutput(
@@ -1031,6 +1044,25 @@ export function FactoryManagerView({
     if (owner) closeTile(owner.id, tileId);
   };
 
+  // A phone held sideways has room for the disclosure beside the privacy label.
+  const reviewToggle = canFoldApprovals && (
+    <Button
+      type="button"
+      variant={compactReview ? "ghost" : "outline"}
+      className={cn(
+        "h-9 justify-start gap-2 px-3 font-sans [@media(max-height:40rem)]:h-7",
+        compactReview ? "text-xs" : "w-full text-[13px]",
+      )}
+      aria-expanded={reviewApprovals}
+      onClick={() => setReviewApprovals((open) => !open)}
+    >
+      <CircleAlert className="text-status-warn" />
+      {reviewApprovals ? "Hide" : "Review"}{" "}
+      {waitingGates.length === 1 ? "approval" : `${waitingGates.length} approvals`}
+      <ChevronDown className={cn("ml-auto text-muted-foreground", reviewApprovals && "rotate-180")} />
+    </Button>
+  );
+
   const composerNode = (() => {
     if (!canMessage) {
       const hasGatesOrQuestions = waitingGates.length > 0 || openQuestions.length > 0;
@@ -1092,7 +1124,7 @@ export function FactoryManagerView({
     }
 
     const approvalBar =
-      waitingGates.length > 0 || openQuestions.length > 0 ? (
+      (showApprovals && waitingGates.length > 0) || openQuestions.length > 0 ? (
         <>
           <QuestionList
             questions={openQuestions}
@@ -1102,7 +1134,7 @@ export function FactoryManagerView({
               onAnswerQuestion ? onAnswerQuestion(question, answers) : Promise.resolve(false)
             }
           />
-          {waitingGates.length > 0 && (
+          {showApprovals && waitingGates.length > 0 && (
             <ApprovalList
               alwaysShowLabels
               approvals={approvals}
@@ -1131,11 +1163,14 @@ export function FactoryManagerView({
         </>
       ) : undefined;
 
+    // A folded review can hide the default private recipient. A revision must still name its gate.
+    const targets = showApprovals || effectiveTargetKey !== MANAGER_TARGET_KEY ? composerTargets : [];
     return (
       <Composer
         chatId={`manager:${workspace.id}`}
         inputRef={inputRef}
-        targets={composerTargets}
+        targets={targets}
+        inlineTarget={compactReview}
         targetKey={effectiveTargetKey}
         onTargetChange={setTargetKey}
         placeholder={
@@ -1245,6 +1280,7 @@ export function FactoryManagerView({
     if (tile.kind === "tasks") {
       return (
         <WorkspaceTasksPanel
+          asPage={asPage}
           tasks={projectTasks}
           workspaceRequests={workspaceRequests}
           runs={runs}
@@ -1270,6 +1306,7 @@ export function FactoryManagerView({
     if (tile.kind === "library") {
       return (
         <WorkspaceLibraryPanel
+          asPage={asPage}
           factoryId={workspace.id}
           documents={documents}
           documentsRevision={documentsRevision}
@@ -1314,6 +1351,7 @@ export function FactoryManagerView({
             data-pane-tabbar={pane.id}
             className={cn(
               "flex h-10 shrink-0 items-center gap-1 border-b border-border px-1.5 transition-colors",
+              asPage && "hidden",
               tabDrag?.overTabBar?.paneId === pane.id && "bg-signal-surface/25",
             )}
           >
@@ -1460,7 +1498,7 @@ export function FactoryManagerView({
               <section
                 role="tabpanel"
                 aria-label={PANEL_ARIA_LABELS[paneActiveTile.kind]}
-                className="h-full min-h-0 overflow-y-auto"
+                className={cn("h-full min-h-0 overflow-y-auto", asPage && "mx-auto max-w-[60rem]")}
               >
                 {renderTileContent(paneActiveTile, pane.id)}
               </section>
@@ -1560,6 +1598,7 @@ export function FactoryManagerView({
         <FactoryManagerHeader
           detail={detail}
           headerStart={headerStart}
+          reviewToggle={compactReview ? reviewToggle : undefined}
           organizationName={organizationName}
           teamName={teamName}
           factoryRole={factoryRole}
@@ -1613,7 +1652,8 @@ export function FactoryManagerView({
           <div
             className={cn(
               "mx-auto flex w-full max-w-[44rem] shrink-0 flex-col gap-2 overflow-y-auto px-3 pt-1 pb-3 sm:px-4 sm:pb-4 [&_textarea]:max-h-[min(12rem,22cqh)]",
-              docked ? "max-h-[50%]" : "max-h-[82%]",
+              simple && "px-4",
+              docked ? "max-h-[50%]" : compactReview ? "max-h-[calc(100%-3rem)]" : "max-h-[82%]",
               "[@media(max-height:30rem)]:pb-2",
             )}
           >
@@ -1638,6 +1678,7 @@ export function FactoryManagerView({
                 </button>
               </div>
             )}
+            {!compactReview && reviewToggle}
             {composerNode}
           </div>
         </div>
@@ -1674,7 +1715,7 @@ export function FactoryManagerView({
             </div>
           )}
         </div>
-        {!docked && (
+        {!docked && !asPage && (
           <div className="flex shrink-0 gap-2 border-t border-border p-3">
             <Button type="button" variant="outline" className="flex-1" onClick={() => showPanel()}>
               Back to Factory Manager
