@@ -121,7 +121,7 @@ When a `to:` or `start:` has several choices, or a gate has a `when:` and rules 
 - **LLM Evaluator (`LlmBlueprintEvaluator`)** — Used automatically when `llm.provider` is `anthropic` or `openai`, or when an Anthropic or OpenAI key is configured in **Settings → Providers** or the environment and harness is not `mock`. Falls back to deterministic routing on API errors, or after a minute without an answer.
 - **Deterministic Evaluator (`DeterministicBlueprintEvaluator`)** — Used when `llm.provider: heuristic` or `DEEPFACTORY_HARNESS=mock`.
 
-Each worker keeps one session per task. Stages assigned to the same worker (including send-backs and revisions) continue that conversation, while a different worker gets a child session. The task page shows a **Sessions** strip with the Factory Foreman's conversation first and each worker underneath; select a session to read or continue its own transcript.
+Each worker keeps one session per task. Stages assigned to the same worker (including send-backs and revisions) continue that conversation, while a different worker gets a child session. The chat opens on **Overview**. Use [**Sessions**](/docs/cloud-runs/live-streaming-and-diffs#find-a-workers-conversation) to open the Factory Foreman or a worker, **Timeline** to trace handoffs, and **Workflow map** to see which session started each worker. The **Blueprint** tab in the review pane lists the stages.
 
 For what happens after each answer to a gate, see [Where an Answer Leads](/docs/concepts/blueprints-and-gates#where-an-answer-leads).
 

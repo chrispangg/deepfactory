@@ -1,6 +1,7 @@
 import { ArrowLeft, ExternalLink, Maximize2, Minimize2, X } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { useWorkspaceView } from "@/components/workspace-view";
 import { Button } from "@/components/ui/button";
 import { chatRoute } from "@/lib/control-plane-routes";
 
@@ -21,6 +22,7 @@ export function WorkerInspectorDrawer({
   onClose: () => void;
   children: ReactNode;
 }) {
+  const { docked } = useWorkspaceView();
   return (
     <section aria-label="Worker inspector" className="flex h-full min-h-0 flex-col">
       <header className="flex h-12 shrink-0 items-center gap-1 border-b border-border px-2">
@@ -52,17 +54,19 @@ export function WorkerInspectorDrawer({
             <ExternalLink className="size-3" aria-hidden />
           </Link>
         </Button>
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          className="hidden text-muted-foreground lg:inline-flex"
-          aria-label={isExpanded ? "Show Factory Manager chat" : "Expand worker inspector"}
-          title={isExpanded ? "Show Factory Manager chat" : "Expand worker inspector"}
-          onClick={onToggleExpand}
-        >
-          {isExpanded ? <Minimize2 /> : <Maximize2 />}
-        </Button>
+        {docked && (
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="text-muted-foreground"
+            aria-label={isExpanded ? "Show Factory Manager chat" : "Expand worker inspector"}
+            title={isExpanded ? "Show Factory Manager chat" : "Expand worker inspector"}
+            onClick={onToggleExpand}
+          >
+            {isExpanded ? <Minimize2 /> : <Maximize2 />}
+          </Button>
+        )}
         <Button
           type="button"
           size="icon"

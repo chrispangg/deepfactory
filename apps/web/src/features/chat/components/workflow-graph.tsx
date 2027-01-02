@@ -1,131 +1,159 @@
 "use client";
 
-import { useMemo } from "react";
+import { ArrowDown } from "lucide-react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PlanGraph } from "@/components/plan-graph";
-import type { PlanGraphLinkStyle } from "@/lib/plan-graph-layout";
-import type { WorkflowTranscriptSelection } from "../utils/workflow-transcript";
-import {
-  buildWorkflowGraphModel,
-  type WorkflowGraphNodeModel,
-} from "../utils/workflow-graph";
-import type { WorkflowJobView } from "../utils/workflow-jobs";
+import { useMediaQuery } from "@/lib/use-media-query";
+import { cn } from "@/lib/utils";
+import type { ChatSession, SessionMap, SessionMapNode } from "../utils/session-navigation";
+import { SessionStatusIcon, sessionStatusLabel } from "./session-status";
 
-const STATUS_LABELS: Record<string, string> = {
-  pending: "Planned",
-  running: "Running",
-  succeeded: "Succeeded",
-  failed: "Failed",
-  cancelled: "Cancelled",
-  idle: "Idle",
-};
+interface MapProps {
+  current: ChatSession;
+  onSelect: (session: ChatSession) => void;
+}
 
-const LEGEND: Array<{ style: PlanGraphLinkStyle; label: string }> = [
-  { style: "planned", label: "Planned" },
-  { style: "used", label: "Used" },
-  { style: "loop", label: "Loop" },
-  { style: "revise", label: "Revise" },
-];
+/** Keep the highlighted visit when a worker ran more than once in a loop. */
+function targetOf(node: SessionMapNode, current: ChatSession) {
+  return node.visits?.find((item) => item.href === current.href) ?? node.session;
+}
 
-/** One job's plan DAG (or live fallback) in the shared PlanGraph renderer. */
-export function WorkflowDag({
-  job,
-  selection,
-  onSelect,
-}: {
-  job: WorkflowJobView;
-  selection?: WorkflowTranscriptSelection;
-  onSelect?: (selection: WorkflowTranscriptSelection) => void;
-}) {
-  const model = useMemo(() => buildWorkflowGraphModel(job), [job]);
-  const selectedJob = selection && selection.kind !== "root" && selection.jobId === job.id;
-  const selectedStepId = selectedJob && selection.kind === "step" ? selection.stepId : null;
-  const selectedNodeId = selectedJob && selection.kind === "node" ? selection.nodeId : null;
-  const isRootSelected = selection?.kind === "root";
+function VerticalMap({ map, current, onSelect }: MapProps & { map: SessionMap }) {
+  const selected = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    selected.current?.scrollIntoView({ block: "nearest" });
+  }, [map.id, current.href]);
+  const names = new Map(map.nodes.map((node) => [node.id, node.session.label]));
+  return (
+    <ol className="space-y-2">
+      {map.nodes.map((node) => {
+        const item = targetOf(node, current);
+        const active = current.href === item.href;
+        const from = map.edges
+          .filter((edge) => edge.target === node.id)
+          .map((edge) => names.get(edge.source))
+          .join(", ");
+        return (
+          <li key={node.id}>
+            {from && (
+              <p className="mb-2 flex items-center gap-2 px-3 text-xs break-words text-muted-foreground">
+                <ArrowDown className="size-3.5 shrink-0" aria-hidden />
+                {map.source === "blueprint" ? "Under" : map.source === "timing" ? "After" : "From"}{" "}
+                {from}
+              </p>
+            )}
+            <button
+              ref={active ? selected : undefined}
+              type="button"
+              data-testid={`workflow-graph-node-${node.id}`}
+              data-status={item.status}
+              aria-pressed={active}
+              onClick={() => onSelect(item)}
+              className={cn(
+                "flex w-full items-center gap-3 rounded-md border border-border bg-card px-3 py-2 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-signal",
+                active && "border-signal bg-signal-surface",
+              )}
+            >
+              <SessionStatusIcon status={item.status} />
+              <span className="min-w-0 break-words">
+                <span className="block font-medium">{item.label}</span>
+                <span className="text-xs text-muted-foreground">
+                  {item.subtitle} · {sessionStatusLabel(item.status)}
+                </span>
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
 
+export function WorkflowMap({ maps, current, onSelect }: MapProps & { maps: SessionMap[] }) {
+  const [chosen, setChosen] = useState(current.transcript?.jobId);
+  const map = maps.find((entry) => entry.id === chosen) ?? maps[0]!;
+  const showGraph = useMediaQuery("(min-width: 48rem)");
   const nodes = useMemo(
     () =>
-      model.nodes.map((node) => {
-        const isNodeSelected =
-          node.isRoot
-            ? isRootSelected
-            : selectedNodeId === node.id ||
-              Boolean(selectedStepId && node.stepIds.includes(selectedStepId));
-        const statusLabel = STATUS_LABELS[node.status] ?? node.status;
-        const workerLabel = node.sublabel ?? "";
-        const sublabel = [workerLabel, statusLabel].filter(Boolean).join(" · ");
-        const onClick =
-          onSelect === undefined
-            ? undefined
-            : node.isRoot
-              ? () => onSelect({ kind: "root" })
-              : () => onSelect({ kind: "node", jobId: job.id, nodeId: node.id });
+      map.nodes.map((node) => {
+        const session = targetOf(node, current);
+        const label = session.label;
+        const status = session.status === "planned" ? "pending" : session.status;
+        const sublabel = [session.subtitle, sessionStatusLabel(session.status)]
+          .filter(Boolean)
+          .join(" · ");
         return {
           id: node.id,
-          label: node.label,
+          label,
           sublabel,
-          ...(node.note ? { note: node.note } : {}),
-          ...(node.phase ? { phase: node.phase } : {}),
-          ...(node.kind ? { kind: node.kind } : {}),
-          status: node.status,
-          selected: isNodeSelected,
-          ...(onClick ? { onClick } : {}),
+          status,
+          phase: node.phase,
+          kind: node.kind,
+          note: node.note,
+          selected: session.href === current.href,
           ariaLabel: [
-            node.label,
-            workerLabel,
-            statusLabel,
-            node.stepIds.length > 1 ? `${node.stepIds.length} runs` : undefined,
+            label,
+            sublabel,
+            node.visits && node.visits.length > 1 && `${node.visits.length} visits`,
           ]
             .filter(Boolean)
             .join(", "),
+          onClick: () => onSelect(session),
           testId: `workflow-graph-node-${node.id}`,
         };
       }),
-    [model.nodes, job.id, selectedNodeId, selectedStepId, isRootSelected, onSelect],
+    [map, current, onSelect],
   );
-
-  const edges = useMemo(
-    () =>
-      model.edges.map((edge) => ({
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-        kind: edge.kind,
-        style: edge.style,
-        ...(edge.label ? { label: edge.label } : {}),
-      })),
-    [model.edges],
-  );
-
-  const phases = useMemo(
-    () => model.phases.map((phase) => ({ id: phase.id, title: phase.title })),
-    [model.phases],
-  );
-
-  if (model.nodes.length === 0 || (!job.graph && job.steps.length === 0)) return null;
 
   return (
-    <section aria-label={`Plan graph, plan revision ${job.planRevision}`} className="space-y-1.5">
-      <h4 className="font-mono text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
-        Plan graph
-      </h4>
-      <div className="h-56 min-w-0 overflow-hidden rounded-md border border-border bg-background sm:h-64 lg:h-72">
-        <PlanGraph
-          ariaLabel={`Workflow plan graph, plan revision ${job.planRevision}`}
-          nodes={nodes}
-          edges={edges}
-          phases={phases}
-          selectedId={
-            model.nodes.find((node: WorkflowGraphNodeModel) => {
-              if (node.isRoot) return isRootSelected;
-              return (
-                selectedNodeId === node.id ||
-                Boolean(selectedStepId && node.stepIds.includes(selectedStepId))
-              );
-            })?.id ?? null
-          }
-          legend={LEGEND}
-        />
+    <section aria-label={map.title} className="flex min-h-0 min-w-0 flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        {maps.length > 1 && (
+          <select
+            aria-label="Plan revision"
+            value={map.id}
+            className="max-w-full rounded-md border border-border bg-card p-1 text-foreground"
+            onChange={(event) => setChosen(event.target.value)}
+          >
+            {maps.map((entry) => (
+              <option key={entry.id} value={entry.id}>
+                {entry.title}
+              </option>
+            ))}
+          </select>
+        )}
+        {map.source === "timing"
+          ? "Estimated order from step timing. Connections are not confirmed handoffs."
+          : map.source === "blueprint"
+            ? "Connections show which session started each worker."
+            : "Connections show the plan. Select a step to open its session."}
       </div>
+      {showGraph ? (
+        <div className="h-[60dvh] min-h-0 overflow-hidden rounded-md border border-border">
+          <PlanGraph
+            key={map.id}
+            ariaLabel={`Workflow map, ${map.title}`}
+            nodes={nodes}
+            edges={map.edges}
+            phases={map.phases}
+            selectedId={nodes.find((node) => node.selected)?.id}
+            legend={
+              map.source === "blueprint"
+                ? []
+                : [
+                    { style: "planned", label: "Planned" },
+                    { style: "used", label: map.source === "timing" ? "Estimated" : "Used" },
+                    { style: "loop", label: "Loop" },
+                    { style: "revise", label: "Revise" },
+                  ]
+            }
+          />
+        </div>
+      ) : (
+        <div className="min-h-0 overflow-y-auto overscroll-contain p-0.5">
+          <VerticalMap map={map} current={current} onSelect={onSelect} />
+        </div>
+      )}
     </section>
   );
 }

@@ -559,11 +559,11 @@ export function buildChat(
   const isTask = source.kind === "task";
   const graph = (isTask ? source.detail.blueprintGraph : undefined) ?? serverGraph;
   const allRuns = isTask ? withMergeNames(source.detail.runs) : [source.detail.run];
-  const sessionRuns = sessionId && isTask ? allRuns.filter((run) => run.sessionId === sessionId) : undefined;
+  const session = sessionId && isTask ? source.detail.sessions?.find((s) => s.id === sessionId) : undefined;
+  const sessionRuns = session ? allRuns.filter((run) => run.sessionId === session.id) : undefined;
   const runs = sessionRuns ?? allRuns;
   const sessionRunIds = sessionRuns ? new Set(sessionRuns.map((run) => run.id)) : undefined;
   const allGates = isTask ? source.detail.gates : [];
-  const session = sessionId && isTask ? source.detail.sessions?.find((s) => s.id === sessionId) : undefined;
   // Questions the Factory Foreman asked the user belong to the Factory Foreman's work-item conversation.
   const foremanQuestionIds = new Set(
     session?.isRoot && isTask

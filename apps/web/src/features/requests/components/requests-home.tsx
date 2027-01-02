@@ -1,8 +1,10 @@
 "use client";
 
-import { Search, X } from "lucide-react";
+import { ChevronDown, Plus, Search, X } from "lucide-react";
 import { type ReactNode, useId, useMemo, useState } from "react";
-import { groupRequests, matchesSearch, type RequestItem } from "@/lib/requests";
+import { Button } from "@/components/ui/button";
+import { useWorkspaceView } from "@/components/workspace-view";
+import { groupRequests, matchesSearch, type RequestItem, type RequestGroups } from "@/lib/requests";
 import { getStageNames } from "@/lib/stages";
 import { partitionSettled } from "@/lib/settled-requests";
 import { useLiveClock } from "@/lib/use-live-clock";
@@ -21,6 +23,8 @@ import { PromptBox } from "./prompt-box";
 import { RequestRow } from "./request-row";
 
 const RECENT_DONE = 5;
+const FILTERS = { all: "All", needsYou: "Needs you", working: "Working", done: "Done" } as const;
+type Filter = "all" | keyof RequestGroups;
 
 function Section({
   title,
@@ -35,6 +39,7 @@ function Section({
   action?: ReactNode;
   children: ReactNode;
 }) {
+  const { simple } = useWorkspaceView();
   const id = useId();
   return (
     <section aria-labelledby={id}>
@@ -47,7 +52,7 @@ function Section({
         <h2
           id={id}
           className={cn(
-            "font-display text-[28px]",
+            simple ? "text-sm font-semibold" : "font-display text-[28px]",
             signal ? "text-signal-text" : "text-foreground",
           )}
         >
@@ -104,6 +109,9 @@ export function RequestsHome({
   /** Shown above the prompt box when the caller has no Factories yet. */
   emptyFactories?: ReactNode;
 }) {
+  const { simple } = useWorkspaceView();
+  const [filter, setFilter] = useState<Filter>("all");
+  const [launchOpen, setLaunchOpen] = useState(true);
   const nowMs = useLiveClock(true, 30_000);
   const isOpened = useOpenedRequests(requests, isSampleMode);
   const { state: settledState, settle, unsettle } = useSettledRequests(isSampleMode);
@@ -121,13 +129,13 @@ export function RequestsHome({
     [filtered, settledState],
   );
   const groups = useMemo(() => groupRequests(active, isOpened), [active, isOpened]);
+  const show = (name: Filter) => filter === "all" || filter === name;
   const doneIds = useMemo(
     () => new Set(groupRequests(filtered, isOpened).done.map((request) => request.id)),
     [filtered, isOpened],
   );
   const isEmpty = filtered.length === 0;
-  const hasVisibleGroups =
-    groups.needsYou.length + groups.working.length + groups.done.length > 0;
+  const hasVisibleGroups = groups.needsYou.length + groups.working.length + groups.done.length > 0;
   const doneLimit = showAllDone || query ? groups.done.length : RECENT_DONE;
 
   const handleSettle = (request: RequestItem) => {
@@ -158,7 +166,7 @@ export function RequestsHome({
     <RequestRow
       key={request.id}
       request={request}
-      hasProgressColumn={hasProgressColumn}
+      hasProgressColumn={!simple && hasProgressColumn}
       isDone={isDone}
       isSampleMode={isSampleMode}
       nowMs={nowMs}
@@ -175,22 +183,40 @@ export function RequestsHome({
     <div className="h-full overflow-y-auto">
       <div
         className={cn(
-          "mx-auto space-y-9 px-4 py-6 sm:px-6 sm:py-9",
-          hasProgressColumn ? "max-w-[67.5rem]" : "max-w-[54rem]",
+          "mx-auto px-4 sm:px-6",
+          simple ? "max-w-[54rem] space-y-5 py-4 sm:py-6" : "space-y-9 py-6 sm:py-9",
+          !simple && (hasProgressColumn ? "max-w-[67.5rem]" : "max-w-[54rem]"),
         )}
       >
-        <h1 className="sr-only">Runs</h1>
+        <div className={simple ? "flex items-center justify-between" : "sr-only"}>
+          <h1 className="text-xl font-semibold tracking-tight">Runs</h1>
+          {simple && canWrite && (
+            <Button
+              type="button"
+              size="sm"
+              variant={launchOpen ? "ghost" : "default"}
+              aria-expanded={launchOpen}
+              onClick={() => setLaunchOpen(!launchOpen)}
+              className="font-sans"
+            >
+              {launchOpen ? <ChevronDown /> : <Plus />}
+              New run
+            </Button>
+          )}
+        </div>
         {emptyFactories}
         {canWrite ? (
-          <PromptBox
-            factory={factory}
-            blueprintGraph={blueprintGraph}
-            runtime={runtime}
-            providerDefaults={providerDefaults}
-            renderGraph={renderGraph}
-            onStart={onStart}
-            onStartBlueprint={onStartBlueprint}
-          />
+          <div hidden={simple && !launchOpen}>
+            <PromptBox
+              factory={factory}
+              blueprintGraph={blueprintGraph}
+              runtime={runtime}
+              providerDefaults={providerDefaults}
+              renderGraph={renderGraph}
+              onStart={onStart}
+              onStartBlueprint={onStartBlueprint}
+            />
+          </div>
         ) : (
           <p className="rounded-md border border-border bg-card px-4 py-3.5 text-sm text-muted-foreground">
             {canApprove
@@ -207,7 +233,10 @@ export function RequestsHome({
               aria-label="Search runs"
               placeholder="Search by title, repository, branch or PR number"
               value={search}
-              onChange={(e) => onSearchChange(e.target.value)}
+              onChange={(e) => {
+                setFilter("all");
+                onSearchChange(e.target.value);
+              }}
               onKeyDown={(e) => e.key === "Escape" && onSearchChange(null)}
               className="h-9 w-full rounded-md border border-border bg-card pr-10 pl-9 font-mono text-[15px] text-foreground placeholder:text-muted-foreground focus-visible:border-signal focus-visible:outline-none sm:text-xs"
             />
@@ -222,6 +251,43 @@ export function RequestsHome({
           </div>
         )}
 
+        {(simple || filter !== "all") && !isEmpty && (
+          <div role="group" aria-label="Filter runs" className="flex flex-wrap gap-1 text-xs">
+            {(Object.keys(FILTERS) as Filter[]).map((name) => (
+              <button
+                type="button"
+                key={name}
+                aria-pressed={filter === name}
+                className={cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-md px-2 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-signal",
+                  filter === name
+                    ? "bg-secondary font-medium text-foreground"
+                    : "text-muted-foreground",
+                )}
+                onClick={() => setFilter(name)}
+              >
+                {FILTERS[name]}
+                <span className="font-mono text-[11px] tabular-nums max-[420px]:sr-only">
+                  {name === "all"
+                    ? active.length + (showSettled ? settled.length : 0)
+                    : groups[name].length}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+        {filter !== "all" && !isEmpty && !groups[filter].length && (
+          <p className="text-sm text-muted-foreground">
+            No runs in this view.{" "}
+            <button
+              type="button"
+              className="underline underline-offset-4"
+              onClick={() => setFilter("all")}
+            >
+              Show all runs
+            </button>
+          </p>
+        )}
         {settledNotice && (
           <div
             role="status"
@@ -239,27 +305,21 @@ export function RequestsHome({
         )}
         {isEmpty && (
           <p className="text-sm text-muted-foreground">
-            {query
-              ? `No recent runs match "${query}".`
-              : "No runs yet."}
+            {query ? `No recent runs match "${query}".` : "No runs yet."}
           </p>
         )}
-        {!hasVisibleGroups && !isEmpty && settled.length > 0 && !showSettled && (
+        {show("all") && !hasVisibleGroups && !isEmpty && settled.length > 0 && !showSettled && (
           <p className="text-sm text-muted-foreground">
-            {query
-              ? `All runs matching "${query}" are settled.`
-              : "All runs are settled."}{" "}
-            Turn on Show settled at the bottom of the sidebar to view them.
+            {query ? `All runs matching "${query}" are settled.` : "All runs are settled."} Turn on Show
+            settled at the bottom of the sidebar to view them.
           </p>
         )}
-        {groups.needsYou.length > 0 && (
+        {show("needsYou") && groups.needsYou.length > 0 && (
           <Section title="Needs you" count={groups.needsYou.length} signal>
-            {groups.needsYou.map((r) =>
-              renderRow(r, false, { onSettle: () => handleSettle(r) }),
-            )}
+            {groups.needsYou.map((r) => renderRow(r, false, { onSettle: () => handleSettle(r) }))}
           </Section>
         )}
-        {showSettled && settled.length > 0 && (
+        {show("all") && showSettled && settled.length > 0 && (
           <Section title="Settled" count={settled.length}>
             {settled.map((r) =>
               renderRow(r, doneIds.has(r.id), {
@@ -269,12 +329,12 @@ export function RequestsHome({
             )}
           </Section>
         )}
-        {groups.working.length > 0 && (
+        {show("working") && groups.working.length > 0 && (
           <Section title="Working" count={groups.working.length}>
             {groups.working.map((r) => renderRow(r))}
           </Section>
         )}
-        {groups.done.length > 0 && (
+        {show("done") && groups.done.length > 0 && (
           <Section
             title="Done"
             action={

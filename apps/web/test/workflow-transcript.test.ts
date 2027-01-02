@@ -8,10 +8,10 @@ import {
   buildWorkflowTranscriptData,
   isWorkflowTranscriptRunActive,
   loadWorkflowTranscript,
-  resolveWorkflowTranscriptSelection,
+  type ResolvedWorkflowTranscript,
   shouldReloadWorkflowTranscript,
 } from "../src/features/chat/utils/workflow-transcript";
-import type { EventRecord, RunDetailResponse, RunMessageRecord, RunRecord, WorkflowJobRecord } from "../src/types/api";
+import type { EventRecord, RunDetailResponse, RunMessageRecord, RunRecord } from "../src/types/api";
 
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 10, 0, second)).toISOString();
 
@@ -109,37 +109,19 @@ describe("workflow child transcript loading", () => {
     );
     expect(isWorkflowTranscriptRunActive(active.run)).toBe(true);
     expect(shouldReloadWorkflowTranscript(active)).toBe(true);
+    const paused = buildWorkflowTranscriptData(
+      detail(run("run_child", { status: "paused_on_gate", finishedAt: undefined })),
+      childEvents,
+    );
+    expect(shouldReloadWorkflowTranscript(paused)).toBe(true);
     expect(shouldReloadWorkflowTranscript(undefined)).toBe(true);
   });
 
   test("renders loading, error, not-started, ready and structured final result states", () => {
-    const resolved = resolveWorkflowTranscriptSelection(
-      [
-        {
-          id: "wfj_1",
-          planRevision: 1,
-          status: "completed",
-          workers: [],
-          steps: [
-            {
-              id: "step-0",
-              ordinal: 0,
-              workerName: "reviewer",
-              title: "Review auth",
-              prompt: "Review auth",
-              changes: "none",
-              childRunId: "run_child",
-              status: "succeeded",
-              createdAt: at(0),
-            },
-          ],
-          createdAt: at(0),
-        } satisfies WorkflowJobRecord,
-      ],
-      { kind: "step", jobId: "wfj_1", stepId: "step-0" },
-    );
-    expect(resolved).toMatchObject({ kind: "step", label: "Review auth", childRunId: "run_child" });
-
+    const resolved: ResolvedWorkflowTranscript = {
+      kind: "step", label: "Review auth", workerLabel: "reviewer", jobId: "wfj_1",
+      stepId: "step-0", stepStatus: "succeeded", planRevision: 1, childRunId: "run_child",
+    };
     const loading = renderToStaticMarkup(
       createElement(WorkflowTranscriptView, {
         resolved,

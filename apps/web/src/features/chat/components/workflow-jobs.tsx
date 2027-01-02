@@ -1,12 +1,11 @@
-import { CircleAlert, CircleCheck, CircleX, Layers, Loader2, Workflow } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleX, Loader2, Workflow } from "lucide-react";
 import Link from "next/link";
 import { useMemo } from "react";
 import { formatDuration } from "@/lib/format-duration";
 import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
 import type { EventRecord, WorkflowJobRecord, WorkflowJobStatus, WorkflowStepStatus } from "@/types/api";
-import type { WorkflowSessionTab, WorkflowTranscriptSelection } from "../utils/workflow-transcript";
-import { WorkflowDag } from "./workflow-graph";
+import type { ResolvedWorkflowTranscript } from "../utils/workflow-transcript";
 import {
   buildWorkflowJobViews,
   isWorkflowJobActive,
@@ -22,8 +21,8 @@ interface WorkflowJobsPanelProps {
   /** Root run events that carry the job's `workflow_phase` and `workflow_log` lines. */
   events: EventRecord[];
   isSampleMode?: boolean;
-  selection?: WorkflowTranscriptSelection;
-  onSelect?: (selection: WorkflowTranscriptSelection) => void;
+  selection?: ResolvedWorkflowTranscript;
+  onSelect?: (jobId: string, stepId: string) => void;
 }
 
 function formatTime(iso: string | undefined): string | undefined {
@@ -352,16 +351,12 @@ function JobCard({
   onSelect,
 }: {
   job: WorkflowJobView;
-  selection?: WorkflowTranscriptSelection;
-  onSelect?: (selection: WorkflowTranscriptSelection) => void;
+  selection?: ResolvedWorkflowTranscript;
+  onSelect?: (jobId: string, stepId: string) => void;
 }) {
   const started = formatTime(job.startedAt ?? job.createdAt);
   const finished = formatTime(job.finishedAt);
-  const selectedThisJob = selection && selection.kind !== "root" && selection.jobId === job.id;
-  const selectedStepId =
-    selectedThisJob && selection.kind === "step" ? selection.stepId : undefined;
-  const selectedNodeId =
-    selectedThisJob && selection.kind === "node" ? selection.nodeId : undefined;
+  const selectedStepId = selection?.jobId === job.id ? selection.stepId : undefined;
   return (
     <article
       aria-label={`Workflow job, plan revision ${job.planRevision}`}
@@ -383,7 +378,6 @@ function JobCard({
         {job.usage?.tokens && <span>{job.usage.tokens}</span>}
         {job.usage?.cost && <span>{job.usage.cost}</span>}
       </p>
-      <WorkflowDag job={job} selection={selection} onSelect={onSelect} />
       {job.error && (
         <p
           role="alert"
@@ -398,13 +392,8 @@ function JobCard({
       <Steps
         steps={job.steps}
         selectedStepId={selectedStepId}
-        {...(onSelect ? { onSelectStep: (stepId: string) => onSelect({ kind: "step", jobId: job.id, stepId }) } : {})}
+        {...(onSelect ? { onSelectStep: (stepId: string) => onSelect(job.id, stepId) } : {})}
       />
-      {onSelect && selectedNodeId && (
-        <p className="sr-only">
-          Selected plan node {selectedNodeId}
-        </p>
-      )}
     </article>
   );
 }
@@ -458,91 +447,5 @@ export function WorkflowJobsPanel({
         ))}
       </div>
     </section>
-  );
-}
-
-
-/** Blueprint-style agent selector: the standalone foreman conversation ("Default") first, then each step's child run. */
-export function WorkflowSessionStrip({
-  tabs,
-  selection,
-  onSelect,
-}: {
-  tabs: WorkflowSessionTab[];
-  selection: WorkflowTranscriptSelection;
-  onSelect: (selection: WorkflowTranscriptSelection) => void;
-}) {
-  if (tabs.length === 0) return null;
-  return (
-    <nav
-      aria-label="Workflow sessions"
-      className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-card/40 px-4 py-1.5 font-mono text-xs"
-    >
-      {tabs.map((tab) => {
-        const active =
-          tab.kind === "root"
-            ? selection.kind === "root"
-            : selection.kind === "step" &&
-              selection.jobId === tab.jobId &&
-              selection.stepId === tab.stepId;
-        const statusLabel =
-          tab.status === "running"
-            ? "Running"
-            : tab.status === "succeeded"
-              ? "Succeeded"
-              : tab.status === "failed"
-                ? "Failed"
-                : tab.status === "cancelled"
-                  ? "Cancelled"
-                  : tab.status === "pending"
-                    ? "Pending"
-                    : undefined;
-        return (
-          <button
-            key={tab.key}
-            type="button"
-            data-testid={`workflow-session-${tab.kind === "root" ? "root" : tab.stepId}`}
-            aria-current={active ? "page" : undefined}
-            aria-pressed={active}
-            title={[
-              tab.kind === "root" ? "Default (standalone foreman)" : tab.workerLabel,
-              tab.planRevision !== undefined ? `Plan revision ${tab.planRevision}` : undefined,
-              statusLabel,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-            onClick={() =>
-              onSelect(
-                tab.kind === "root"
-                  ? { kind: "root" }
-                  : { kind: "step", jobId: tab.jobId!, stepId: tab.stepId! },
-              )
-            }
-            className={cn(
-              "flex max-w-full min-w-0 items-center gap-1.5 rounded-md border px-2 py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-signal",
-              active
-                ? "border-signal/60 bg-secondary text-foreground"
-                : "border-transparent text-muted-foreground hover:border-border hover:text-foreground",
-            )}
-          >
-            {tab.kind === "root" && <Layers className="size-3 shrink-0" aria-hidden />}
-            <span className="truncate">{tab.label}</span>
-            {tab.kind === "step" && tab.workerLabel !== tab.label && (
-              <span className="hidden truncate opacity-70 sm:inline">{tab.workerLabel}</span>
-            )}
-            {tab.status === "running" && (
-              <span className="text-signal-text" aria-label="working">
-                ●
-              </span>
-            )}
-            {tab.status === "failed" && (
-              <span className="text-status-fail" aria-label="failed">
-                ●
-              </span>
-            )}
-          </button>
-        );
-      })}
-    </nav>
   );
 }

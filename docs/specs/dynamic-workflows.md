@@ -256,12 +256,12 @@ All go through `SecretRedactor`. Unknown/old clients ignore new kinds.
 
 ### 7.4 UI
 
-In the run chat page (`apps/web/src/features/chat/`), render workflow jobs for an Agent Run:
+The run chat in `apps/web/src/features/chat/` shares its session navigator with Blueprint Runs.
 
-- A `Workflow` panel/card in the run view (near Details/Factory panel; follow Bulletproof React import rules — shared types in `src/types`, generic graph primitives in shared `src/components/plan-graph.tsx`/`src/lib/plan-graph-layout.ts`, feature UI under `src/features/chat`, no cross-feature imports; no barrels; static-export-safe).
-- **DAG + transcripts:** render a Blueprint-style React Flow plan graph (metadata or live fallback from phases/steps/timing; phases/parallel lanes, node status borders/icons, planned/used/loop/revise edges, legend; accessible buttons; desktop + phone). A workflow sessions strip lists the standalone foreman conversation first with user-facing label **Default** (internal worker/role stays `foreman`), then each step's child run; selecting a DAG node, session tab or step card lazily loads `GET /api/v1/runs/:childRunId` + `/events` and renders the child transcript read-only with the same `TurnList` grammar/components as Blueprint sessions (markdown, tool calls/results, errors, structured final result, inline subagents) plus a link to open the full child run. Root foreman transcript stays the default view; active children refresh on workflow events/reloads.
-- Per job: plan revision/status, **Workers** list (name, role, model/harness, system prompt view), phases/logs, and **step cards** (ordinal, worker, title, status, child run link, prompt excerpt, result summary or structured result preview, error). Live-update from SSE events / job refresh.
-- Show `childRunId` links to `/chat?id=<childRunId>`; show workflow result/error and total cost/usage if available.
+- **Sessions** opens on **Main chat** (the standalone `foreman`, labelled **Default**) and groups step visits by revision and phase. The list becomes a picker on narrow screens. Step URLs include `job` and `step`, with `node` for steps that have yet to run. Solo runs keep one conversation.
+- **Timeline** orders outcomes and lets the reader inspect handoffs. **Workflow map** shows plan metadata with phases, parallel lanes, status icons and labelled edge styles through the shared `PlanGraph` component. The phone map is a vertical list. Where a graph is missing, timing provides estimated order only.
+- Selecting a step lazily loads `GET /api/v1/runs/:childRunId` and `/events`. Its read-only `TurnList` includes structured output, errors, inline subagents and a link to the full run. Active children refresh on workflow events and polling. **Draft follow-up** appends a failed step’s context to the main chat draft for editing.
+- **Changes** defaults to the child’s workspace, with a selector for the main run. **Details** shows the selected run. Expand **Workflow details** for job status and usage, workers, system prompts, phases, logs, ordered step cards, results and errors.
 - Offline sample mode data optional but if added use `sample-data.ts`; e2e/browser test with a fake workflow job (or mocked SSE) to prove rendering and child link; real UI screenshots for PR.
 
 ## 8. Foreman guidance and factory files

@@ -55,7 +55,7 @@ deepfactory factory message --factory storefront "Prioritize the retry bug and r
 
 The Factory Manager is enabled by default (`coordinator.enabled: true` in `runtime.yaml`).
 
-1. Open **Factories** in the sidebar on `/`, `/chat` or `/manager` (or the home sidebar drawer on phones) and choose **New factory**. A user can have zero Factories; Home, `/manager`, and Factories & access show a clear **Create factory** empty state.
+1. Open **Factories** in the Runs sidebar on `/`, `/chat` or `/manager` and choose **New factory**. In Simple or on a phone, open the menu at the top left to see the sidebar. If you have no Factories, Home, `/manager` and Factories & access offer **Create factory**.
 2. Fill in the 3-field setup modal:
    - **Name** — short factory label (for example `storefront` or `q1-rfcs`).
    - **Repository(s)** — choose `None` (docs/research), pick a single repository, or attach multiple repositories (`0..N`).
@@ -150,7 +150,9 @@ The Factory Manager never bypasses human approvals (`answer_gate` is intentional
 
 ## Three-Pane Factory & Multiplexer Panels
 
-`/manager?id=<factoryId>` is a three-pane factory view: the navigation sidebar (sessions and factories), the Factory Manager chat, and a multiplexer panel. Drag either pane divider to resize; the multiplexer can grow to fill almost the whole view (chat keeps a minimum readable width, and collapsing the sidebar gives it even more room). Widths are remembered in the browser.
+In [Simple view](/docs/foundry-config/studio-and-analytics#workspace-view), use **Tasks** or **Library** to open that panel for the current Factory, or **Manager** to return to the conversation. The links use `/manager?id=<factoryId>&panel=tasks` and `/manager?id=<factoryId>&panel=library`. **Open panels** also gives you access to Runs, Schedules, Settings and worker inspectors. Only the focused pane is visible.
+
+On a desktop in Advanced, `/manager?id=<factoryId>` shows the Runs sidebar, Factory Manager chat and a multiplexer panel. Drag either pane divider to resize. The browser remembers the widths and split layout when you switch views.
 
 - The chat starts directly at the repository/status strip — factory name, status, and **Pause / Resume** controls live in the **Settings** panel instead of an empty toolbar above chat.
 - The multiplexer works like **tmux**: every pane/tile has its own tab bar and shows one active tab. Initially there is one full-size tile with a **Tasks** tab, and there are no tiling options while it is the only tile. Click **+** on a pane to add **Tasks**, **Library**, **Runs**, **Schedules**, or **Settings** to that pane's tab bar; click a tab to focus it and **×** to close it.

@@ -6,6 +6,13 @@ import { cn } from "@/lib/utils";
 /** What you typed in each chat, kept while you look at another one. */
 const drafts = new Map<string, string>();
 
+/** Prepare an editable follow-up before returning to a chat, keeping any unsent text. */
+export function appendComposerDraft(chatId: string, message: string) {
+  const previous = drafts.get(chatId);
+  if (previous?.endsWith(message)) return;
+  drafts.set(chatId, previous ? `${previous}\n\n${message}` : message);
+}
+
 /** Who a message goes to. */
 export interface ComposerTarget {
   key: string;
@@ -73,7 +80,7 @@ export function Composer({
       onSubmit={handleSubmit}
       aria-label="Message"
       className={cn(
-        "rounded-md border bg-card transition-colors",
+        "flex min-h-0 flex-col rounded-md border bg-card transition-colors",
         approval
           ? "border-signal focus-within:border-signal"
           : "border-border focus-within:border-foreground",

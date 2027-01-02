@@ -1,39 +1,40 @@
 import {
   ArrowDown,
-  ArrowLeft,
+  ArrowRight,
   CircleAlert,
   CircleX,
   ExternalLink,
-  FileCode2,
-  FileDiff,
-  FolderInput,
   GitPullRequest,
-  Info,
+  LockKeyhole,
   Maximize2,
   Minimize2,
   Workflow,
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ApprovalList } from "@/components/approval-list";
-import { Composer, type ComposerTarget } from "@/components/composer";
+import { appendComposerDraft, Composer, type ComposerTarget } from "@/components/composer";
 import { Markdown } from "@/components/markdown";
 import { type QuestionAnswerInput, QuestionList } from "@/components/question-list";
+import { ResizeHandle } from "@/components/resize-handle";
 import { StageOutline } from "@/components/stage-outline";
 import { Button } from "@/components/ui/button";
-import { chatRoute, managerRoute, HOME_ROUTE } from "@/lib/control-plane-routes";
+import { useWorkspaceView } from "@/components/workspace-view";
+import { chatRoute, managerRoute } from "@/lib/control-plane-routes";
 import { formatAge, type RequestState } from "@/lib/requests";
-import {
-  fitsBlueprint,
-  getAllSteps,
-  stageLabel,
-  type StageStep,
-  withAnswerSent,
-} from "@/lib/stages";
-import { useFollowOutput } from "@/lib/use-follow-output";
+import { fitsBlueprint, getAllSteps, stageLabel, type StageStep, withAnswerSent } from "@/lib/stages";
+import { useSessionFollowOutput } from "@/lib/use-follow-output";
 import { useLiveClock } from "@/lib/use-live-clock";
-import { useMediaQuery, WIDE_SCREEN } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 import type {
   BlueprintGraphPayload,
@@ -43,26 +44,19 @@ import type {
 } from "@/types/api";
 import type { ChatActions } from "../hooks/use-chat-actions";
 import { useRunFactory } from "../hooks/use-run-factory";
-import { useWorkflowTranscript } from "../hooks/use-workflow-transcript";
-import { type Chat, repoName } from "../utils/build-chat";
+import type { useChatSessions } from "../hooks/use-chat-sessions";
+import type { Chat } from "../utils/build-chat";
 import type { ChatSource } from "../utils/chat-source";
 import { describeContinue } from "../utils/continue-run";
-import {
-  buildWorkflowSessionTabs,
-  resolveWorkflowTranscriptSelection,
-  type WorkflowTranscriptSelection,
-} from "../utils/workflow-transcript";
+import { sessionRoute } from "../utils/session-navigation";
 import { getRaisedLimit } from "../utils/retry-task";
+import { ChatHeader, type ChatPanel as Panel } from "./chat-header";
 import { DetailsPanel } from "./details-panel";
-import {
-  type RunFactoryGraphProps,
-  RunFactoryPanel,
-  type RunFactoryTab,
-} from "./run-factory-panel";
+import { type RunFactoryGraphProps, RunFactoryPanel, type RunFactoryTab } from "./run-factory-panel";
 import { StageStrip } from "./stage-strip";
-import { SessionStrip } from "./session-strip";
+import { SessionDestinations, SessionNavigator } from "./session-navigator";
 import { LiveLine, stageHeadingId, TurnList, UserBubble } from "./turn-list";
-import { WorkflowJobsPanel, WorkflowSessionStrip } from "./workflow-jobs";
+import { WorkflowJobsPanel } from "./workflow-jobs";
 import { WorkflowTranscriptView } from "./workflow-transcript";
 
 const STATE_LABELS: Record<RequestState, string> = {
@@ -77,7 +71,16 @@ const STATE_LABELS: Record<RequestState, string> = {
   done: "Finished",
 };
 
-type Panel = "changes" | "details" | "stages" | "factory";
+const MIN_PANEL_WIDTH = 300;
+const MIN_READER_WIDTH = 360;
+const RESIZE_HANDLE_WIDTH = 8;
+const MIN_SPLIT_WIDTH = MIN_PANEL_WIDTH + MIN_READER_WIDTH + RESIZE_HANDLE_WIDTH;
+
+const REVIEW_PANELS = [
+  { id: "changes", label: "Changes", action: "Show file changes" },
+  { id: "stages", label: "Blueprint", action: "Show Blueprint stages" },
+  { id: "details", label: "Details", action: "Show session details" },
+] as const;
 
 const PANEL_LABELS: Record<Panel, string> = {
   changes: "Changes panel",
@@ -94,6 +97,7 @@ export interface ChatAnswer {
 interface ChatViewProps {
   chat: Chat;
   source: ChatSource;
+  sessions: ReturnType<typeof useChatSessions>;
   /** The step to show first under Details, when the address names one. */
   linkedRunId?: string;
   isSampleMode: boolean;
@@ -111,7 +115,7 @@ interface ChatViewProps {
   /** Whose changes those are, while stages that run at the same time each have their own. */
   changesBranch?: string;
   onChangesBranch: (name: string) => void;
-  renderChanges: (actions: ReactNode, picker: ReactNode) => ReactNode;
+  renderChanges: (picker: ReactNode) => ReactNode;
   /** Renders the interactive Blueprint graph inside the Factory panel. */
   renderGraph?: (props: RunFactoryGraphProps) => ReactNode;
   /** Initial Blueprint graph known before the run's full factory bundle loads. */
@@ -131,10 +135,7 @@ interface ChatViewProps {
   actions: ChatActions;
   onAnswer: (gate: GateRecord, answer: ChatAnswer) => Promise<boolean>;
   /** Answers an agent's AskUserQuestion record. */
-  onAnswerQuestion?: (
-    question: UserQuestionRecord,
-    answers: QuestionAnswerInput[],
-  ) => Promise<boolean>;
+  onAnswerQuestion?: (question: UserQuestionRecord, answers: QuestionAnswerInput[]) => Promise<boolean>;
   /** IDs of questions whose answer is on its way to the server. */
   answeringQuestions?: ReadonlySet<string>;
   /** Starts a new run that carries on from a finished Blueprint. */
@@ -166,6 +167,7 @@ function isGitHub(url: string): boolean {
 export function ChatView({
   chat,
   source,
+  sessions,
   linkedRunId,
   isSampleMode,
   nextAgent,
@@ -193,13 +195,54 @@ export function ChatView({
   answeringQuestions,
   onContinue,
 }: ChatViewProps) {
+  const { docked, wide: isWideScreen } = useWorkspaceView();
   const [panel, setPanel] = useState<Panel | null>(null);
   const [factoryTab, setFactoryTab] = useState<RunFactoryTab>("blueprint");
   const [factoryFilePath, setFactoryFilePath] = useState<string | undefined>(undefined);
   const [isExpanded, setIsExpanded] = useState(false);
-  const [detailsRunId, setDetailsRunId] = useState(linkedRunId);
+  const workspace = useRef<HTMLDivElement>(null);
+  const [availableWidth, setAvailableWidth] = useState(0);
+  const [requestedWidth, setRequestedWidth] = useState<number>();
+  const reviewOpen = panel !== null && panel !== "factory";
+  useLayoutEffect(() => {
+    const element = workspace.current;
+    if (!element) return;
+    const update = () => setAvailableWidth(element.clientWidth);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const fitsBesideChat = docked && availableWidth >= MIN_SPLIT_WIDTH;
+  const split = reviewOpen && fitsBesideChat && !isExpanded;
+  const coversChat = !!panel && !split;
+  const maxWidth = Math.max(MIN_PANEL_WIDTH, availableWidth - MIN_READER_WIDTH - RESIZE_HANDLE_WIDTH);
+  // Leave the session list visible next to the reader on a typical laptop.
+  const defaultWidth =
+    sessions.navigation && availableWidth >= 1_000
+      ? Math.max(366, Math.round(availableWidth / 3))
+      : Math.round(availableWidth * 0.43);
+  const panelWidth = Math.min(maxWidth, Math.max(MIN_PANEL_WIDTH, requestedWidth ?? defaultWidth));
   const [isRetrying, setIsRetrying] = useState(false);
-  const [targetKey, setTargetKey] = useState<string>();
+  const router = useRouter();
+  const {
+    navigation,
+    current,
+    transcript: workflowTranscriptState,
+    reload: reloadWorkflowTranscript,
+  } = sessions;
+  const resolvedWorkflow = current?.transcript;
+  const draftId = chat.sessionId ? sessionRoute(chat.id, { session: chat.sessionId }) : chat.id;
+  const [detailsBySession, setDetailsBySession] = useState<Record<string, string | undefined>>({});
+  const detailsRunId = detailsBySession[draftId] ?? (chat.sessionId ? chat.followUpRunId : linkedRunId);
+  const setDetailsRunId = (id?: string) =>
+    setDetailsBySession((previous) => ({ ...previous, [draftId]: id }));
+  const detailsSource = resolvedWorkflow ? workflowTranscriptState.data?.source : source;
+  const [targetsByDraft, setTargetsByDraft] = useState<Record<string, string | undefined>>({});
+  const targetKey = targetsByDraft[draftId];
+  const setTargetKey = (key?: string) =>
+    setTargetsByDraft((previous) => ({ ...previous, [draftId]: key }));
+  const focusDraft = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -222,13 +265,22 @@ export function ChatView({
       ? `${waiting.length} stages need your approval`
       : STATE_LABELS[state];
   const isStalled = state === "stalled";
-  const isActive =
-    state === "working" || state === "stopping" || state === "queued" || isStalled;
-  const { isBehind, jumpToLatest, scrollToElement, onScroll } = useFollowOutput(
+  const isActive = state === "working" || state === "stopping" || state === "queued" || isStalled;
+  const { isBehind, jumpToLatest, scrollToElement, onScroll } = useSessionFollowOutput(
     scrollRef,
+    current?.href ?? chat.id,
+    workflowTranscriptState.status !== "loading",
     chat,
     answering,
+    workflowTranscriptState.data,
   );
+
+  useEffect(() => {
+    if (!resolvedWorkflow && focusDraft.current) {
+      inputRef.current?.focus();
+      focusDraft.current = false;
+    }
+  }, [resolvedWorkflow]);
   const togglePanel = (next: Panel) => {
     if (panel === null) openerRef.current = document.activeElement as HTMLElement | null;
     setPanel((current) => (current === next ? null : next));
@@ -240,15 +292,24 @@ export function ChatView({
   };
   const closePanel = useCallback(() => {
     setPanel(null);
-    // The opener is hidden behind the panel on a phone until this render lands.
-    window.requestAnimationFrame(() => openerRef.current?.focus());
+    // The opener may have left the screen when the user switched sessions.
+    window.requestAnimationFrame(() => {
+      const opener = openerRef.current;
+      if (opener?.isConnected) opener.focus();
+      else scrollRef.current?.focus({ preventScroll: true });
+    });
   }, []);
 
   useEffect(() => {
     if (!panel) return;
     panelRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        document.querySelector('[role="dialog"][data-state="open"], [role="menu"][data-state="open"]')
+      )
+        return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT")) return;
       closePanel();
@@ -257,11 +318,11 @@ export function ChatView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [panel, closePanel]);
 
-  const isWideScreen = useMediaQuery(WIDE_SCREEN);
   const showStage = (runId: string | undefined) => {
     if (!runId) return;
-    // On a phone every panel covers the chat, and on a wide screen only the factory panel does.
-    if (!isWideScreen) setPanel(null);
+    // Reveal the reader before focusing the chosen stage.
+    setIsExpanded(false);
+    if (!fitsBesideChat) setPanel(null);
     else if (panel === "factory") setPanel("stages");
     window.requestAnimationFrame(() => {
       const heading = document.getElementById(stageHeadingId(runId));
@@ -274,92 +335,30 @@ export function ChatView({
     () => new Set(chat.turns.flatMap((turn) => turn.stage?.runId ?? [])),
     [chat.turns],
   );
-  const workflowJobs = useMemo(
-    () => (source.kind === "run" ? (source.detail.workflowJobs ?? []) : []),
-    [source],
+  const closeButton = (
+    <Button
+      size="icon"
+      variant="ghost"
+      className="text-muted-foreground"
+      aria-label="Close"
+      title="Close (Esc)"
+      onClick={closePanel}
+    >
+      <X />
+    </Button>
   );
-  const hasWorkflowJobs = workflowJobs.length > 0;
-  const [workflowSelection, setWorkflowSelection] = useState<WorkflowTranscriptSelection>({
-    kind: "root",
-  });
-  const handleWorkflowSelect = useCallback(
-    (selection: WorkflowTranscriptSelection) => {
-      if (selection.kind === "node") {
-        const resolved = resolveWorkflowTranscriptSelection(workflowJobs, selection);
-        if (resolved.kind === "step" && resolved.jobId && resolved.stepId) {
-          setWorkflowSelection({ kind: "step", jobId: resolved.jobId, stepId: resolved.stepId });
-          return;
-        }
-        if (resolved.kind === "root") {
-          setWorkflowSelection({ kind: "root" });
-          return;
-        }
-      }
-      setWorkflowSelection(selection);
-    },
-    [workflowJobs],
-  );
-  useEffect(() => {
-    if (!hasWorkflowJobs || workflowSelection.kind === "root") return;
-    const resolved = resolveWorkflowTranscriptSelection(workflowJobs, workflowSelection);
-    if (resolved.kind === "root") {
-      setWorkflowSelection({ kind: "root" });
-    } else if (
-      resolved.kind === "step" &&
-      resolved.jobId &&
-      resolved.stepId &&
-      (workflowSelection.kind !== "step" || workflowSelection.stepId !== resolved.stepId)
-    ) {
-      setWorkflowSelection({ kind: "step", jobId: resolved.jobId, stepId: resolved.stepId });
-    }
-  }, [hasWorkflowJobs, workflowJobs, workflowSelection]);
-  const resolvedWorkflow = useMemo(
-    () =>
-      hasWorkflowJobs
-        ? resolveWorkflowTranscriptSelection(workflowJobs, workflowSelection)
-        : { kind: "root" as const, label: "Default", workerLabel: "Default" },
-    [hasWorkflowJobs, workflowJobs, workflowSelection],
-  );
-  const workflowTabs = useMemo(() => buildWorkflowSessionTabs(workflowJobs), [workflowJobs]);
-  const showingWorkflowChild = hasWorkflowJobs && resolvedWorkflow.kind !== "root";
-  const workflowChildRunId =
-    resolvedWorkflow.kind === "step" ? resolvedWorkflow.childRunId : undefined;
-  const workflowRefreshKey =
-    source.kind === "run" ? `${source.loadedAt ?? 0}:${source.events.length}` : 0;
-  const { state: workflowTranscriptState, reload: reloadWorkflowTranscript } =
-    useWorkflowTranscript({
-      ...(workflowChildRunId ? { childRunId: workflowChildRunId } : {}),
-      isSampleMode,
-      refreshKey: workflowRefreshKey,
-    });
-
-  const closeButton = useMemo(
-    () => (
-      <Button
-        size="icon"
-        variant="ghost"
-        className="text-muted-foreground"
-        aria-label="Close"
-        title="Close (Esc)"
-        onClick={closePanel}
-      >
-        <X />
-      </Button>
-    ),
-    [closePanel],
-  );
-  const panelButtons = useMemo(
-    () => (
-      <>
-        {pr && (
-          <Button asChild variant="ghost" size="sm" className="text-foreground">
-            <a href={pr.url} target="_blank" rel="noreferrer">
-              {pr.number ? `PR #${pr.number}` : "PR"}
-              <ExternalLink />
-              <span className="sr-only"> (opens in a new tab)</span>
-            </a>
-          </Button>
-        )}
+  const panelButtons = (
+    <>
+      {pr && (
+        <Button asChild variant="ghost" size="sm" className="px-1.5 text-foreground">
+          <a href={pr.url} target="_blank" rel="noreferrer">
+            <span className="@max-sm:sr-only">{pr.number ? `PR #${pr.number}` : "PR"}</span>
+            <ExternalLink />
+            <span className="sr-only"> (opens in a new tab)</span>
+          </a>
+        </Button>
+      )}
+      {fitsBesideChat && (
         <Button
           size="icon"
           variant="ghost"
@@ -370,16 +369,16 @@ export function ChatView({
         >
           {isExpanded ? <Minimize2 /> : <Maximize2 />}
         </Button>
-        {closeButton}
-      </>
-    ),
-    // The PR object is rebuilt on every event, and new buttons would redraw the whole diff.
-    [pr?.url, pr?.number, isExpanded, closeButton],
+      )}
+      {closeButton}
+    </>
   );
 
   const approve = (gate: GateRecord) => void onAnswer(gate, { answer: "approved" });
   const labelOf = (stageName: string) => {
-    const step = getAllSteps(request.stages ?? request.currentStages).find(({ name }) => name === stageName);
+    const step = getAllSteps(request.stages ?? request.currentStages).find(
+      ({ name }) => name === stageName,
+    );
     return step ? [...step.path, step.label].join(" › ") : stageLabel(stageName);
   };
   const branchOf = (gate: GateRecord) => chat.branches.find(({ run }) => run.id === gate.runId);
@@ -394,13 +393,19 @@ export function ChatView({
   };
   const messageable = activeRuns.filter(({ status }) => status !== "cancelling");
   const questionLabel = (question: UserQuestionRecord) => {
-    const run = question.runId ? chat.runs.find((candidate) => candidate.id === question.runId) : undefined;
+    const run = question.runId
+      ? chat.runs.find((candidate) => candidate.id === question.runId)
+      : undefined;
     if (run?.stageName) return labelOf(run.stageName);
     return run?.title ?? "Agent question";
   };
   const foremanSession = chat.sessions?.find((session) => session.isRoot);
   const foremanTarget: ComposerTarget | undefined =
-    chat.blueprintRunId && chat.foremanRunId && isActive && foremanSession
+    chat.blueprintRunId &&
+    chat.foremanRunId &&
+    isActive &&
+    foremanSession &&
+    (!chat.sessionId || chat.sessionId === foremanSession.id)
       ? {
           key: chat.foremanRunId,
           label: "Factory Foreman",
@@ -412,19 +417,23 @@ export function ChatView({
     // In the work-item thread an active task's message goes to the Factory Foreman session first; while
     // approvals are open, the approval stays the default target.
     ...(waiting.length === 0 && foremanTarget ? [foremanTarget] : []),
-    ...waiting.map(({ id, stageName }) => ({
+    ...waiting.map(({ id, runId, stageName }) => ({
       key: id,
-      label: `${targetLabel(id, stageName)}, what to change`,
+      label: `${targetLabel(runId, stageName)}, what to change`,
       placeholder: areSeveral
-        ? `Or say what to change in ${targetLabel(id, stageName)}`
+        ? `Or say what to change in ${targetLabel(runId, stageName)}`
         : "Or say what to change",
     })),
-    ...messageable.map(({ id, stageName }) => ({
-      key: id,
-      label: targetLabel(id, stageName),
-      placeholder:
-        areSeveral && stageName ? `Send a follow-up to ${targetLabel(id, stageName)}` : "Send a follow-up",
-    })),
+    ...messageable
+      .filter(({ id }) => id !== foremanTarget?.key)
+      .map(({ id, stageName }) => ({
+        key: id,
+        label: targetLabel(id, stageName),
+        placeholder:
+          areSeveral && stageName
+            ? `Send a follow-up to ${targetLabel(id, stageName)}`
+            : "Send a follow-up",
+      })),
     ...(waiting.length > 0 && foremanTarget ? [foremanTarget] : []),
   ];
   const raisedLimit = source.kind === "task" ? getRaisedLimit(source.detail) : undefined;
@@ -457,8 +466,10 @@ export function ChatView({
     </Button>
   );
 
+  // A parallel run can still have several diffs after all but one approval has closed.
   const isGateChangesShown = (gate: GateRecord) =>
-    panel === "changes" && (waiting.length === 1 || branchOf(gate)?.name === changesBranch);
+    panel === "changes" &&
+    (chat.branches.length > 1 ? branchOf(gate)?.name === changesBranch : waiting.length === 1);
 
   const composer = ((): ReactNode => {
     if (!canWrite) {
@@ -528,14 +539,14 @@ export function ChatView({
         </div>
       );
     }
-    const shared = { chatId: chat.id, inputRef };
+    const shared = { chatId: draftId, inputRef };
     const onStop =
       chat.blueprintRunId && chat.canStopTask
         ? () => void actions.stopBlueprintRun(chat.blueprintRunId!)
         : messageable[0]
           ? () => void actions.stop(messageable[0]!.id)
           : undefined;
-    if (waiting.length > 0 || messageable.length > 0 || openQuestions.length > 0) {
+    if (waiting.length > 0 || messageable.length > 0 || openQuestions.length > 0 || foremanTarget) {
       const isShown = isGateChangesShown;
       return (
         <Composer
@@ -594,6 +605,20 @@ export function ChatView({
         />
       );
     }
+    if (chat.sessionId && navigation && !pendingAnswer && (state === "approval" || isActive)) {
+      return (
+        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+          {state === "approval"
+            ? "Another session needs approval."
+            : "The Blueprint is working in another session."}
+          <Button asChild size="sm" variant="ghost" className="font-sans">
+            <Link href={navigation.root.href} scroll={false}>
+              Overview <ArrowRight />
+            </Link>
+          </Button>
+        </div>
+      );
+    }
     if (pendingAnswer || state === "approval" || isActive) {
       return (
         <Composer
@@ -644,24 +669,37 @@ export function ChatView({
     );
   })();
 
-  const readOnlyWorkflowComposer = showingWorkflowChild ? (
-    <div className="space-y-2">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-card px-3.5 py-2.5 font-mono text-xs text-muted-foreground">
-        <span>
-          Viewing {resolvedWorkflow.label} ({resolvedWorkflow.workerLabel}). Child runs are read-only
-          in this view.
-        </span>
-        {resolvedWorkflow.childRunId && (
-          <Link
-            href={chatRoute(resolvedWorkflow.childRunId)}
-            className="text-signal-text underline underline-offset-4 hover:text-foreground"
-          >
-            Open full child run
+  const readOnlyWorkflowComposer = resolvedWorkflow && navigation && (
+    <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+      <span className="flex items-center gap-2">
+        <LockKeyhole className="size-3.5" aria-hidden />
+        {resolvedWorkflow.kind === "planned" ? "Planned step" : "Read-only session"}
+      </span>
+      {canWrite && resolvedWorkflow.stepStatus === "failed" ? (
+        <Button
+          size="sm"
+          className="font-sans"
+          onClick={() => {
+            const context = resolvedWorkflow.error ? `\n${resolvedWorkflow.error}` : "";
+            appendComposerDraft(
+              chat.id,
+              `Please investigate the failed step “${resolvedWorkflow.label}” and verify the fix.${context}`,
+            );
+            focusDraft.current = true;
+            router.push(navigation.root.href, { scroll: false });
+          }}
+        >
+          Draft follow-up <ArrowRight />
+        </Button>
+      ) : (
+        <Button asChild size="sm" variant="ghost" className="font-sans">
+          <Link href={navigation.root.href} scroll={false}>
+            Main chat <ArrowRight />
           </Link>
-        )}
-      </p>
+        </Button>
+      )}
     </div>
-  ) : null;
+  );
 
   const pendingLabel =
     pendingAnswer && (pendingAnswer.answer === "approved" ? "Approving" : "Sending your changes");
@@ -670,16 +708,14 @@ export function ChatView({
     pendingLabel ??
     (isActive && !isStalled && !chat.turns.some((turn) => turn.live) ? stateLabel : null);
   const stages =
-    request.stages && withAnswerSent(request.stages, pending.map(({ gate }) => gate.stageName));
-  /** On a phone the changes cover the approvals, so only the stage they belong to can be approved. */
+    request.stages &&
+    withAnswerSent(
+      request.stages,
+      pending.map(({ gate }) => gate.stageName),
+    );
+  /** A full-width diff can approve only the stage whose changes are visible. */
   const panelGate =
-    waiting.length === 1
-      ? waiting[0]
-      : panel === "changes"
-        ? waiting.find((gate) => branchOf(gate)?.name === changesBranch)
-        : undefined;
-  // The outline is short enough for a narrow panel, and is for moving around the chat beside it.
-  const isWide = panel === "factory" || (isExpanded && panel !== "stages");
+    panel === "changes" ? waiting.find(isGateChangesShown) : waiting.length === 1 ? waiting[0] : undefined;
   const hasMessages = ({ runId }: StageStep) => runId !== undefined && runIdsInChat.has(runId);
   const activeFactoryGraph = runFactory.data?.blueprintGraph ?? fallbackGraph;
   const factoryTaskSteps =
@@ -694,362 +730,312 @@ export function ChatView({
     source.kind === "task" ? source.detail.task.definitionSource : source.detail.run.definitionSource;
   const runFactoryName =
     source.kind === "task"
-      ? source.detail.runs.at(-1)?.definitionName ?? fallbackFactoryName
-      : source.detail.run.definitionName ?? fallbackFactoryName;
+      ? (source.detail.runs.at(-1)?.definitionName ?? fallbackFactoryName)
+      : (source.detail.run.definitionName ?? fallbackFactoryName);
   const nowMs = useLiveClock(isStalled, 30_000);
-  const repo = repoName(chat.repoSpec);
   const fileCount = `${changes.files} ${changes.files === 1 ? "file" : "files"}`;
 
   return (
-    <div className="relative flex h-full min-w-0 flex-1 bg-background text-sm leading-relaxed text-foreground">
+    <div
+      ref={workspace}
+      className="relative flex h-full min-w-0 flex-1 bg-background text-sm leading-relaxed text-foreground"
+    >
       <section
         aria-label="Chat"
-        className={cn(
-          "@container flex min-w-0 flex-1 flex-col",
-          panel && "max-lg:invisible",
-          panel && isWide && "lg:hidden",
-        )}
+        className={cn("@container flex min-w-0 flex-1 flex-col", coversChat && "invisible")}
       >
-        <header className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2 sm:gap-2 sm:px-3">
-          {headerStart}
-          <Button asChild size="icon" variant="ghost" className="text-foreground lg:hidden">
-            <Link href={HOME_ROUTE} aria-label="All runs">
-              <ArrowLeft />
-            </Link>
-          </Button>
-          <div className="flex min-w-0 flex-col lg:pl-1 @3xl:flex-row @3xl:items-baseline @3xl:gap-3">
-            <h1
-              className="min-w-0 truncate font-sans leading-5 font-medium text-foreground"
-              title={request.title}
-            >
-              {request.title}
-            </h1>
-            <p className="flex min-w-0 gap-3 font-mono text-[11px] leading-4 text-muted-foreground @3xl:shrink-0 @3xl:text-xs">
-              {repo && <span className="hidden shrink-0 sm:inline">{repo}</span>}
-              {request.agents && (
-                <span className="truncate" title={request.agents}>
-                  <span className="sr-only">Agent: </span>
-                  {request.agents}
-                </span>
-              )}
-            </p>
-          </div>
-          <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
-            {renderGraph && (
-              <Button
-                variant="ghost"
-                className={cn(
-                  "px-2 text-xs",
-                  panel === "factory" ? "bg-secondary text-foreground" : "text-muted-foreground",
-                )}
-                aria-expanded={panel === "factory"}
-                title={stages ? "Blueprint and factory files" : "Factory files and Blueprint"}
-                onClick={() =>
-                  panel === "factory"
-                    ? closePanel()
-                    : openFactory(stages ? "blueprint" : "files")
-                }
-              >
-                {stages ? <Workflow /> : <FileCode2 />}
-                <span className="max-sm:sr-only">{stages ? "Blueprint" : "Factory"}</span>
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              className={cn(
-                "px-2 text-xs",
-                panel === "changes"
-                  ? "bg-secondary text-foreground"
-                  : changes.files > 0
-                    ? "text-foreground"
-                    : "text-muted-foreground",
-              )}
-              aria-expanded={panel === "changes"}
-              onClick={() => togglePanel("changes")}
-            >
-              <FileDiff className="sm:hidden" />
-              <span className="max-sm:sr-only">Changes</span>
-              {changes.additions > 0 && (
-                <span className="font-mono text-xs text-status-ok max-sm:sr-only">
-                  +{changes.additions.toLocaleString()}
-                </span>
-              )}
-              {changes.deletions > 0 && (
-                <span className="font-mono text-xs text-status-fail max-sm:sr-only">
-                  −{changes.deletions.toLocaleString()}
-                </span>
-              )}
-            </Button>
-            {canManageFactory && onMoveToFactory && (
-              <Button
-                type="button"
-                variant="ghost"
-                className="px-2 text-xs text-muted-foreground"
-                aria-label="Move run to factory"
-                title="Move run to factory"
-                onClick={onMoveToFactory}
-              >
-                <FolderInput />
-                <span className="sr-only">Move to factory</span>
-              </Button>
-            )}
-            <Button
-              size="icon"
-              variant="ghost"
-              className={cn(
-                panel === "details" ? "bg-secondary text-foreground" : "text-muted-foreground",
-              )}
-              aria-label="Details"
-              title="Details"
-              aria-expanded={panel === "details"}
-              onClick={() => togglePanel("details")}
-            >
-              <Info />
-            </Button>
-          </div>
-        </header>
-        <StageStrip
-          steps={stages}
-          subAgents={request.subAgents}
+        <SessionNavigator
+          navigation={navigation}
+          current={current}
           isTimed={!isSampleMode}
-          isOutlineOpen={panel === "stages"}
-          onToggleOutline={() => togglePanel("stages")}
-          onShowSubAgents={() => {
-            const withSubAgents =
-              source.kind === "task"
-                ? activeRuns.find(({ id }) => source.steps.get(id)?.children?.length)
-                : undefined;
-            setDetailsRunId((withSubAgents ?? chat.activeRun ?? chat.runs.at(-1))?.id);
-            if (panel !== "details") togglePanel("details");
-          }}
-        />
-        {chat.blueprintRunId && chat.sessions && chat.sessions.length > 0 && (
-          <SessionStrip
-            blueprintRunId={chat.blueprintRunId}
-            sessions={chat.sessions}
-            activeSessionId={chat.sessionId}
-          />
-        )}
-        {hasWorkflowJobs && (
-          <WorkflowSessionStrip
-            tabs={workflowTabs}
-            selection={workflowSelection}
-            onSelect={handleWorkflowSelect}
-          />
-        )}
-
-        <div className="relative min-h-0 flex-1">
-          <div
-            ref={scrollRef}
-            onScroll={onScroll}
-            tabIndex={0}
-            role="region"
-            aria-label="Messages"
-            className="relative h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
-          >
-            <div className="mx-auto max-w-[44rem] space-y-6 px-4 py-6">
-              {factory && (
-                <p className="font-mono text-xs text-muted-foreground">
-                  Factory:{" "}
-                  <Link
-                    href={managerRoute(factory.id)}
-                    className="text-signal-text underline underline-offset-4 hover:text-foreground"
-                  >
-                    Back to Factory Manager ({factory.name})
-                  </Link>
-                </p>
-              )}
-              {chat.parentRunId && (
-                <p className="font-mono text-xs text-muted-foreground">
-                  Another run started this one.{" "}
-                  <Link
-                    href={chatRoute(chat.parentRunId)}
-                    className="text-signal-text underline underline-offset-4 hover:text-foreground"
-                  >
-                    Open it
-                  </Link>
-                </p>
-              )}
-              {hasWorkflowJobs && (
-                <WorkflowJobsPanel
-                  jobs={workflowJobs}
-                  events={source.kind === "run" ? source.events : []}
-                  isSampleMode={isSampleMode}
-                  selection={workflowSelection}
-                  onSelect={handleWorkflowSelect}
-                />
-              )}
-              {showingWorkflowChild ? (
-                <WorkflowTranscriptView
-                  resolved={resolvedWorkflow}
-                  state={workflowTranscriptState}
-                  onRetry={reloadWorkflowTranscript}
-                  isTimed={!isSampleMode}
-                />
-              ) : (
-                <>
-              <TurnList
-                turns={chat.turns}
-                isOpen={state !== "pr" && state !== "done"}
-                isTimed={!isSampleMode}
+          renderHeader={(map) => (
+            <>
+              <ChatHeader
+                chat={chat}
+                headerStart={headerStart}
+                workflow={!!navigation && source.kind === "run"}
+                map={map}
+                panel={panel}
+                changes={changes}
+                onFactory={renderGraph ? () => openFactory(stages ? "blueprint" : "files") : undefined}
+                onMove={canManageFactory ? onMoveToFactory : undefined}
+                onToggle={togglePanel}
               />
+              <StageStrip
+                steps={stages}
+                subAgents={
+                  resolvedWorkflow
+                    ? workflowTranscriptState.data?.chat.request.subAgents
+                    : request.subAgents
+                }
+                isTimed={!isSampleMode}
+                isOutlineOpen={panel === "stages"}
+                onToggleOutline={() => togglePanel("stages")}
+                onShowSubAgents={() => {
+                  const withSubAgents =
+                    source.kind === "task"
+                      ? activeRuns.find(({ id }) => source.steps.get(id)?.children?.length)
+                      : undefined;
+                  setDetailsRunId((withSubAgents ?? chat.activeRun ?? chat.runs.at(-1))?.id);
+                  if (panel !== "details") togglePanel("details");
+                }}
+              />
+            </>
+          )}
+        >
+          <div className="relative min-h-0 flex-1">
+            <div
+              ref={scrollRef}
+              onScroll={onScroll}
+              tabIndex={0}
+              role="region"
+              aria-label="Messages"
+              className="relative h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-signal focus-visible:ring-inset"
+            >
+              <div className="mx-auto max-w-[44rem] space-y-6 px-4 py-6">
+                {factory && (
+                  <p className="font-mono text-xs text-muted-foreground">
+                    Factory:{" "}
+                    <Link
+                      href={managerRoute(factory.id)}
+                      className="text-signal-text underline underline-offset-4 hover:text-foreground"
+                    >
+                      Back to Factory Manager ({factory.name})
+                    </Link>
+                  </p>
+                )}
+                {chat.parentRunId && (
+                  <p className="font-mono text-xs text-muted-foreground">
+                    Another run started this one.{" "}
+                    <Link
+                      href={chatRoute(chat.parentRunId)}
+                      className="text-signal-text underline underline-offset-4 hover:text-foreground"
+                    >
+                      Open it
+                    </Link>
+                  </p>
+                )}
+                {resolvedWorkflow ? (
+                  <WorkflowTranscriptView
+                    resolved={resolvedWorkflow}
+                    state={workflowTranscriptState}
+                    onRetry={reloadWorkflowTranscript}
+                    isTimed={!isSampleMode}
+                  />
+                ) : (
+                  <>
+                    <TurnList
+                      turns={chat.turns}
+                      isOpen={state !== "pr" && state !== "done"}
+                      isTimed={!isSampleMode}
+                    />
 
-              {pending.map(
-                ({ gate, answer }) =>
-                  answer.note && <UserBubble key={gate.id} text={answer.note} pending />,
-              )}
-              {liveLabel && <LiveLine label={liveLabel} isTimed={!isSampleMode} />}
-              {chat.queued.map((message) => {
-                const run = activeRuns.find(({ id }) => id === message.runId);
-                const isRunning = run?.status === "running";
-                const to = run?.stageName && activeRuns.length > 1 ? labelOf(run.stageName) : "";
-                return (
-                  <UserBubble
-                    key={message.id}
-                    text={message.content}
-                    pending
-                    note={
-                      !run
-                        ? message.runId === chat.foremanRunId
-                          ? "Sends to the Factory Foreman"
-                          : "Sends when the whole task ends"
-                        : isRunning
-                          ? `Sends when ${to || "this step"} finishes`
-                          : [to, "Waiting to start"].filter(Boolean).join(": ")
-                    }
-                  >
-                    {canWrite && isRunning && (
-                      <button
-                        type="button"
-                        title="Interrupts what the agent is doing now"
-                        onClick={() => void actions.interrupt(run.id)}
-                        className="rounded-md font-mono text-signal-text underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal"
-                      >
-                        Send now
-                      </button>
+                    {pending.map(
+                      ({ gate, answer }) =>
+                        answer.note && <UserBubble key={gate.id} text={answer.note} pending />,
                     )}
-                  </UserBubble>
-                );
-              })}
+                    {liveLabel && <LiveLine label={liveLabel} isTimed={!isSampleMode} />}
+                    {chat.queued.map((message) => {
+                      const run = activeRuns.find(({ id }) => id === message.runId);
+                      const isRunning = run?.status === "running";
+                      const to = run?.stageName && activeRuns.length > 1 ? labelOf(run.stageName) : "";
+                      return (
+                        <UserBubble
+                          key={message.id}
+                          text={message.content}
+                          pending
+                          note={
+                            !run
+                              ? message.runId === chat.foremanRunId
+                                ? "Sends to the Factory Foreman"
+                                : "Sends when the whole task ends"
+                              : isRunning
+                                ? `Sends when ${to || "this step"} finishes`
+                                : [to, "Waiting to start"].filter(Boolean).join(": ")
+                          }
+                        >
+                          {canWrite && isRunning && (
+                            <button
+                              type="button"
+                              title="Interrupts what the agent is doing now"
+                              onClick={() => void actions.interrupt(run.id)}
+                              className="rounded-md font-mono text-signal-text underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-signal"
+                            >
+                              Send now
+                            </button>
+                          )}
+                        </UserBubble>
+                      );
+                    })}
 
-              {isStalled && (
-                <p className="flex items-center gap-2 font-mono text-xs text-status-warn">
-                  <CircleAlert className="size-4 shrink-0" aria-hidden />
-                  Stopped responding
-                  {request.lastSeenAt && ` ${formatAge(request.lastSeenAt, nowMs)} ago`}. The server
-                  running it may have stopped.
+                    {isStalled && (
+                      <p className="flex items-center gap-2 font-mono text-xs text-status-warn">
+                        <CircleAlert className="size-4 shrink-0" aria-hidden />
+                        Stopped responding
+                        {request.lastSeenAt && ` ${formatAge(request.lastSeenAt, nowMs)} ago`}. The
+                        server running it may have stopped.
+                      </p>
+                    )}
+                    {state === "stopped" && (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 font-mono text-xs text-muted-foreground">
+                        Stopped
+                        {chat.blueprintRunId && retryButton("Continue")}
+                      </div>
+                    )}
+                    {state === "failed" && (
+                      <section
+                        aria-label="Failure"
+                        className="space-y-2.5 rounded-md border border-status-fail/50 bg-status-fail-surface px-4 py-3.5"
+                      >
+                        <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-status-fail">
+                          <CircleX className="size-4 shrink-0" aria-hidden />
+                          The run failed
+                        </h2>
+                        {request.errorMessage && (
+                          <p className="max-h-60 overflow-y-auto font-mono text-xs leading-5 break-words whitespace-pre-wrap text-foreground">
+                            {request.errorMessage}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap gap-2 empty:hidden">
+                          {retryButton("Try again")}
+                          {changes.files > 0 &&
+                            changesToggle(`See changes in ${fileCount}`, undefined, "outline")}
+                        </div>
+                      </section>
+                    )}
+                    {state === "pr" && pr && (
+                      <section
+                        aria-label="Pull request"
+                        className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-md border border-border bg-card px-4 py-3.5"
+                      >
+                        <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-foreground">
+                          <GitPullRequest className="size-4 shrink-0 text-status-ok" aria-hidden />
+                          {pr.number ? `PR #${pr.number}` : "The PR"} is ready
+                        </h2>
+                        <div className="flex flex-wrap gap-2 sm:ml-auto">
+                          <Button asChild variant="outline" className="px-3 text-xs">
+                            <a href={pr.url} target="_blank" rel="noreferrer">
+                              {isGitHub(pr.url) ? "Open on GitHub" : "Open PR"}
+                            </a>
+                          </Button>
+                          {changesToggle("Review changes", undefined, "default")}
+                        </div>
+                      </section>
+                    )}
+                  </>
+                )}
+                {navigation && current && (
+                  <SessionDestinations navigation={navigation} current={current} />
+                )}
+                <p role="status" className="sr-only">
+                  {resolvedWorkflow ? resolvedWorkflow.label : (pendingLabel ?? stateLabel)}
+                </p>
+              </div>
+            </div>
+            {isBehind && (
+              <Button
+                size="icon"
+                variant="outline"
+                aria-label="Jump to latest"
+                title="Jump to latest"
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-card"
+                onClick={jumpToLatest}
+              >
+                <ArrowDown />
+              </Button>
+            )}
+          </div>
+
+          {(resolvedWorkflow || composer || error || isStale) && (
+            <div
+              key={draftId}
+              className="mx-auto flex max-h-[75%] w-full max-w-[44rem] shrink-0 flex-col gap-2 overflow-y-auto px-3 pt-1 pb-3 sm:px-4 sm:pb-4 [&_textarea]:max-h-[min(12rem,22cqh)]"
+            >
+              {isStale && !error && (
+                <p role="alert" className="font-mono text-xs text-muted-foreground">
+                  Can&apos;t reach the server, so this chat may be out of date. Trying again.
                 </p>
               )}
-              {state === "stopped" && (
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-3 font-mono text-xs text-muted-foreground">
-                  Stopped
-                  {chat.blueprintRunId && retryButton("Continue")}
+              {error && (
+                <div
+                  role="alert"
+                  className="flex items-start justify-between gap-3 rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
+                >
+                  <span className="min-w-0 break-words">{error}</span>
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    onClick={onDismissError}
+                    className="mt-0.5 shrink-0 hover:text-foreground"
+                  >
+                    <X className="size-4" />
+                  </button>
                 </div>
               )}
-              {state === "failed" && (
-                <section
-                  aria-label="Failure"
-                  className="space-y-2.5 rounded-md border border-status-fail/50 bg-status-fail-surface px-4 py-3.5"
-                >
-                  <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-status-fail">
-                    <CircleX className="size-4 shrink-0" aria-hidden />
-                    The run failed
-                  </h2>
-                  {request.errorMessage && (
-                    <p className="max-h-60 overflow-y-auto font-mono text-xs leading-5 break-words whitespace-pre-wrap text-foreground">
-                      {request.errorMessage}
-                    </p>
-                  )}
-                  <div className="flex flex-wrap gap-2 empty:hidden">
-                    {retryButton("Try again")}
-                    {changes.files > 0 &&
-                      changesToggle(`See changes in ${fileCount}`, undefined, "outline")}
-                  </div>
-                </section>
-              )}
-              {state === "pr" && pr && (
-                <section
-                  aria-label="Pull request"
-                  className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-md border border-border bg-card px-4 py-3.5"
-                >
-                  <h2 className="flex items-center gap-2 font-mono text-xs font-semibold text-foreground">
-                    <GitPullRequest className="size-4 shrink-0 text-status-ok" aria-hidden />
-                    {pr.number ? `PR #${pr.number}` : "The PR"} is ready
-                  </h2>
-                  <div className="flex flex-wrap gap-2 sm:ml-auto">
-                    <Button asChild variant="outline" className="px-3 text-xs">
-                      <a href={pr.url} target="_blank" rel="noreferrer">
-                        {isGitHub(pr.url) ? "Open on GitHub" : "Open PR"}
-                      </a>
-                    </Button>
-                    {changesToggle("Review changes", undefined, "default")}
-                  </div>
-                </section>
-              )}
-                </>
-              )}
-              <p role="status" className="sr-only">
-                {pendingLabel ?? stateLabel}
-              </p>
+              {resolvedWorkflow ? readOnlyWorkflowComposer : composer}
             </div>
-          </div>
-          {isBehind && (
-            <Button
-              size="icon"
-              variant="outline"
-              aria-label="Jump to latest"
-              title="Jump to latest"
-              className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-card"
-              onClick={jumpToLatest}
-            >
-              <ArrowDown />
-            </Button>
           )}
-        </div>
-
-        {(showingWorkflowChild || composer || error || isStale) && (
-          <div className="mx-auto w-full max-w-[44rem] shrink-0 space-y-2 px-3 pt-1 pb-3 sm:px-4 sm:pb-4">
-            {isStale && !error && (
-              <p role="alert" className="font-mono text-xs text-muted-foreground">
-                Can&apos;t reach the server, so this chat may be out of date. Trying again.
-              </p>
-            )}
-            {error && (
-              <div
-                role="alert"
-                className="flex items-start justify-between gap-3 rounded-md border border-status-fail/50 bg-status-fail-surface px-3 py-2 font-mono text-xs text-status-fail"
-              >
-                <span className="min-w-0 break-words">{error}</span>
-                <button
-                  type="button"
-                  aria-label="Dismiss"
-                  onClick={onDismissError}
-                  className="mt-0.5 shrink-0 hover:text-foreground"
-                >
-                  <X className="size-4" />
-                </button>
-              </div>
-            )}
-            {showingWorkflowChild ? readOnlyWorkflowComposer : composer}
-          </div>
-        )}
+        </SessionNavigator>
       </section>
 
+      {split && (
+        <ResizeHandle
+          label="Resize review pane"
+          edge="left"
+          width={panelWidth}
+          minWidth={MIN_PANEL_WIDTH}
+          maxWidth={maxWidth}
+          onWidthChange={setRequestedWidth}
+        />
+      )}
       {panel && (
         <aside
           ref={panelRef}
           tabIndex={-1}
           aria-label={PANEL_LABELS[panel]}
+          style={split ? { width: panelWidth } : undefined}
           className={cn(
-            "absolute inset-0 z-20 flex min-w-0 flex-col bg-background outline-none lg:static",
-            isWide ? "lg:flex-1" : "lg:shrink-0 lg:border-l lg:border-border",
-            !isWide && (panel === "stages" ? "lg:w-[25rem]" : "lg:w-[43%]"),
+            "z-20 flex min-w-0 flex-col bg-background outline-none",
+            split ? "shrink-0" : "absolute inset-0",
           )}
         >
+          {panel !== "factory" && (
+            <div className="@container shrink-0 border-b border-border">
+              <div className="flex h-12 items-center gap-1 pr-1 pl-3 @sm:pr-2 @sm:pl-4">
+                <div
+                  className="mr-auto flex h-full items-stretch gap-3 text-xs"
+                  role="group"
+                  aria-label="Review panels"
+                >
+                  {REVIEW_PANELS.map(({ id, label, action }) => {
+                    if (id === "stages" && !stages) return null;
+                    return id === panel ? (
+                      <h2
+                        key={id}
+                        className="flex items-center border-b-2 border-signal font-medium text-foreground"
+                      >
+                        {label}
+                      </h2>
+                    ) : (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-label={action}
+                        className="text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-signal"
+                        onClick={() => setPanel(id)}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {panelButtons}
+              </div>
+            </div>
+          )}
           <div className="min-h-0 flex-1">
             {panel === "changes" ? (
               renderChanges(
-                panelButtons,
                 chat.branches.length > 1 && (
                   <label className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2 font-mono text-xs text-muted-foreground">
                     <span className="shrink-0">Not merged yet. Showing</span>
@@ -1069,25 +1055,22 @@ export function ChatView({
               )
             ) : panel === "stages" ? (
               <section aria-label="Stages" className="flex h-full flex-col">
-                <div className="flex h-12 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
-                  <h2 className="font-mono text-xs font-semibold text-foreground uppercase">
-                    Stages
-                  </h2>
-                  {/* On a phone this covers the header that already says it. */}
-                  <p className="mr-auto min-w-0 truncate px-3 font-mono text-xs text-muted-foreground lg:invisible">
-                    {request.agents}
-                  </p>
+                <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border pr-2 pl-4">
+                  {coversChat && (
+                    <p className="mr-auto min-w-0 truncate font-mono text-xs text-muted-foreground">
+                      {request.agents}
+                    </p>
+                  )}
                   {renderGraph && isWideScreen && (
                     <Button
                       variant="ghost"
-                      className="h-8 px-2 text-xs text-muted-foreground"
+                      className="ml-auto h-8 px-2 text-xs text-muted-foreground"
                       onClick={() => openFactory("blueprint")}
                     >
                       <Workflow aria-hidden />
                       Open graph
                     </Button>
                   )}
-                  {closeButton}
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto">
                   {stages && (
@@ -1118,9 +1101,7 @@ export function ChatView({
                 runIdsInChat={runIdsInChat}
                 canWrite={canWrite}
                 targetKind={source.kind}
-                targetId={
-                  source.kind === "task" ? source.detail.task.id : source.detail.run.id
-                }
+                targetId={source.kind === "task" ? source.detail.task.id : source.detail.run.id}
                 isSampleMode={isSampleMode}
                 isWideScreen={isWideScreen}
                 renderGraph={renderGraph}
@@ -1129,31 +1110,67 @@ export function ChatView({
               />
             ) : (
               <section aria-label="Details" className="flex h-full flex-col">
-                <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border pr-2 pl-4">
-                  <h2 className="mr-auto font-mono text-xs font-semibold text-foreground uppercase">
-                    Details
-                  </h2>
-                  {panelButtons}
-                </div>
-                <div className="min-h-0 flex-1 overflow-y-auto">
-                  <DetailsPanel
-                    source={source}
-                    runId={detailsRunId}
-                    onSelectRun={setDetailsRunId}
-                    onOpenFactory={
-                      renderGraph
-                        ? () => openFactory(stages ? "blueprint" : "files")
-                        : undefined
-                    }
-                    canWrite={canWrite}
-                    isSampleMode={isSampleMode}
-                    actions={actions}
-                  />
+                <div key={current?.href} className="min-h-0 flex-1 overflow-y-auto">
+                  {current && (
+                    <p
+                      className="truncate border-b border-border px-4 py-3 text-xs font-medium"
+                      title={current.label}
+                    >
+                      {current.label}
+                      {resolvedWorkflow && " · Read-only"}
+                    </p>
+                  )}
+                  {source.kind === "run" && source.detail.workflowJobs?.length ? (
+                    <details className="border-b border-border px-4 py-3">
+                      <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
+                        Workflow details
+                      </summary>
+                      <WorkflowJobsPanel
+                        jobs={source.detail.workflowJobs}
+                        events={source.events}
+                        isSampleMode={isSampleMode}
+                        selection={resolvedWorkflow}
+                        onSelect={(job, step) => {
+                          closePanel();
+                          router.push(sessionRoute(chat.id, { job, step }), { scroll: false });
+                        }}
+                      />
+                    </details>
+                  ) : null}
+                  {detailsSource ? (
+                    <DetailsPanel
+                      source={detailsSource}
+                      sessionId={chat.sessionId}
+                      runId={detailsRunId}
+                      onSelectRun={setDetailsRunId}
+                      onOpenFactory={
+                        renderGraph && !resolvedWorkflow
+                          ? () => openFactory(stages ? "blueprint" : "files")
+                          : undefined
+                      }
+                      canWrite={canWrite && !resolvedWorkflow}
+                      isSampleMode={isSampleMode}
+                      actions={actions}
+                    />
+                  ) : (
+                    <p className="p-4 text-xs text-muted-foreground">
+                      {!resolvedWorkflow?.childRunId
+                        ? "This step has no child run yet."
+                        : workflowTranscriptState.status === "error"
+                          ? "Couldn’t load the child run."
+                          : "Loading session details…"}
+                    </p>
+                  )}
                 </div>
               </section>
             )}
           </div>
-          <div className="flex shrink-0 gap-2 border-t border-border p-3 lg:hidden [&>*]:flex-1">
+          <div
+            className={cn(
+              "flex shrink-0 gap-2 border-t border-border p-3 [&>*]:flex-1",
+              fitsBesideChat && "hidden",
+            )}
+          >
             <Button variant="outline" onClick={closePanel}>
               Back to chat
             </Button>

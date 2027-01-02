@@ -9,7 +9,7 @@ import {
   type ReactFlowInstance,
   ViewportPortal,
 } from "@xyflow/react";
-import { CircleCheck, CircleDashed, CircleX, Loader2 } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleDashed, CircleX, Loader2 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -43,6 +43,7 @@ const LIGHT_LINKS: Record<PlanGraphLinkStyle, { color: string; dash?: string }> 
 };
 
 const STATUS_BORDERS: Record<string, string> = {
+  approval: "border-status-warn",
   running: "border-foreground",
   succeeded: "border-status-ok/60",
   failed: "border-status-fail",
@@ -54,6 +55,8 @@ const STATUS_BORDERS: Record<string, string> = {
 function StatusIcon({ status }: { status?: string }) {
   const className = "size-3.5 shrink-0";
   switch (status) {
+    case "approval":
+      return <CircleAlert className={cn(className, "text-status-warn")} aria-hidden />;
     case "succeeded":
       return <CircleCheck className={cn(className, "text-status-ok")} aria-hidden />;
     case "failed":
@@ -266,7 +269,7 @@ function getViewport(
   return {
     zoom,
     x: place(layout.width, pane.width, center.x),
-    y: Math.min(EDGE_PADDING, place(layout.height, pane.height, center.y)),
+    y: place(layout.height, pane.height, center.y),
   };
 }
 

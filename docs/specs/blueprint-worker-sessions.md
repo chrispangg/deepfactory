@@ -358,12 +358,11 @@ extra agent conversation per task (mock/rules mode costs nothing). `maxForemanTu
 ### 4.5 Web UI (Warp-parity screens)
 
 **Work-item page** — `/chat?id=<taskId>` (existing route):
-- The **foreman transcript** is the default view: task prompt, foreman's messages, decisions
-  ("Chose Planning — reason"), questions/answers, handoff summaries, final `finish` summary. Stage
-  transitions render as cards in this thread.
-- Stages strip/outline stays (existing). **Sessions** panel (next to **Changes** / **Details**):
-  rows per session, indented by parent (Warp's runs-list grouping); row = worker name, stages,
-  status, model, tokens/cost, last activity. The root row is the foreman. Select → session view.
+- The default **Overview** shows the task prompt, worker conversations and pending approvals.
+- **Sessions** opens a worker's conversation. **Factory Foreman** is the root session.
+  **Timeline** shows outcomes and recorded handoffs. **Workflow map** shows the session tree.
+- The review pane switches between **Changes**, **Blueprint** (stage outline) and **Details**.
+  It follows the selected session. On phones the pane fills the workspace.
 - Inline stages assigned to the foreman appear as stage headings inside the foreman transcript.
 - Message box: gates, questions, follow-ups as today, routed per §4.4/§4.6.
 - A finished task keeps today's "starts a new run" message unless the user replies inside a session
@@ -555,14 +554,14 @@ Delivered in this change:
 - **API:** task detail carries `sessions[]`, `foremanRunId` and a `sessionId` on every run (legacy tasks included); `GET /api/v1/tasks/:id/sessions` (also `/api/tasks/:id/sessions`) and `GET /api/v1/sessions/:id` (also `/api/sessions/:id`). Session routes follow the same auth/RBAC as other `/api/*` routes and are covered by `server.test.ts`.
 - **Agent foreman (Slice F):** the long-lived foreman run opens in the root session (`primaryRunId`) at intake with an intake turn and is woken by follow-up turns; `foreman.ts` builds the intake/decision prompts and parses actions from tool output or JSON text. Orchestrator validates `decide` / `open_gate` / `ask_user` / `message_worker` / `finish`, retries invalid replies, prevents deciding past a declared approval gate, returns ad-hoc question prompts and answers to the foreman context, and falls back to the evaluator after 3 invalid replies or `maxForemanTurns` (counted from the foreman run's persisted turn messages, so it survives gate pauses/restarts). `message_worker` sends a follow-up to a worker session's latest run and returns its reply before the next consultation. `rules` mode (mock agents, `DEEPFACTORY_BLUEPRINT_FOREMAN=rules`/`blueprint.foreman: rules`, or `forceHarnessType: "mock"`) keeps the evaluator path.
 - **Foreman MCP tools:** `decide`, `open_gate`, `ask_user`, `message_worker`, `finish`, `read_session`, `read_run` are offered to a task's foreman run on the existing multi-agent MCP endpoint; `orchestrator.recordForemanAction` validates them against the current stage and stores the action on the run until the turn ends. Workers reach the foreman with either `send_mailbox_message` to their parent (the foreman run) or the new `message_foreman` tool; unread messages are included in the next foreman decision prompt.
-- **Web UI (Slice C):** task chat shows a **Sessions** strip ordered as a tree (root foreman session first, children indented, with stage names, model/tokens/cost in the title, and running/waiting badges); `?id=<taskId>&session=<sessionId>` opens that session's own transcript with an **Overview** pill back to the whole task. The foreman root session shows ad-hoc questions the foreman asked; a finished session's composer continues the session's latest run, and an active task's work-item composer targets the foreman session (with stage runs still available to pick when several run at once). Offline sample data derives sessions for its task details.
+- **Web UI (Slice C)**. The chat opens on **Overview**. **Sessions** lists the **Factory Foreman** and workers by their place in the session tree. **Timeline** orders sessions by activity. **Workflow map** shows their parent relationships. A link with `?id=<taskId>&session=<sessionId>` opens that session’s transcript, approvals, draft and review pane. The root session includes ad-hoc questions from the foreman. The task composer can address the foreman or an active stage, and a finished session can continue its own latest run. Offline sample data derives sessions from task details.
 - **Docs & config:** user-guide, reference, plugin, and self-hosting pages updated (chat/sessions, follow-ups, blueprints & gates, `runtime.yaml` `blueprint.foreman` / `maxForemanTurns`, `DEEPFACTORY_BLUEPRINT_FOREMAN`, REST session routes, storage/session columns, foreman MCP tools, `docs/DESIGN.md` §8). Runtime config + CLI wiring for `blueprintForeman` / `maxForemanTurns`.
 - **Tests:** `packages/core/test/sessions-foreman.test.ts` (rules-mode sessions, send-back resume, nested scope, parallel/merge sessions, scripted foreman gates/questions/finish, gate-skip guardrail, agent-mode foreman run + evaluator fallback, `maxForemanTurns` persistence, `message_worker`, legacy session reconciliation), `packages/core/test/server.test.ts` (task detail and session routes/aliases), `packages/adapter-store-drizzle/test/task-step.test.ts` (worker sessions, `RunRecord.sessionId`, question gates for SQLite/PostgreSQL), `apps/web/test/sessions.test.ts` (session filtering, follow-up target, foreman question visibility), plus existing core/server/store/web/parallel suites.
 
 Deliberate differences / still to consider:
 
 - Worker→foreman questions are queued (`message_foreman`/mailbox) and delivered on the foreman's next decision; they do not synchronously wake and block a running worker mid-stage.
-- The task page keeps the merged **overview** as its default screen, with the foreman's root session one click away in the Sessions strip (so existing approval/chat flows stay unchanged).
+- The task page keeps the merged **Overview** as its default screen. The foreman’s root conversation is one selection away in **Sessions**.
 - The blueprint's entry stage is still chosen by the start evaluator (`chooseStart`); the foreman decides every transition after the first stage.
 - Inline foreman stages run as stage runs in the root session (with stage headings) rather than as turns on the foreman primary run.
 - Transition decisions are recorded as `stage_transition` events; there is no separate decision-card UI component beyond the stage heading/reason text.
