@@ -2,11 +2,44 @@
 
 import { CircleAlert, ExternalLink, Loader2 } from "lucide-react";
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { chatRoute } from "@/lib/control-plane-routes";
 import type { WorkflowTranscriptState } from "../hooks/use-workflow-transcript";
 import { buildWorkflowResultView } from "../utils/workflow-jobs";
 import type { ResolvedWorkflowTranscript } from "../utils/workflow-transcript";
 import { TurnList } from "./turn-list";
+
+/** The same child link and step identity appear in Details in the simplified workspace. */
+export function WorkflowSessionInfo({
+  resolved,
+  showWorker,
+}: {
+  resolved: ResolvedWorkflowTranscript;
+  showWorker: boolean;
+}) {
+  const childRunId = resolved.childRunId;
+  const fullRunPath = childRunId ? chatRoute(childRunId) : undefined;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground">
+      <span className="sr-only">Read-only transcript</span>
+      {showWorker && <span className="min-w-0 truncate">{resolved.workerLabel}</span>}
+      <span>
+        Plan revision {resolved.planRevision}
+        {resolved.ordinal !== undefined ? ` · step ${resolved.ordinal + 1}` : ""}
+      </span>
+      {fullRunPath && (
+        <Link
+          href={fullRunPath}
+          className="inline-flex items-center gap-1 text-signal-text underline-offset-4 hover:underline sm:ml-auto"
+        >
+          Open full child run
+          <ExternalLink className="size-3" aria-hidden />
+          <span className="sr-only"> ({childRunId})</span>
+        </Link>
+      )}
+    </div>
+  );
+}
 
 /**
  * Read-only transcript of one workflow step's child Agent Run, using the same turn grammar as
@@ -18,14 +51,19 @@ export function WorkflowTranscriptView({
   state,
   onRetry,
   isTimed = true,
+  simple = false,
+  handoffs,
+  recoveryAction,
 }: {
   resolved: ResolvedWorkflowTranscript;
   state: WorkflowTranscriptState;
   onRetry: () => void;
   isTimed?: boolean;
+  simple?: boolean;
+  handoffs?: ReactNode;
+  recoveryAction?: ReactNode;
 }) {
   const childRunId = resolved.childRunId;
-  const fullRunPath = childRunId ? chatRoute(childRunId) : undefined;
   const data = state.data;
   const structured = buildWorkflowResultView(data?.run?.outputs?.structuredOutput, 4000);
   const turns = data?.chat.turns ?? [];
@@ -35,24 +73,8 @@ export function WorkflowTranscriptView({
       data-testid="workflow-transcript"
       className="min-w-0 space-y-4"
     >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground">
-        <span className="sr-only">Read-only transcript</span>
-        {!turns.length && <span className="min-w-0 truncate">{resolved.workerLabel}</span>}
-        <span>
-          Plan revision {resolved.planRevision}
-          {resolved.ordinal !== undefined ? ` · step ${resolved.ordinal + 1}` : ""}
-        </span>
-        {fullRunPath && (
-          <Link
-            href={fullRunPath}
-            className="inline-flex items-center gap-1 text-signal-text underline-offset-4 hover:underline sm:ml-auto"
-          >
-            Open full child run
-            <ExternalLink className="size-3" aria-hidden />
-            <span className="sr-only"> ({childRunId})</span>
-          </Link>
-        )}
-      </div>
+      {!simple && <WorkflowSessionInfo resolved={resolved} showWorker={!turns.length} />}
+      {simple && !turns.length && handoffs}
       {resolved.kind === "planned" ? (
         <p
           className="font-mono text-xs text-muted-foreground"
@@ -104,6 +126,8 @@ export function WorkflowTranscriptView({
           {turns.length > 0 ? (
             <TurnList
               turns={turns}
+              simple={simple}
+              handoffs={handoffs}
               assignment={{ parentRunId: data.run?.parentRunId, worker: resolved.workerLabel }}
               isOpen={data.run?.status === "running" || data.run?.status === "queued"}
               isTimed={isTimed}
@@ -139,6 +163,7 @@ export function WorkflowTranscriptView({
               <p className="font-semibold text-status-fail">Workflow step failed</p>
             )}
             <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{resolved.error}</p>
+            {recoveryAction}
           </div>
         </div>
       )}

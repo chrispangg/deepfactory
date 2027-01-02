@@ -7,11 +7,20 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { useWorkspaceView } from "@/components/workspace-view";
+import { useLiveClock } from "@/lib/use-live-clock";
 import { cn } from "@/lib/utils";
 import type { ChatSession, SessionNavigation } from "../utils/session-navigation";
-import { SessionList, type SessionMode } from "./session-list";
+import { sessionDuration, SessionList, type SessionMode } from "./session-list";
 import { SessionStatusIcon } from "./session-status";
 import { WorkflowMap } from "./workflow-graph";
+
+function SessionElapsed({ item, isTimed }: { item: ChatSession; isTimed: boolean }) {
+  const now = useLiveClock(isTimed && item.status === "running");
+  const duration = sessionDuration(item, isTimed ? now : undefined);
+  return duration ? (
+    <span className="shrink-0 font-mono text-xs text-muted-foreground">{duration}</span>
+  ) : null;
+}
 
 /** One reader for workflow and Blueprint sessions. Only navigation changes in the compact layout. */
 export function SessionNavigator({
@@ -25,7 +34,7 @@ export function SessionNavigator({
   current?: ChatSession;
   isTimed: boolean;
   renderHeader: (map: ReactNode) => ReactNode;
-  children: ReactNode;
+  children: (handoffs: ReactNode) => ReactNode;
 }) {
   const router = useRouter();
   const { simple } = useWorkspaceView();
@@ -37,7 +46,9 @@ export function SessionNavigator({
   const [dialog, setDialog] = useState<"list" | "map">("list");
   const [open, setOpen] = useState(false);
   const enabled = !!navigation && !!current;
-  const showCompactTitle = compact && enabled && current !== navigation.root && !current.inputs.length;
+  const inlineHandoffs = simple && !!current?.transcript;
+  const showCompactTitle =
+    compact && enabled && current !== navigation.root && (inlineHandoffs || !current.inputs.length);
   useLayoutEffect(() => {
     const element = container.current;
     if (!element || !enabled) return;
@@ -81,6 +92,20 @@ export function SessionNavigator({
       onMode={changeMode}
       onNavigate={choose}
     />
+  );
+  const handoffs = enabled && current.inputs.length > 0 && (
+    <Button
+      size="sm"
+      variant="ghost"
+      className={cn(
+        "px-1.5 font-sans",
+        inlineHandoffs ? "-ml-1.5 text-muted-foreground" : "text-signal-text",
+      )}
+      onClick={() => openList("timeline", current)}
+    >
+      <ChevronsRight />
+      {current.inputs.length} {current.inputs.length === 1 ? "handoff" : "handoffs"}
+    </Button>
   );
   const mapButton = (
     <Button
@@ -155,34 +180,36 @@ export function SessionNavigator({
               className={cn(
                 "flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1.5",
                 showCompactTitle && "[@media(max-height:40rem)]:hidden",
-                simple && !compact && "min-h-12 px-4 text-base",
+                simple &&
+                  "mx-auto min-h-12 w-full max-w-[44rem] border-none px-4 py-0 text-[15px] relative after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-border sm:min-h-16 sm:text-lg",
                 "[@media(max-height:30rem)]:min-h-9 [@media(max-height:30rem)]:py-0",
               )}
             >
-              <h2 aria-live="polite" className="flex min-w-0 flex-1 items-center gap-2.5 font-medium">
+              <h2
+                aria-live="polite"
+                className={cn(
+                  "flex min-w-0 flex-1 items-center gap-2.5 font-medium",
+                  simple && "font-semibold tracking-tight",
+                )}
+              >
                 <span className="min-w-0 truncate" title={current.label}>
                   {current.label}
                 </span>
                 {current !== navigation.root && (
-                  <SessionStatusIcon status={current.status} withLabel={!compact} />
+                  <SessionStatusIcon status={current.status} withLabel={simple || !compact} />
                 )}
               </h2>
-              {current.inputs.length > 0 && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="px-1.5 font-sans text-signal-text"
-                  onClick={() => openList("timeline", current)}
-                >
-                  <ChevronsRight />
-                  {current.inputs.length} {current.inputs.length === 1 ? "handoff" : "handoffs"}
-                </Button>
+              {simple && current !== navigation.root && (
+                <SessionElapsed item={current} isTimed={isTimed} />
               )}
+              {!inlineHandoffs && handoffs}
               {!simple && !compact && mapButton}
             </div>
           )}
           {/* Size the composer relative to the space left after the run and session controls. */}
-          <div className="flex min-h-0 flex-1 flex-col [container-type:size]">{children}</div>
+          <div className="flex min-h-0 flex-1 flex-col [container-type:size]">
+            {children(inlineHandoffs ? handoffs : null)}
+          </div>
         </div>
         {enabled && (
           <Dialog open={open} onOpenChange={setOpen}>

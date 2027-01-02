@@ -19,6 +19,15 @@ import { SessionStatusIcon, sessionStatusLabel } from "./session-status";
 
 export type SessionMode = "sessions" | "timeline";
 
+export function sessionDuration(item: ChatSession, now?: number) {
+  const duration =
+    item.durationMs ??
+    (now !== undefined && item.startedAt && item.status === "running"
+      ? now - Date.parse(item.startedAt)
+      : undefined);
+  return duration !== undefined && Number.isFinite(duration) ? formatDuration(duration) : undefined;
+}
+
 function moment(item: ChatSession) {
   if (item.status === "running") return "Live";
   if (!item.at) return "";
@@ -101,17 +110,8 @@ export function SessionList({
   };
   const row = (item: ChatSession) => {
     const active = current === item;
-    const duration =
-      item.durationMs ??
-      (isTimed && item.startedAt && item.status === "running"
-        ? now - Date.parse(item.startedAt)
-        : undefined);
-    const secondary = [
-      item.subtitle,
-      duration !== undefined && Number.isFinite(duration) && formatDuration(duration),
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    const duration = sessionDuration(item, isTimed ? now : undefined);
+    const secondary = [item.subtitle, duration].filter(Boolean).join(" · ");
     return (
       <Link
         key={item.href}

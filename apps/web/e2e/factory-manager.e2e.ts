@@ -1,4 +1,4 @@
-import { expect, expectNoSidewaysScroll, type Page, test, useSampleData } from "./fixtures";
+import { expect, expectNoSidewaysScroll, openRunAction, type Page, test, useSampleData } from "./fixtures";
 
 const managerMessages = (page: Page) => page.getByRole("region", { name: "Factory Manager messages" });
 const composerBox = (page: Page) =>
@@ -58,6 +58,7 @@ test("creates a 0..N repo factory via 3-field modal, spawns a worker, and opens 
   await expect(dialog).toBeHidden({ timeout: 10_000 });
   await page.waitForURL(/\/manager\?id=ws-/);
   await expect(page.getByRole("heading", { level: 1, name: wsName })).toHaveCount(0);
+  if (isMobile) await page.getByRole("button", { name: "Factory details" }).click();
   await expect(page.getByRole("list", { name: "Factory repositories" })).toContainText(
     "acme-eng/storefront",
     { timeout: 10_000 },
@@ -72,6 +73,7 @@ test("creates a 0..N repo factory via 3-field modal, spawns a worker, and opens 
   }
   await expectNoSidewaysScroll(page);
 
+  if (isMobile) await page.keyboard.press("Escape");
   // Switch factory to 0 repos via Factory Settings so mock worker runs completely offline without cloning.
   await openPanel(page, "Settings", isMobile);
   const settingsPanel = page.getByRole("tabpanel", { name: "Factory settings panel" });
@@ -86,7 +88,9 @@ test("creates a 0..N repo factory via 3-field modal, spawns a worker, and opens 
   } else {
     await page.getByRole("button", { name: "Close Settings tab" }).click();
   }
+  if (isMobile) await page.getByRole("button", { name: "Factory details" }).click();
   await expect(page.getByText("No repos · Docs / research factory")).toBeVisible();
+  if (isMobile) await page.keyboard.press("Escape");
 
   // Send a prompt to the Factory Manager and verify async worker spawn + coalesced wake summary in mock mode.
   await composerBox(page).fill("Implement retry unit tests for webhooks");
@@ -182,8 +186,11 @@ test("supports docked multi-gate approvals and moving an existing run to a facto
   }
 
   await page.goto(`/manager?id=${factory.id}`);
+  if (isMobile) await page.getByRole("button", { name: "Factory details" }).click();
   await expect(page.getByText("No repos · Docs / research factory")).toBeVisible();
+  if (isMobile) await page.keyboard.press("Escape");
 
+  if (isMobile) await page.getByRole("button", { name: "Review 2 approvals" }).click();
   const approvals = page.getByRole("list", { name: "Approvals" });
   await expect(approvals.getByRole("listitem")).toHaveCount(2, { timeout: 10_000 });
   const targetSelect = page
@@ -211,7 +218,7 @@ test("supports docked multi-gate approvals and moving an existing run to a facto
   const { run } = (await runRes.json()) as { run: { id: string } };
 
   await page.goto(`/chat?id=${run.id}`);
-  await page.getByRole("button", { name: "Move run to factory" }).click();
+  await openRunAction(page, "Move run to factory");
   const moveDialog = page.getByRole("dialog", { name: "Move run to factory" });
   await expect(moveDialog).toBeVisible();
   await moveDialog.getByText(wsName, { exact: true }).click();
@@ -314,6 +321,7 @@ test("a factory-scoped manager can message and manage tasks but cannot approve o
   );
   await page.goto(`/manager?id=${factory.id}`);
   await expect(page.getByRole("form", { name: "Message" })).toBeVisible();
+  if (isMobile) await page.getByRole("button", { name: "Review approval" }).click();
   await expect(
     page.getByText("Your account can message the Factory Manager but cannot approve human gates."),
   ).toBeVisible();
@@ -605,6 +613,7 @@ test("loads sample factory in static preview mode with Tasks, Library, and zero 
     ).toBeVisible();
   }
   await expect(managerMessages(page)).toContainText("Checkout currency migration");
+  if (isMobile) await page.getByRole("button", { name: "Review approval" }).click();
   await expect(page.getByRole("list", { name: "Approvals" }).getByRole("listitem")).toHaveCount(1);
 
   await openPanel(page, "Tasks", isMobile);

@@ -1,4 +1,4 @@
-import { expect, expectNoSidewaysScroll, homeRow, test } from "./fixtures";
+import { expect, expectNoSidewaysScroll, homeRow, reviewHomeApproval, test } from "./fixtures";
 import { APPROVALS_URL } from "./servers";
 
 test.use({ baseURL: APPROVALS_URL });
@@ -15,6 +15,7 @@ test("asks for every approval on a stage, then for its group's", async ({ page, 
 
   await page.goto(`/?${new URLSearchParams({ q: title })}`);
   await expect(row).toContainText("Is the plan");
+  await reviewHomeApproval(page, title);
   await page.getByRole("button", { name: `Approve: ${title}` }).click();
   await expect(row).toContainText("Does the plan meet our");
 

@@ -53,6 +53,35 @@ export async function expectNoSidewaysScroll(page: Page) {
   expect(cutOff).toEqual([]);
 }
 
+/** Both layouts offer a way to start work. Simple first opens the form. */
+export const launchControl = (page: Page) =>
+  homeContent(page).getByRole("button", { name: /^(Start run|New run)$/ }).first();
+
+export async function reviewHomeApproval(page: Page, title: string | RegExp) {
+  const row = homeRow(page, title);
+  await expect(row).toBeVisible();
+  const review = row.getByRole("button", { name: /^Review approval/ });
+  if (await review.isVisible()) await review.click();
+}
+
+export async function expectRunAgent(page: Page, label: string) {
+  const details = page.getByRole("button", { name: "Details", exact: true });
+  await expect(details).toBeVisible();
+  const simple = await page.locator('[data-workspace-view="simple"]').isVisible();
+  if (simple) await details.click();
+  await expect(page.getByRole("region", { name: simple ? "Details" : "Chat", exact: true })).toContainText(
+    `Agent: ${label}`,
+  );
+  if (simple) await page.keyboard.press("Escape");
+}
+
+export async function openRunAction(page: Page, name: "Blueprint" | "Factory" | "Move run to factory") {
+  const details = page.getByRole("button", { name: "Details", exact: true });
+  await expect(details).toBeVisible();
+  if (await page.locator('[data-workspace-view="simple"]').isVisible()) await details.click();
+  await page.getByRole("button", { name, exact: true }).click();
+}
+
 /** Static hosting has no API, which is what puts the app in sample-data mode. */
 export async function useSampleData(page: Page) {
   await page.route("**/api/**", (route) =>

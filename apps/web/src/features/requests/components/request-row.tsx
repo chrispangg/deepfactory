@@ -15,12 +15,14 @@ import Link from "next/link";
 import { StageTrack } from "@/components/stage-track";
 import { SubAgentProgressBar } from "@/components/sub-agent-progress";
 import { Button } from "@/components/ui/button";
+import { useWorkspaceView } from "@/components/workspace-view";
 import { chatRoute } from "@/lib/control-plane-routes";
 import { formatAge, type RequestItem, type RequestState } from "@/lib/requests";
 import { describePlace, describeVisit, type StageStep, withAnswerSent } from "@/lib/stages";
 import { useSwipeAction } from "@/lib/use-swipe-action";
 import { cn } from "@/lib/utils";
 import type { GateRecord } from "@/types/api";
+import { InboxItem } from "./inbox-item";
 
 export const REQUEST_ICONS: Record<RequestState, { icon: LucideIcon; className: string }> = {
   approval: { icon: CircleDot, className: "text-signal-text" },
@@ -63,7 +65,9 @@ function listPlaces(stages: StageStep[]): string {
 function describeOthers(stages: StageStep[]): string {
   const working = stages.filter((stage) => stage.state === "working").length;
   if (working === 0) return "";
-  return working === 1 ? "1 other stage is still working." : `${working} other stages are still working.`;
+  return working === 1
+    ? "1 other stage is still working."
+    : `${working} other stages are still working.`;
 }
 
 /** Agents write in Markdown, and a row shows plain text. */
@@ -189,14 +193,13 @@ export function RequestRow({
   onSettle?: () => void;
   onUnsettle?: () => void;
 }) {
+  const { simple } = useWorkspaceView();
   const waiting = request.gates.filter((gate) => !approvingGateIds.has(gate.id));
   const answeredStages = request.gates.flatMap((gate) =>
     approvingGateIds.has(gate.id) ? [gate.stageName] : [],
   );
   const isApproving = answeredStages.length > 0 && waiting.length === 0;
-  const { icon: Icon, className } = isApproving
-    ? REQUEST_ICONS.working
-    : REQUEST_ICONS[request.state];
+  const { icon: Icon, className } = isApproving ? REQUEST_ICONS.working : REQUEST_ICONS[request.state];
   const href = chatRoute(request.id);
   const description = isDone
     ? ""
@@ -224,11 +227,68 @@ export function RequestRow({
     onAction: () => settleAction?.(),
   });
 
+  const settleButton = settleAction && (
+    <button
+      type="button"
+      aria-label={`${settleLabel}: ${request.title}`}
+      title={settleLabel}
+      onClick={settleAction}
+      className={cn(
+        "relative z-10 inline-flex items-center justify-center rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal",
+        simple
+          ? "size-8 hover:bg-secondary"
+          : "size-6 border border-border bg-card hover:border-foreground",
+      )}
+    >
+      {isSettled ? <ArchiveRestore className="size-3.5" /> : <CheckCheck className="size-3.5" />}
+    </button>
+  );
+  const decisions = isWaiting && waiting.length > 0 && (
+    <>
+      <ul aria-label="Approvals" className="divide-y divide-border border-t border-border">
+        {waiting.map((open) => (
+          <li
+            key={open.id}
+            className={cn(
+              "flex items-center gap-3 py-2",
+              simple && "max-sm:flex-col max-sm:items-start",
+            )}
+          >
+            <div className="min-w-0 flex-1 break-words">
+              {placeOf(open.stageName) && (
+                <p className="font-mono text-xs text-foreground">{placeOf(open.stageName)}</p>
+              )}
+              <p className={simple ? "whitespace-pre-wrap" : "line-clamp-2"}>
+                {toPlainText(open.prompt)}
+              </p>
+            </div>
+            {canApprove && (
+              <Button
+                variant="signal"
+                className="relative z-10 px-3 text-xs font-semibold"
+                aria-label={
+                  areSeveral
+                    ? `Approve ${placeOf(open.stageName)}: ${request.title}`
+                    : `Approve: ${request.title}`
+                }
+                onClick={() => onApprove(open)}
+              >
+                Approve
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {others && <p className="border-t border-border pt-1.5 font-mono text-xs">{others}</p>}
+    </>
+  );
+  const progress = <RowProgress request={request} isDone={isDone} answeredStages={answeredStages} />;
+
   return (
     <li
       className={cn(
         "relative overflow-hidden border-b border-border last:border-b-0",
-        isWaiting && "border-l-2 border-l-signal",
+        !simple && isWaiting && "border-l-2 border-l-signal",
         isSettled && "bg-muted/30",
       )}
     >
@@ -258,10 +318,7 @@ export function RequestRow({
             {ready && offset > 0 ? armedLabel : settleLabel}
           </span>
           <span
-            className={cn(
-              "inline-flex items-center gap-1.5",
-              offset < 0 ? "opacity-100" : "opacity-0",
-            )}
+            className={cn("inline-flex items-center gap-1.5", offset < 0 ? "opacity-100" : "opacity-0")}
           >
             {ready && offset < 0 ? armedLabel : settleLabel}
             {isSettled ? (
@@ -276,10 +333,11 @@ export function RequestRow({
         {...handlers}
         style={offset ? { transform: `translateX(${offset}px)` } : undefined}
         className={cn(
-          "relative grid grid-cols-[1rem_minmax(0,1fr)_auto] touch-pan-y gap-x-3 bg-background py-3.5",
-          isWaiting && "bg-signal-surface px-3",
+          "relative touch-pan-y bg-background",
+          simple ? "py-4 sm:px-2 sm:py-5" : "grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-x-3 py-3.5",
+          !simple && isWaiting && "bg-signal-surface px-3",
           isSettled && "bg-muted",
-          !isDone && "sm:grid-cols-[1rem_minmax(0,1fr)_auto_auto]",
+          !simple && !isDone && "sm:grid-cols-[1rem_minmax(0,1fr)_auto_auto]",
           hasProgressColumn &&
             "lg:grid-cols-[1rem_minmax(0,1fr)_18.75rem_4.5rem_5.25rem] lg:grid-rows-[auto_auto_1fr]",
           dragging
@@ -287,127 +345,110 @@ export function RequestRow({
             : "motion-safe:transition-transform motion-safe:duration-150 motion-reduce:transition-none",
         )}
       >
-      <Icon className={cn("mt-0.5 h-4 w-4", className)} aria-hidden />
-      <Link
-        href={href}
-        className={cn(
-          "text-sm break-words underline-offset-4 after:absolute after:inset-0 hover:underline focus-visible:underline focus-visible:outline-none",
-          isDone ? "text-muted-foreground" : "font-medium text-foreground",
-        )}
-      >
-        {request.title}
-      </Link>
-      <div
-        className={cn(
-          "col-start-2 row-start-2 mt-1.5 space-y-1 empty:hidden",
-          hasProgressColumn &&
-            "lg:col-start-3 lg:row-span-3 lg:row-start-1 lg:mt-0 lg:self-center",
-        )}
-      >
-        <RowProgress request={request} isDone={isDone} answeredStages={answeredStages} />
-      </div>
-      {areSeveral && (
-        <div className="col-start-2 col-end-4 row-start-3 mt-1.5 text-[13px] leading-relaxed text-muted-foreground sm:col-end-3">
-          <ul aria-label="Approvals" className="divide-y divide-border border-t border-border">
-            {waiting.map((open) => (
-              <li key={open.id} className="flex items-center gap-3 py-2">
-                <div className="min-w-0 flex-1 break-words">
-                  <p className="font-mono text-xs text-foreground">{placeOf(open.stageName)}</p>
-                  <p className="line-clamp-2">{toPlainText(open.prompt)}</p>
-                </div>
-                {canApprove && (
+        {simple ? (
+          <InboxItem
+            request={request}
+            isDone={isDone}
+            isSettled={isSettled}
+            description={description}
+            age={formatAge(request.since, nowMs)}
+            settleButton={settleButton}
+            progress={progress}
+            waitingCount={waiting.length}
+            decisions={canApprove && decisions}
+            icon={<Icon className={cn("size-4", className)} aria-hidden />}
+          />
+        ) : (
+          <>
+            <Icon className={cn("mt-0.5 h-4 w-4", className)} aria-hidden />
+            <Link
+              href={href}
+              className={cn(
+                "text-sm break-words underline-offset-4 after:absolute after:inset-0 hover:underline focus-visible:underline focus-visible:outline-none",
+                isDone ? "text-muted-foreground" : "font-medium text-foreground",
+              )}
+            >
+              {request.title}
+            </Link>
+            <div
+              className={cn(
+                "col-start-2 row-start-2 mt-1.5 space-y-1 empty:hidden",
+                hasProgressColumn &&
+                  "lg:col-start-3 lg:row-span-3 lg:row-start-1 lg:mt-0 lg:self-center",
+              )}
+            >
+              {progress}
+            </div>
+            {areSeveral && (
+              <div className="col-start-2 col-end-4 row-start-3 mt-1.5 text-[13px] leading-relaxed text-muted-foreground sm:col-end-3">
+                {decisions}
+              </div>
+            )}
+            {description && !areSeveral && (
+              <div className="col-start-2 row-start-3 mt-0.5 text-[13px] leading-relaxed break-words text-muted-foreground">
+                <p className="line-clamp-2">{description}</p>
+                {(place || others) && (
+                  <p className="font-mono text-xs">{[place, others].filter(Boolean).join(". ")}</p>
+                )}
+              </div>
+            )}
+            <span
+              className={cn(
+                "col-start-3 row-start-1 flex items-center justify-end gap-2 pt-px font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
+                (action || isWaiting) && "sm:row-span-3 sm:self-center",
+                hasProgressColumn && "lg:col-start-4 lg:row-span-3 lg:self-center",
+                hasProgressColumn && isDone && "lg:col-span-2",
+              )}
+            >
+              {isDone && <DoneNote request={request} />}
+              {isSettled && <span className="sr-only">Settled</span>}
+              {formatAge(request.since, nowMs)}
+              {settleButton}
+            </span>
+            {action && (
+              <Button
+                asChild
+                variant="outline"
+                className={cn(
+                  "relative z-10 col-start-4 row-span-3 row-start-1 hidden self-center px-3 text-xs sm:flex",
+                  hasProgressColumn && "lg:col-start-5",
+                )}
+              >
+                <Link href={href} aria-label={`${action}: ${request.title}`}>
+                  {action}
+                </Link>
+              </Button>
+            )}
+            {isWaiting && (
+              <div
+                className={cn(
+                  "relative z-10 col-start-2 row-start-4 mt-2.5 flex w-fit gap-2 sm:col-start-4 sm:row-span-3 sm:row-start-1 sm:mt-0 sm:w-full sm:self-center sm:[&>*]:flex-1",
+                  hasProgressColumn && "lg:col-start-5",
+                )}
+              >
+                {showApprove && (
                   <Button
                     variant="signal"
-                    className="relative z-10 px-3 text-xs font-semibold"
-                    aria-label={`Approve ${placeOf(open.stageName)}: ${request.title}`}
-                    onClick={() => onApprove(open)}
+                    className="px-3 text-xs font-semibold"
+                    aria-label={`Approve: ${request.title}`}
+                    onClick={() => onApprove(gate)}
                   >
                     Approve
                   </Button>
                 )}
-              </li>
-            ))}
-          </ul>
-          {others && <p className="border-t border-border pt-1.5 font-mono text-xs">{others}</p>}
-        </div>
-      )}
-      {description && !areSeveral && (
-        <div className="col-start-2 row-start-3 mt-0.5 text-[13px] leading-relaxed break-words text-muted-foreground">
-          <p className="line-clamp-2">{description}</p>
-          {(place || others) && (
-            <p className="font-mono text-xs">{[place, others].filter(Boolean).join(". ")}</p>
-          )}
-        </div>
-      )}
-      <span
-        className={cn(
-          "col-start-3 row-start-1 flex items-center justify-end gap-2 pt-px font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
-          (action || isWaiting) && "sm:row-span-3 sm:self-center",
-          hasProgressColumn && "lg:col-start-4 lg:row-span-3 lg:self-center",
-          hasProgressColumn && isDone && "lg:col-span-2",
-        )}
-      >
-        {isDone && <DoneNote request={request} />}
-        {isSettled && <span className="sr-only">Settled</span>}
-        {formatAge(request.since, nowMs)}
-        {settleAction && (
-          <button
-            type="button"
-            aria-label={`${settleLabel}: ${request.title}`}
-            title={settleLabel}
-            onClick={settleAction}
-            className="relative z-10 inline-flex size-6 items-center justify-center rounded-md border border-border bg-card text-muted-foreground outline-none hover:border-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal"
-          >
-            {isSettled ? (
-              <ArchiveRestore className="size-3.5" aria-hidden />
-            ) : (
-              <CheckCheck className="size-3.5" aria-hidden />
+                <Button
+                  asChild
+                  variant="outline"
+                  className={cn("px-3 text-xs", showApprove && "sm:hidden")}
+                >
+                  <Link href={href} aria-label={`Open: ${request.title}`}>
+                    Open
+                  </Link>
+                </Button>
+              </div>
             )}
-          </button>
+          </>
         )}
-      </span>
-      {action && (
-        <Button
-          asChild
-          variant="outline"
-          className={cn(
-            "relative z-10 col-start-4 row-span-3 row-start-1 hidden self-center px-3 text-xs sm:flex",
-            hasProgressColumn && "lg:col-start-5",
-          )}
-        >
-          <Link href={href} aria-label={`${action}: ${request.title}`}>
-            {action}
-          </Link>
-        </Button>
-      )}
-      {isWaiting && (
-        <div
-          className={cn(
-            "relative z-10 col-start-2 row-start-4 mt-2.5 flex w-fit gap-2 sm:col-start-4 sm:row-span-3 sm:row-start-1 sm:mt-0 sm:w-full sm:self-center sm:[&>*]:flex-1",
-            hasProgressColumn && "lg:col-start-5",
-          )}
-        >
-          {showApprove && (
-            <Button
-              variant="signal"
-              className="px-3 text-xs font-semibold"
-              aria-label={`Approve: ${request.title}`}
-              onClick={() => onApprove(gate)}
-            >
-              Approve
-            </Button>
-          )}
-          <Button
-            asChild
-            variant="outline"
-            className={cn("px-3 text-xs", showApprove && "sm:hidden")}
-          >
-            <Link href={href} aria-label={`Open: ${request.title}`}>
-              Open
-            </Link>
-          </Button>
-        </div>
-      )}
       </div>
     </li>
   );

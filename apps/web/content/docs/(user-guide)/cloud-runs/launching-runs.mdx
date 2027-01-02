@@ -7,7 +7,7 @@ You can launch Cloud Agent Runs from four surfaces: the Web Control Plane, the `
 
 ## Web Control Plane
 
-Describe the change in the prompt box on the home page (`/`), then select **Start run** or press `Ctrl` or `⌘` + `Enter`. The new run opens as a [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page) straight away.
+On the home page (`/`), select **New run** in Simple view. The form is already open in Advanced. Describe the change in the prompt box, then select **Start run** or press `Ctrl` or `⌘` + `Enter`. The new run opens as a [chat](/docs/cloud-runs/live-streaming-and-diffs#the-chat-page) straight away.
 
 | Choice | Default | What it does |
 | --- | --- | --- |
@@ -29,9 +29,9 @@ Your browser remembers these choices for next time, but not the prompt. The numb
 
 ### Your Runs
 
-In [Simple view](/docs/foundry-config/studio-and-analytics#workspace-view), select **Needs you**, **Working** or **Done** to focus on a group. **All** restores the full list. Select **New run** to collapse the launch form or bring it back. Your prompt stays in the form while it is closed.
+[Simple view](/docs/foundry-config/studio-and-analytics#workspace-view) opens on the list. Select **Needs you**, **Working** or **Done** to focus on a group. **All** restores the full list. Select **New run** to open or close the form. The form keeps your unsent prompt while closed. The sidebar’s **New run** link goes directly to the form at `/?new=1` in Simple. The guided public demo starts with a sample prompt already visible.
 
-Below the prompt box, each request has one row, however many Blueprint stages it goes through:
+Each request has one row, however many Blueprint stages it goes through.
 
 - **Needs you** — Waiting for approval, failed, stopped responding, or has a new pull request. Approvals stay until someone answers them. Failed runs and pull requests stay until you open them.
 - **Working** — Running, stopping, or waiting to start.
@@ -39,9 +39,11 @@ Below the prompt box, each request has one row, however many Blueprint stages it
 
 Swipe a **Needs you** or **Done** row left or right on the home list, or use its **Settle** button, to settle it and hide it from the default list. The subdued **Show settled (N)** toggle at the bottom of the sidebar brings settled rows back muted, with **Un-settle** controls and their approvals still answerable; on phones, open the runs sidebar to reach it. In the sidebar's runs list (including the phone runs drawer and the Factory Manager sidebar), swipe **left** or use **Settle** to settle a row, and swipe **right** or use the **Pin** button to pin it to the **Pinned** group at the top; swipe right again or use **Unpin** to return it to its normal group. A pinned row is removed from its original group, keeps its progress and approval signal, and stays in **Pinned** when its state changes; settled rows stay hidden under **Show settled** and return to **Pinned** when un-settled. The Factory Manager **Runs** panel settles its Needs you and Done runs the same way.
 
-A Blueprint's row also shows its [stages](/docs/cloud-runs/live-streaming-and-diffs#blueprint-stages) and where it is now. A row with sub-agents shows how many have finished.
+In Simple, expand the line under the summary to see the agent, model and progress. **Review PR** opens the pull request in a new tab. The run title opens the chat. In Advanced, progress appears directly in the row.
 
-If [stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) each wait for an approval, the row lists every question with its stage and its own **Approve**. It also says how many other stages are still working.
+A Blueprint’s progress shows its [stages](/docs/cloud-runs/live-streaming-and-diffs#blueprint-stages) and where it is now. A row with sub-agents shows how many have finished.
+
+If you can approve a gate, select **Review approval** in Simple to read the full question. Select **Approve** to confirm or **Open conversation** to review the work and ask for changes. If [stages that run at the same time](/docs/concepts/blueprints-and-gates#stages-that-run-at-the-same-time) each wait for an approval, the row lists every question with its stage and its own **Approve**. It also says how many other stages are still working.
 
 Each row names the agent that did the work, and its model if there was only one. Sub-agents are named in the chat, under **Details**.
 

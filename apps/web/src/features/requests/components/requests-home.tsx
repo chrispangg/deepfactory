@@ -1,8 +1,9 @@
 "use client";
 
-import { ChevronDown, Plus, Search, X } from "lucide-react";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { Plus, Search, X } from "lucide-react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { WorkspaceHeading } from "@/components/workspace-heading";
 import { useWorkspaceView } from "@/components/workspace-view";
 import { groupRequests, matchesSearch, type RequestItem, type RequestGroups } from "@/lib/requests";
 import { getStageNames } from "@/lib/stages";
@@ -42,10 +43,12 @@ function Section({
   const { simple } = useWorkspaceView();
   const id = useId();
   return (
-    <section aria-labelledby={id}>
+    <section aria-labelledby={id} className={simple ? "border-b border-border" : undefined}>
       <div
         className={cn(
-          "flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b pb-2",
+          simple
+            ? "sr-only"
+            : "flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b pb-2",
           signal ? "border-signal" : "border-border",
         )}
       >
@@ -63,9 +66,10 @@ function Section({
             </span>
           )}
         </h2>
-        {action}
+        {!simple && action}
       </div>
       <ul>{children}</ul>
+      {simple && action && <div className="py-3 text-center">{action}</div>}
     </section>
   );
 }
@@ -82,6 +86,8 @@ export function RequestsHome({
   approvingGateIds,
   search,
   onSearchChange,
+  launchOpen,
+  onLaunchChange,
   onStart,
   onStartBlueprint,
   onApprove,
@@ -103,6 +109,8 @@ export function RequestsHome({
   /** Null while search is closed. */
   search: string | null;
   onSearchChange: (search: string | null) => void;
+  launchOpen: boolean;
+  onLaunchChange: (open: boolean) => void;
   onStart: (payload: StartRunPayload) => Promise<void>;
   onStartBlueprint: (payload: StartBlueprintPayload) => Promise<void>;
   onApprove: (gate: GateRecord) => void;
@@ -111,7 +119,11 @@ export function RequestsHome({
 }) {
   const { simple } = useWorkspaceView();
   const [filter, setFilter] = useState<Filter>("all");
-  const [launchOpen, setLaunchOpen] = useState(true);
+  const compactLaunch = simple && !process.env.NEXT_PUBLIC_DEMO_REQUEST;
+  const launch = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (compactLaunch && launchOpen) launch.current?.querySelector("textarea")?.focus();
+  }, [compactLaunch, launchOpen]);
   const nowMs = useLiveClock(true, 30_000);
   const isOpened = useOpenedRequests(requests, isSampleMode);
   const { state: settledState, settle, unsettle } = useSettledRequests(isSampleMode);
@@ -136,7 +148,7 @@ export function RequestsHome({
   );
   const isEmpty = filtered.length === 0;
   const hasVisibleGroups = groups.needsYou.length + groups.working.length + groups.done.length > 0;
-  const doneLimit = showAllDone || query ? groups.done.length : RECENT_DONE;
+  const doneLimit = simple || showAllDone || query ? groups.done.length : RECENT_DONE;
 
   const handleSettle = (request: RequestItem) => {
     settle(request);
@@ -184,29 +196,32 @@ export function RequestsHome({
       <div
         className={cn(
           "mx-auto px-4 sm:px-6",
-          simple ? "max-w-[54rem] space-y-5 py-4 sm:py-6" : "space-y-9 py-6 sm:py-9",
+          simple ? "max-w-[60rem] pt-5 pb-10 sm:pt-10 lg:pt-16" : "space-y-9 py-6 sm:py-9",
           !simple && (hasProgressColumn ? "max-w-[67.5rem]" : "max-w-[54rem]"),
         )}
       >
-        <div className={simple ? "flex items-center justify-between" : "sr-only"}>
-          <h1 className="text-xl font-semibold tracking-tight">Runs</h1>
-          {simple && canWrite && (
+        <WorkspaceHeading title="Runs" className={simple ? "mb-4 sm:mb-6" : "sr-only"}>
+          {compactLaunch && canWrite && (
             <Button
               type="button"
-              size="sm"
-              variant={launchOpen ? "ghost" : "default"}
+              size="lg"
+              variant={launchOpen ? "outline" : "signal"}
               aria-expanded={launchOpen}
-              onClick={() => setLaunchOpen(!launchOpen)}
-              className="font-sans"
+              onClick={() => onLaunchChange(!launchOpen)}
+              className="font-sans text-[13px] font-semibold"
             >
-              {launchOpen ? <ChevronDown /> : <Plus />}
+              {launchOpen ? <X /> : <Plus />}
               New run
             </Button>
           )}
-        </div>
-        {emptyFactories}
+        </WorkspaceHeading>
+        {emptyFactories && <div className={simple ? "mb-5" : undefined}>{emptyFactories}</div>}
         {canWrite ? (
-          <div hidden={simple && !launchOpen}>
+          <div
+            ref={launch}
+            hidden={compactLaunch && !launchOpen}
+            className={simple ? "mb-5" : undefined}
+          >
             <PromptBox
               factory={factory}
               blueprintGraph={blueprintGraph}
@@ -218,7 +233,7 @@ export function RequestsHome({
             />
           </div>
         ) : (
-          <p className="rounded-md border border-border bg-card px-4 py-3.5 text-sm text-muted-foreground">
+          <p className="mb-4 rounded-md border border-border bg-card px-4 py-3.5 text-sm text-muted-foreground">
             {canApprove
               ? "Your account has read-only access and can answer approval gates, but not start runs."
               : "Your account can view runs, but not start or approve them."}
@@ -226,7 +241,7 @@ export function RequestsHome({
         )}
 
         {search !== null && (
-          <div role="search" className="relative">
+          <div role="search" className={simple ? "relative mb-3" : "relative"}>
             <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-muted-foreground" />
             <input
               autoFocus
@@ -252,22 +267,26 @@ export function RequestsHome({
         )}
 
         {(simple || filter !== "all") && !isEmpty && (
-          <div role="group" aria-label="Filter runs" className="flex flex-wrap gap-1 text-xs">
+          <div
+            role="group"
+            aria-label="Filter runs"
+            className="flex flex-wrap items-end gap-x-3 border-b border-border text-xs min-[390px]:gap-x-4 sm:gap-x-6 sm:text-[13px]"
+          >
             {(Object.keys(FILTERS) as Filter[]).map((name) => (
               <button
                 type="button"
                 key={name}
                 aria-pressed={filter === name}
                 className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-md px-2 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-signal",
+                  "-mb-px inline-flex h-11 items-center gap-1 border-b-2 font-medium outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-signal sm:gap-1.5",
                   filter === name
-                    ? "bg-secondary font-medium text-foreground"
-                    : "text-muted-foreground",
+                    ? "border-signal text-foreground"
+                    : "border-transparent text-muted-foreground",
                 )}
                 onClick={() => setFilter(name)}
               >
                 {FILTERS[name]}
-                <span className="font-mono text-[11px] tabular-nums max-[420px]:sr-only">
+                <span className="rounded bg-secondary px-1 font-mono text-[10px] text-muted-foreground tabular-nums max-[360px]:sr-only sm:text-[11px]">
                   {name === "all"
                     ? active.length + (showSettled ? settled.length : 0)
                     : groups[name].length}
@@ -277,7 +296,7 @@ export function RequestsHome({
           </div>
         )}
         {filter !== "all" && !isEmpty && !groups[filter].length && (
-          <p className="text-sm text-muted-foreground">
+          <p className="py-6 text-sm text-muted-foreground">
             No runs in this view.{" "}
             <button
               type="button"

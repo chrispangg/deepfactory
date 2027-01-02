@@ -23,7 +23,7 @@ async function answerChecks(page: Page, find: (baseBranch?: string) => object) {
 }
 
 async function chooseRepo(page: Page) {
-  await page.goto("/");
+  await page.goto("/?new=1");
   await page.getByRole("textbox", { name: "What needs doing?" }).fill("Add saved carts");
   await page.getByLabel("Repository", { exact: true }).selectOption("other");
   await page.getByLabel("GitHub repository or clone URL").fill("acme/shop");

@@ -2,7 +2,8 @@
 
 - Runs, chat and Manager share `workspace-frame.tsx`. In `apps/web/e2e/workspace-view.e2e.ts` check Auto with a desktop pointer and a touch tablet, manual selection, reloads, the Runs drawer, Simple filters and draft continuity. A disabled coordinator or demo omits Factory navigation. The sidebar’s Factories section is the single place to switch Factories in both layouts.
 
-- `/` is a prompt box with one row per request under Needs you, Working and Done, and Approve on the row (`apps/web/src/features/requests/`). It replaces the run list, Kanban board, Launch Agent dialog and Approvals page, whose links redirect to `/`.
+- In Simple, `/` opens on the prioritized list. Use **New run** (or `/?new=1`) and check that a draft survives collapsing the form and switching views. The guided public demo keeps its prefilled form. Advanced shows the prompt above the grouped list.
+- Open **Review approval** in Simple. Before confirming, verify the full question, stage and correct action for each pending gate. Check that read-only users can open a run and cannot approve. Expand the metadata beneath a row for progress and agent labels.
 - Grouping, opened-state and payload rules: `apps/web/test/requests.test.ts`.
 - Zero-Factory users see a **No factories yet** / **Create factory** empty state above the home prompt box; new Factories default to private with optional organization/team, and active Factory selection is persisted-valid → first accessible → none: `apps/web/e2e/zero-factories.e2e.ts`.
 - Rows with several open approvals: `apps/web/e2e/parallel-stages.e2e.ts`.

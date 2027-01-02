@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { memo } from "react";
 import { Markdown } from "@/components/markdown";
+import { MessageSpeaker } from "@/components/message-speaker";
+import { useWorkspaceView } from "@/components/workspace-view";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type {
@@ -125,8 +127,7 @@ function ActivityCard({
 }) {
   const target = parseToolTarget(toolCall);
   const run = target.kind === "run" && target.id ? runs.find((r) => r.id === target.id) : undefined;
-  const task =
-    target.kind === "task" && target.id ? tasks.find((t) => t.id === target.id) : undefined;
+  const task = target.kind === "task" && target.id ? tasks.find((t) => t.id === target.id) : undefined;
   const targetGates =
     target.id !== undefined
       ? gates.filter((g) => g.blueprintRunId === target.id || g.runId === target.id)
@@ -194,12 +195,12 @@ function ActivityCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px]">
             <span className="inline-flex items-center gap-1 font-medium text-foreground">
-              {target.kind === "task" && <Workflow className="size-3 text-muted-foreground" aria-hidden />}
+              {target.kind === "task" && (
+                <Workflow className="size-3 text-muted-foreground" aria-hidden />
+              )}
               {target.label}
             </span>
-            {target.id && (
-              <span className="text-muted-foreground">{target.id}</span>
-            )}
+            {target.id && <span className="text-muted-foreground">{target.id}</span>}
             <span className={cn("uppercase", statusTone.className)}>{statusTone.label}</span>
           </div>
           <p className="mt-0.5 truncate font-sans text-xs text-muted-foreground" title={title}>
@@ -345,6 +346,7 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
   onInspect: (id: string) => void;
   onQuickPrompt: (prompt: string) => void;
 }) {
+  const { simple } = useWorkspaceView();
   const isEmpty = messages.length === 0 && pendingMessages.length === 0;
 
   return (
@@ -400,6 +402,14 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
 
       {messages.map((message, index) => {
         if (message.role === "user") {
+          if (simple) {
+            return (
+              <article key={message.id} className="space-y-2">
+                <MessageSpeaker name="You" kind="user" at={message.createdAt} />
+                <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.content}</p>
+              </article>
+            );
+          }
           return (
             <div key={message.id} className="flex flex-col items-end gap-1">
               <h3 className="sr-only">You said</h3>
@@ -433,19 +443,28 @@ export const WorkspaceMessageList = memo(function WorkspaceMessageList({
           (Boolean(message.triggerEventIds?.length) && prevMessage?.role !== "user");
 
         return (
-          <article key={message.id} className="space-y-3">
-            <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
-              <span className="inline-flex items-center gap-1 font-medium text-foreground uppercase">
-                <Sparkles className="size-3 text-signal-text" aria-hidden />
-                Factory Manager
-              </span>
-              {isBackgroundWake && (
-                <span className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-[10px] tracking-wider text-foreground uppercase">
-                  Wake update
+          <article key={message.id} className={simple ? "space-y-2" : "space-y-3"}>
+            {simple ? (
+              <MessageSpeaker
+                kind="manager"
+                name="Factory Manager"
+                at={message.createdAt}
+                note={isBackgroundWake ? "Update" : undefined}
+              />
+            ) : (
+              <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1 font-medium text-foreground uppercase">
+                  <Sparkles className="size-3 text-signal-text" aria-hidden />
+                  Factory Manager
                 </span>
-              )}
-              <span className="tabular-nums">{formatMessageTime(message.createdAt)}</span>
-            </div>
+                {isBackgroundWake && (
+                  <span className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-[10px] tracking-wider text-foreground uppercase">
+                    Wake update
+                  </span>
+                )}
+                <span className="tabular-nums">{formatMessageTime(message.createdAt)}</span>
+              </div>
+            )}
 
             {message.toolCalls && message.toolCalls.length > 0 && (
               <ToolActivityFold

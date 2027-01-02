@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { WorkspaceHeading } from "@/components/workspace-heading";
 import { chatRoute } from "@/lib/control-plane-routes";
 import type { RequestItem } from "@/lib/requests";
 import { stageLabel } from "@/lib/stages";
@@ -169,6 +170,13 @@ interface LinkedRunInfo {
   workerName?: string;
   stageName?: string;
   prRefs: TaskPrRef[];
+}
+
+function describeLinkedRuns(runs: LinkedRunInfo[]) {
+  if (!runs.length) return "No linked runs";
+  if (runs.length > 1) return `${runs.length} linked runs`;
+  const [run] = runs;
+  return run && run.kind !== "run" ? `${run.kindLabel} run` : "1 linked run";
 }
 
 interface LinkedWorkInfo {
@@ -1250,6 +1258,7 @@ function TaskDetailDialog({
 }
 
 export function WorkspaceTasksPanel({
+  asPage,
   tasks,
   workspaceRequests,
   runs,
@@ -1270,6 +1279,7 @@ export function WorkspaceTasksPanel({
   onStopRun,
   onStopTask,
 }: {
+  asPage: boolean;
   tasks: TaskRecord[];
   workspaceRequests: RequestItem[];
   runs: RunRecord[];
@@ -1444,76 +1454,93 @@ export function WorkspaceTasksPanel({
     );
   };
 
+  const cancelledFilter = (
+    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground select-none hover:text-foreground">
+      <input
+        type="checkbox"
+        checked={showCancelled}
+        onChange={(e) => setShowCancelled(e.target.checked)}
+        className="size-3.5 rounded-md accent-signal"
+      />
+      <span>Cancelled{cancelledCount > 0 ? ` (${cancelledCount})` : ""}</span>
+    </label>
+  );
+  const createButton = canWrite && (
+    <Button
+      type="button"
+      size={asPage ? "lg" : "xs"}
+      variant={asPage ? "signal" : "outline"}
+      onClick={() => {
+        setEditingTaskId(null);
+        setCreating(true);
+      }}
+      className={asPage ? "font-sans text-[13px] font-semibold" : "ml-auto font-mono text-[11px]"}
+    >
+      <Plus className="size-3" aria-hidden />
+      New task
+    </Button>
+  );
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {/* Board Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-muted/30 px-3 py-2 font-mono text-xs">
-        <div
-          role="group"
-          aria-label="Task board layout"
-          className="inline-flex rounded-md border border-border bg-background p-0.5"
-        >
-          <button
-            type="button"
-            aria-pressed={viewMode === "list"}
-            onClick={() => onViewModeChange("list")}
-            className={cn(
-              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
-              viewMode === "list"
-                ? "bg-secondary font-medium text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
+    <div
+      className={cn("flex h-full min-h-0 flex-col", asPage && "px-4 pt-5 sm:px-6 sm:pt-10 lg:pt-16")}
+    >
+      {asPage ? (
+        <>
+          <WorkspaceHeading title="Tasks" className="pb-4">
+            {createButton}
+          </WorkspaceHeading>
+          {(cancelledCount > 0 || showCancelled) && <div className="pb-3">{cancelledFilter}</div>}
+        </>
+      ) : (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-muted/30 px-3 py-2 font-mono text-xs">
+          <div
+            role="group"
+            aria-label="Task board layout"
+            className="inline-flex rounded-md border border-border bg-background p-0.5"
           >
-            <List className="size-3" aria-hidden />
-            List
-          </button>
-          <button
-            type="button"
-            aria-pressed={viewMode === "kanban"}
-            onClick={() => onViewModeChange("kanban")}
-            className={cn(
-              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
-              viewMode === "kanban"
-                ? "bg-secondary font-medium text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <Columns3 className="size-3" aria-hidden />
-            Kanban
-          </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "list"}
+              onClick={() => onViewModeChange("list")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+                viewMode === "list"
+                  ? "bg-secondary font-medium text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <List className="size-3" aria-hidden />
+              List
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "kanban"}
+              onClick={() => onViewModeChange("kanban")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-signal",
+                viewMode === "kanban"
+                  ? "bg-secondary font-medium text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Columns3 className="size-3" aria-hidden />
+              Kanban
+            </button>
+          </div>
+
+          {cancelledFilter}
+          {createButton}
         </div>
-
-        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground select-none hover:text-foreground">
-          <input
-            type="checkbox"
-            checked={showCancelled}
-            onChange={(e) => setShowCancelled(e.target.checked)}
-            className="size-3.5 rounded-md accent-signal"
-          />
-          <span>
-            Cancelled{cancelledCount > 0 ? ` (${cancelledCount})` : ""}
-          </span>
-        </label>
-
-        {canWrite && (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              setEditingTaskId(null);
-              setCreating(true);
-            }}
-            className="ml-auto font-mono text-[11px]"
-          >
-            <Plus className="size-3" aria-hidden />
-            New task
-          </Button>
-        )}
-      </div>
+      )}
 
       {/* Scrollable Board Body */}
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+      <div
+        className={cn(
+          "min-h-0 flex-1 space-y-3 overflow-y-auto",
+          asPage ? "border-t border-border pb-8" : "p-3",
+        )}
+      >
         {boardNotice && (
           <div
             role="alert"
@@ -1576,6 +1603,48 @@ export function WorkspaceTasksPanel({
               ? "No tasks yet. Create one or ask the Factory Manager."
               : "All tasks are cancelled."}
           </div>
+        ) : asPage ? (
+          <ul aria-label="Task list" className="divide-y divide-border">
+            {visibleTasks.map((task) => {
+              const { runs, openGate } = linkedByTaskId.get(task.id)!;
+              const needsYou = task.status === "needs_you" || !!openGate;
+              const status = needsYou ? "Needs you" : STATUS_META[task.status].label;
+              return (
+                <li key={task.id}>
+                  <button
+                    type="button"
+                    onClick={() => openTaskDetails(task)}
+                    className="flex w-full items-center gap-2 py-4 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset sm:gap-4 sm:py-5"
+                  >
+                    <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                      {task.taskKey}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="line-clamp-2 font-medium break-words sm:text-[15px]">
+                        {task.title}
+                      </span>
+                      <span className="mt-1 block text-xs text-muted-foreground">
+                        {describeLinkedRuns(runs)}
+                      </span>
+                    </span>
+                    <span
+                      className={cn(
+                        "shrink-0 text-xs font-medium",
+                        needsYou
+                          ? "text-status-warn"
+                          : task.status === "done"
+                            ? "text-status-ok"
+                            : "text-muted-foreground",
+                      )}
+                    >
+                      {status}
+                    </span>
+                    <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
         ) : viewMode === "kanban" ? (
           <div className="space-y-3">
             <div role="region" aria-label="Kanban task board" className="space-y-3">

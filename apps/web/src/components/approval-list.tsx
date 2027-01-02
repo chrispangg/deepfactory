@@ -74,7 +74,9 @@ export function ApprovalList({
                 "min-h-0 [@media(max-height:40rem)]:gap-2 [@media(max-height:40rem)]:px-3 [@media(max-height:40rem)]:py-2",
             )}
           >
-            <div className={single ? "min-h-0 overflow-y-auto" : undefined}>
+            <div
+              className={cn(single && "min-h-0 overflow-y-auto", single && showLabels && "min-h-12")}
+            >
               {showLabels && (
                 <h3 className="mb-1 font-mono text-xs font-semibold text-signal-text">{label}</h3>
               )}
