@@ -110,9 +110,25 @@ The **Analytics** view aggregates up to the latest 500 runs from `GET /api/v1/an
 - **Daily Trend (`byDay`)** — Chronological daily run count, total tokens, and USD spend.
 - **Webhook Inspector** — Lists every configured custom webhook (auth mode, signature scheme, secret name, endpoint path, enabled status) alongside the latest recorded delivery IDs and timestamps.
 
+## Budgets and Limits
+
+Open **Settings → Budgets & Limits** as an instance admin. Each row shows the current value and source. Enter a positive whole token count or positive USD amount, then choose **Save changes**. Workers read the shared state for subsequent runs and retries without a restart. Agent Runs take their per-run limit when execution starts. Whole-task and daily checks read current limits as work proceeds.
+
+| Scope | What counts | With no saved or deployment value |
+| --- | --- | --- |
+| Agent Run | One run, including its in-sandbox subagents | Disabled |
+| Blueprint Run | All stages, child runs and previous attempts together | Disabled |
+| Repo factory | One task of a repo’s own factory, plus daily spend across its tasks | 10,000,000 tokens and $20 per task, $50 per repo per day |
+
+Repo spend resets at midnight UTC. Saving or resetting limits leaves usage intact. In **Details**, cached input is part of total input. For example, 900 cached and 100 uncached input tokens plus 50 output tokens use 1,050 tokens. A low dollar cost can still coincide with an exhausted token limit.
+
+Clear a field and save to restore its inherited value. **Reset all** asks for confirmation before clearing all saved values. If another admin saves first, copy any edits you want to keep before choosing **Discard edits and reload**. Reapply them to the latest settings.
+
+Positive [deployment limits](/docs/self-hosting/runtime-yaml#budgets) lock their fields. A request can replace a saved run default, including using zero to opt out. Deployment and repo ceilings still apply. A lower request limit takes effect.
+
 ## Run Budget Guardrails
 
-Prevent runaway loops by setting default token or USD caps in `runtime.yaml`:
+To enforce maximums for every Agent Run, set them in `runtime.yaml`.
 
 ```yaml title="runtime.yaml"
 budgets:
@@ -120,7 +136,7 @@ budgets:
   maxRunTokens: 250000
 ```
 
-You can also override caps per run in `POST /api/v1/runs`:
+You can request lower caps per run in `POST /api/v1/runs`:
 
 ```json
 {

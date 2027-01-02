@@ -29,6 +29,8 @@ DeepFactory runs the exact same declarative GitOps factory (`factory.yaml`, `wor
 
 ## Control Plane
 
+In **Settings → Budgets & Limits**, instance admins can adjust Agent Run and Blueprint Run defaults and repo factory ceilings without restarting workers. Positive deployment limits stay locked. See **Details** in a run for cached and uncached input, output and cost when reported.
+
 A single container on port `4310` serves the REST API, SSE streams, Next.js 16 Control Plane UI, and offline-searchable Fumadocs documentation (`/docs`, `/llms.txt`, `/api/search`).
 
 **Simple** opens a Runs inbox on phones and touch tablets. Review approvals, follow a conversation or open a task or document from a short list. **Advanced** keeps the launch form, Runs sidebar and resizable review pane at hand on desktop. Choose either view or **Auto** from the view menu. Both share sessions, drafts, approvals and changes. See [DESIGN.md](./DESIGN.md) for the interface conventions.

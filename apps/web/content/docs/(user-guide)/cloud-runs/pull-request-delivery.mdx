@@ -65,7 +65,7 @@ If the server [stops during Task creation](/docs/concepts/blueprints-and-gates#s
 
 The Blueprint Run fails with the reason, such as a token that may not open pull requests or a branch that someone else pushed to. The work of every stage is saved with the task's last run.
 
-Fix the cause, then select **Try again** in the task's chat. That only opens the pull request, and no agent runs. If the branch already has an open one, it's updated instead.
+Fix the cause, then select **Try again** in the task's chat. That only opens the pull request, and no agent runs. This delivery-only retry can finish even when the Blueprint has exhausted its token or cost limit. If the branch already has an open one, it's updated instead.
 
 You can also [retry the task](/docs/concepts/blueprints-and-gates#retrying-a-task) with a command. If sign-in is on, it needs one of the server's [API keys](/docs/self-hosting/security-and-networking) with the `operator` or `admin` role:
 

@@ -70,7 +70,7 @@ The `deepfactory` command [doesn't read a `.env` file by itself](/docs/reference
 | `DEEPFACTORY_MAX_RUN_DISK_GB` | `10` | How many GB one run may write in a Docker sandbox before it's stopped the same way |
 | `MAX_REPO_TASK_TOKENS` | `10000000` | Tokens one task of [a repo's own factory](/docs/self-hosting/security-and-networking#what-its-runs-may-use) may use |
 | `MAX_REPO_TASK_COST_USD` | `20` | US dollars one such task may cost |
-| `MAX_REPO_DAY_COST_USD` | `50` | US dollars all tasks of one repo may cost together in a day (UTC) |
+| `MAX_REPO_DAY_COST_USD` | `50` | US dollars all tasks of one repo may cost together in a day (UTC). Explicit `MAX_REPO_*` values lock the corresponding fields in [Settings → Budgets & Limits](/docs/foundry-config/studio-and-analytics#budgets-and-limits) |
 | `DEEPFACTORY_BLUEPRINT_MAX_STEPS` | `100` | Stages a Blueprint task can run without an approval before it [stops](/docs/foundry-config/blueprints#stage-limit) |
 | `DEEPFACTORY_BLUEPRINT_FOREMAN` | `agent` | Who decides Blueprint transitions and gates: `agent` (the factory's Factory Foreman worker as a conversation) or `rules` (the evaluator). Overrides `blueprint.foreman` in `runtime.yaml`; mock harnesses always use `rules` |
 | `DEEPFACTORY_INLINE_SUBAGENTS_ENABLED` | `true` | Enables [`spawn_subagent`](/docs/cloud-runs/multi-agent-orchestration#in-sandbox-subagents-shared-workspace) inline subagents. `false` refuses new ones; overrides `inlineSubagents.enabled` in `runtime.yaml` |

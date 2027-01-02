@@ -26,6 +26,8 @@ Run `bun test packages/adapter-store-drizzle/test/workflow-store.test.ts` with `
 
 For harness adapters, also verify `buildStagedFiles` and `buildCommand` respect `withRuntimeDir(...)` for stateful adapters: [in-sandbox subagents](/docs/cloud-runs/multi-agent-orchestration#in-sandbox-subagents-shared-workspace) stage a fresh session into a unique subagent runtime directory and must not overwrite the parent's config. Adapters without `withRuntimeDir` are still accepted for ordinary runs when stateless, and refused for inline subagents.
 
+For budget storage, run `bun test packages/adapter-store-drizzle/test/budget-settings-store.test.ts`. Set `DEEPFACTORY_TEST_POSTGRES_URL` to exercise PostgreSQL alongside SQLite. Check that a stale version cannot overwrite a save or reset.
+
 ## Example Conformance Test
 
 ```ts title="packages/adapter-example/test/conformance.test.ts"

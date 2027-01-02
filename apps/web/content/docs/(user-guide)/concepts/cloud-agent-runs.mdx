@@ -66,6 +66,8 @@ Each retry emits a non-fatal `PRE_AGENT_RETRY` error event (and `MODEL_CONNECTIO
 
 ## Async Worker Pool & Leases
 
+When execution begins, the worker reads the current Agent Run defaults from [Settings → Budgets & Limits](/docs/foundry-config/studio-and-analytics#budgets-and-limits). A run queued before a change can therefore start with the new limits.
+
 `RunWorkerPool` polls `StateStore.claimNextRunnableRun` for queued runs and holds each one with a renewable lease (`worker.leaseTtlSec`, default `60`).
 
 In multi-replica PostgreSQL deployments, `PgStateStore` uses `FOR UPDATE SKIP LOCKED` and `LISTEN/NOTIFY` so replicas never double-execute a run.

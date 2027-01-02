@@ -408,11 +408,11 @@ budgets:
 | `maxRunCostUsd`, `maxRunTokens` | Each run by itself | [The run is stopped](/docs/foundry-config/studio-and-analytics#run-budget-guardrails) |
 | `maxTaskCostUsd`, `maxTaskTokens` | A whole Blueprint Run, with its child runs | [Nothing new starts, and running agents finish](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) |
 
-Leave a key out for no limit. The server doesn't start if a task limit isn't a number.
+Positive values are hard ceilings. Leave a key out to use the live default from [Settings → Budgets & Limits](/docs/foundry-config/studio-and-analytics#budgets-and-limits). Without either value, the corresponding run limit is disabled. The server doesn't start if a task limit isn't a number.
 
 #### Limits for Repos
 
-A repo's own factory always has limits, which `budgets.repos` changes for all repos:
+A repo's own factory always has limits. Setting a key explicitly locks that field for all repos, even if it equals the built-in default. Omitted keys use saved ceilings or these defaults.
 
 ```yaml title="runtime.yaml"
 budgets:

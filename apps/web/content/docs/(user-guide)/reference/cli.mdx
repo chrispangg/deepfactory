@@ -681,7 +681,7 @@ Start a durable Blueprint task (or direct single-worker execution when `--worker
 | --- | --- |
 | `--worker <name>` | Bypass Blueprint FSM and run a single worker directly (`docker` or `local` sandbox) |
 | `--start-stage <name>` | Start the Blueprint at a specific stage instead of `blueprint.start` |
-| `--max-task-tokens <n>` | The most tokens the [whole task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) may use. `0` means no limit |
+| `--max-task-tokens <n>` | The most tokens the [whole task](/docs/concepts/blueprints-and-gates#a-limit-for-the-whole-task) may use. `0` opts out of the saved default. Deployment and repo ceilings still apply |
 | `--max-task-cost-usd <n>` | The most the whole task may cost |
 
 ### `deepfactory task cancel <task-id>` (legacy shim)
