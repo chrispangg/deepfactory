@@ -1959,10 +1959,17 @@ describe.each(DATABASES)("Foreman Task Board & Workspace Library persistence (%s
       },
       0,
     );
-    expect(updated?.version).toBe(1);
-    expect(updated?.status).toBe("needs_you");
-    expect(updated?.linkedRunIds).toEqual(["run-1", "task-1"]);
-    expect(updated?.prRefs[0]?.number).toBe(10);
+    if (!updated) throw new Error("Expected DF-1 to exist after the update");
+    expect(updated.version).toBe(1);
+    expect(updated.status).toBe("needs_you");
+    expect(updated.linkedRunIds).toEqual(["run-1", "task-1"]);
+    expect(updated.prRefs[0]?.number).toBe(10);
+
+    // Both Factories have a DF-1. An explicit match can overlap the stored link.
+    expect(await store.listTasksForRun("ws-board-a", "run-1", "DF-1")).toEqual([updated]);
+    expect(await store.listTasksForRun("ws-board-a", "task-1")).toEqual([updated]);
+    expect(await store.listTasksForRun("ws-board-a", "run-10")).toEqual([]);
+    expect(await store.listTasksForRun("ws-board-b", "run-1", df1.id)).toEqual([]);
 
     try {
       await store.updateTask("ws-board-a", df1.id, { title: "Stale" }, 0);

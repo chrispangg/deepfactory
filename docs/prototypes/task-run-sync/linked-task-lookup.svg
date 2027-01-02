@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="540" viewBox="0 0 1120 540" role="img" aria-labelledby="title desc">
+  <title id="title">A Run updates every linked Task in its Factory</title>
+  <desc id="desc">A board with 201 Tasks links its first and last rows to one successful Run. The old 200-row lookup missed DF-1. SQLite and PostgreSQL now select both rows once, including DF-1 which the Run also names explicitly.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#526d81"/>
+    </marker>
+    <style>
+      text { font-family: 'Liberation Sans', Arial, sans-serif; fill: #193449; font-size: 17px }
+      .title { font-size: 34px; font-weight: 700; letter-spacing: -.7px }
+      .label { font-size: 13px; font-weight: 700; letter-spacing: 1.7px; fill: #516e81 }
+      .bold { font-size: 20px; font-weight: 700 }
+      .code { font-family: 'Liberation Mono', monospace; font-size: 16px }
+      .teal { fill: #05664f }
+      .muted { fill: #516e81; font-size: 16px }
+      .line { fill: none; stroke: #526d81; stroke-width: 2.3; marker-end: url(#arrow) }
+      .card { fill: #fff; stroke: #c4d2db; stroke-width: 1.5 }
+    </style>
+  </defs>
+  <rect width="1120" height="540" fill="#f7fafc"/>
+  <text x="36" y="42" class="label">DEEPFACTORY  /  TASK BOARD</text>
+  <text x="36" y="88" class="title">A Run updates every linked Task in its Factory</text>
+  <text x="36" y="122">Two Tasks link to the same Agent Run. It names DF-1 explicitly and succeeds without a pull request.</text>
+  <text x="36" y="178" class="label">BOARD ORDER</text>
+  <text x="416" y="178" class="label teal">ONE QUERY IN THE STATE STORE</text>
+  <text x="848" y="178" class="label">TASK UPDATES</text>
+  <rect x="36" y="196" width="318" height="212" rx="12" class="card"/>
+  <text x="54" y="233" class="bold">DF-201</text>
+  <text x="145" y="233">Saved Run link</text>
+  <path d="M54 255H336" stroke="#c4d2db"/>
+  <text x="54" y="291" class="muted">199 unrelated Tasks</text>
+  <path d="M36 321H354" stroke="#ae5134" stroke-width="1.5" stroke-dasharray="5 5"/>
+  <rect x="154" y="309" width="183" height="24" rx="5" fill="#fff0e6"/>
+  <text x="245" y="326" text-anchor="middle" style="fill:#9d4025;font-size:15px">Old limit of 200 Tasks</text>
+  <text x="54" y="369" class="bold">DF-1</text>
+  <text x="145" y="369">Saved link + Task ID</text>
+  <path class="line" d="M354 227H412"/>
+  <path class="line" d="M354 363H412"/>
+  <rect x="416" y="196" width="370" height="212" rx="12" fill="#e9f8f1" stroke="#60b399" stroke-width="1.8"/>
+  <text x="439" y="234" class="bold teal">listTasksForRun</text>
+  <text x="439" y="269">Match the Run ID in <tspan class="code">linkedRunIds</tspan></text>
+  <text x="439" y="296">or the Task ID or key on the Run.</text>
+  <path d="M439 321H762" stroke="#9dcdbf"/>
+  <text x="439" y="355" class="bold teal">Return each match once</text>
+  <text x="439" y="383" class="muted">SQLite and PostgreSQL</text>
+  <path class="line" d="M786 246H844"/>
+  <path class="line" d="M786 358H844"/>
+  <rect x="848" y="196" width="236" height="98" rx="12" class="card"/>
+  <text x="870" y="237" class="bold">DF-201</text>
+  <text x="1004" y="237" class="bold teal">done</text>
+  <text x="870" y="267" class="muted">One update</text>
+  <rect x="848" y="310" width="236" height="98" rx="12" class="card"/>
+  <text x="870" y="351" class="bold">DF-1</text>
+  <text x="1004" y="351" class="bold teal">done</text>
+  <text x="870" y="381" class="muted">One update</text>
+  <rect x="36" y="442" width="1048" height="66" rx="10" fill="#18354a"/>
+  <text x="58" y="482" style="fill:#fff;font-weight:700">Shared lookup</text>
+  <text x="232" y="482" style="fill:#dbeaf3">Agent outcome</text>
+  <text x="425" y="482" style="fill:#dbeaf3">Blueprint gate opens</text>
+  <text x="650" y="482" style="fill:#dbeaf3">Last gate answered</text>
+  <text x="888" y="482" style="fill:#dbeaf3">Blueprint finishes</text>
+</svg>

@@ -68,7 +68,7 @@ export class BitbucketCodeForgeAdapter implements CodeForgeAdapter {
 
 Gate records passed to notifiers may carry `kind: "question"` for a Factory Foreman's ad-hoc user question; treat it like any other open gate for notifications.
 
-The root foreman run owns pull request delivery for a dynamic workflow. A child step completion is a progress event. Use the root run’s Git outcome to report a delivered pull request.
+The root foreman run owns pull request delivery for a dynamic workflow. A child step completion is a progress event. Use the root run’s Git outcome to report a delivered pull request. DeepFactory copies the PR reference to [every linked Task](/docs/concepts/cloud-agent-runs#linked-task-status) in the Factory, including Tasks outside the current board page.
 
 ## Building a `GateNotifier`
 

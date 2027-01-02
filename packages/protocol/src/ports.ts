@@ -2307,6 +2307,15 @@ export interface StateStore {
   createTask(input: TaskCreateInput): Promise<TaskRecord>;
   /** Looks up a task by `id` or `taskKey` (e.g. `DF-1`) within the factory. */
   getTask(factoryId: string, taskIdOrKey: string): Promise<TaskRecord | null>;
+  /**
+   * Every Task in this Factory whose linkedRunIds contains runId or whose ID or key
+   * the Run names explicitly. Return each Task once in board order, without a page limit.
+   */
+  listTasksForRun(
+    factoryId: string,
+    runId: string,
+    explicitTaskIdOrKey?: string,
+  ): Promise<TaskRecord[]>;
   listTasks(
     factoryId: string,
     filter?: TaskListFilter,
